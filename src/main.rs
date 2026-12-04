@@ -1,0 +1,2525 @@
+mod adblock;
+mod storage;
+mod vault;
+
+use qrcode::render::svg;
+use qrcode::QrCode;
+
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use tao::{
+    dpi::LogicalSize,
+    event::{Event, WindowEvent},
+    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
+    window::{Window, WindowBuilder},
+};
+use url::Url;
+use wry::{
+    dpi::{LogicalPosition, LogicalSize as WryLogicalSize, Position, Size},
+    http::{Response, StatusCode},
+    PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder,
+};
+
+const TOPBAR_HEIGHT: f64 = 92.0;
+const SIDEBAR_WIDTH: f64 = 260.0;
+const SIDEBAR_COLLAPSED_WIDTH: f64 = 56.0;
+const NEWTAB_URL: &str = "rustbrowser://newtab";
+const NEWTAB_HTML: &str = include_str!("ui/newtab.html");
+const CHROME_HTML: &str = include_str!("ui/chrome.html");
+
+const CONTENT_SHORTCUT_JS: &str = r#"
+(function() {
+  if (window.__rustBrowserShortcuts) return;
+  window.__rustBrowserShortcuts = true;
+  window.addEventListener('keydown', function(e) {
+    let action = null;
+    if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'n') action = 'new_incognito';
+    else if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 't') action = 'reopen_closed';
+    else if (e.ctrlKey && e.key.toLowerCase() === 'k') action = 'command_palette';
+    else if (e.ctrlKey && e.key.toLowerCase() === 't') action = 'new_tab';
+    else if (e.ctrlKey && e.key.toLowerCase() === 'w') action = 'close_tab';
+    else if (e.ctrlKey && e.key.toLowerCase() === 'l') action = 'focus_url';
+    else if (e.ctrlKey && e.key.toLowerCase() === 'r') action = 'reload';
+    else if (e.ctrlKey && e.key.toLowerCase() === 'f') action = 'find';
+    else if (e.ctrlKey && e.key === 'Tab') action = 'next_tab';
+    else if (e.ctrlKey && (e.key === '=' || e.key === '+')) action = 'zoom_in';
+    else if (e.ctrlKey && e.key === '-') action = 'zoom_out';
+    else if (e.ctrlKey && e.key === '0') action = 'zoom_reset';
+    else if (e.key === 'F12') action = 'devtools';
+    if (action && window.ipc && typeof window.ipc.postMessage === 'function') {
+      e.preventDefault();
+      window.ipc.postMessage(JSON.stringify({ type: 'shortcut', action: action }));
+    }
+  }, true);
+})();
+"#;
+
+const FORCE_DARK_ON_JS: &str = r#"
+(function() {
+  if (document.getElementById('__rb_force_dark')) return;
+  const s = document.createElement('style');
+  s.id = '__rb_force_dark';
+  s.textContent = 'html { filter: invert(0.92) hue-rotate(180deg) !important; background: #111 !important; } img, video, picture, canvas, svg { filter: invert(1) hue-rotate(180deg) !important; }';
+  (document.head || document.documentElement).appendChild(s);
+})();
+"#;
+
+const FORCE_DARK_OFF_JS: &str = r#"
+(function() {
+  const s = document.getElementById('__rb_force_dark');
+  if (s) s.remove();
+})();
+"#;
+
+const READER_MODE_JS: &str = r#"
+(function() {
+  const existing = document.getElementById('__rb_reader_overlay');
+  if (existing) { existing.remove(); return; }
+  const article = document.querySelector('article, main, [role="main"]') || document.body;
+  const title = document.title || 'Reader Mode';
+  const text = (article ? article.innerText : document.body.innerText) || '';
+  const overlay = document.createElement('div');
+  overlay.id = '__rb_reader_overlay';
+  overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:#16181d;color:#e6e8ee;overflow-y:auto;padding:48px 20px;font-family:Georgia,serif;line-height:1.75;';
+  const wrap = document.createElement('div');
+  wrap.style.cssText = 'max-width:700px;margin:0 auto;';
+  const closeBtn = document.createElement('button');
+  closeBtn.textContent = 'Exit Reader Mode';
+  closeBtn.style.cssText = 'margin-bottom:24px;padding:8px 14px;border:1px solid #2e3340;border-radius:8px;background:#2b2f3a;color:#e6e8ee;cursor:pointer;font-family:sans-serif;';
+  closeBtn.onclick = () => overlay.remove();
+  const h1 = document.createElement('h1');
+  h1.textContent = title;
+  h1.style.cssText = 'font-size:28px;margin-bottom:20px;line-height:1.3;';
+  const bodyDiv = document.createElement('div');
+  bodyDiv.style.cssText = 'white-space:pre-wrap;font-size:18px;';
+  bodyDiv.textContent = text;
+  wrap.appendChild(closeBtn);
+  wrap.appendChild(h1);
+  wrap.appendChild(bodyDiv);
+  overlay.appendChild(wrap);
+  document.body.appendChild(overlay);
+})();
+"#;
+
+const DEV_INSPECTOR_JS: &str = r#"
+(function() {
+  if (window.__rbDevInspector) return;
+  window.__rbDevInspector = true;
+  const post = (kind, msg) => {
+    try {
+      if (window.ipc && typeof window.ipc.postMessage === 'function') {
+        window.ipc.postMessage(JSON.stringify({ type: 'dev_log', kind: kind, message: String(msg).slice(0, 500) }));
+      }
+    } catch (_) {}
+  };
+  const wrapConsole = (fnName, kind) => {
+    const orig = console[fnName];
+    console[fnName] = function(...args) {
+      post(kind, args.map(a => {
+        try { return typeof a === 'object' ? JSON.stringify(a) : String(a); } catch (_) { return String(a); }
+      }).join(' '));
+      return orig.apply(console, args);
+    };
+  };
+  wrapConsole('log', 'log');
+  wrapConsole('warn', 'warn');
+  wrapConsole('error', 'error');
+  window.addEventListener('error', (e) => post('error', e.message + ' (' + (e.filename || '') + ':' + (e.lineno || 0) + ')'));
+  const origFetch = window.fetch;
+  if (origFetch) {
+    window.fetch = function(input, init) {
+      const url = typeof input === 'string' ? input : (input && input.url ? input.url : String(input));
+      const method = (init && init.method) ? init.method.toUpperCase() : 'GET';
+      const t0 = performance.now();
+      return origFetch.apply(this, arguments).then((res) => {
+        const ms = Math.round(performance.now() - t0);
+        post('net', method + ' ' + res.status + ' (' + ms + 'ms) ' + url);
+        return res;
+      }).catch((err) => {
+        post('error', method + ' FAILED ' + url + ' — ' + err);
+        throw err;
+      });
+    };
+  }
+})();
+"#;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum IpcCommand {
+    Ready,
+    Navigate { url: String },
+    NewTab { url: Option<String>, incognito: Option<bool> },
+    SwitchTab { id: u32 },
+    CloseTab { id: u32 },
+    ReopenClosedTab,
+    TogglePinTab { id: u32 },
+    NextTab,
+    Back,
+    Forward,
+    Reload,
+    Home,
+    Zoom { delta: f64 },
+    FindInPage { query: String, backwards: bool },
+    ToggleSplit,
+    ToggleSidebar,
+    ToggleSidebarCollapse,
+    ToggleBookmark,
+    RemoveBookmark { url: String },
+    ClearHistory,
+    SetTheme { theme: String },
+    SetSearchEngine { engine: String },
+    ToggleForceDark,
+    ToggleReaderMode,
+    ToggleAdblock,
+    SetUserAgent { user_agent: String },
+    ToggleDevtools,
+    SetViewport { preset: String },
+    RunDevJs { code: String },
+    InjectDevCss { css: String },
+    ToggleCssOutlines,
+    ClearSiteData,
+    FormatJsonPage,
+    ClearDevLogs,
+    AddUserscript { domain: String, kind: String, code: String },
+    ToggleUserscript { id: u32 },
+    DeleteUserscript { id: u32 },
+    SwitchWorkspace { name: String },
+    AddWorkspace { name: String },
+    SendApiRequest { method: String, url: String, headers: String, body: String },
+    PickColor,
+    ToggleFontInspector,
+    GenerateQr,
+    CaptureScreenshot,
+    InspectSiteStorage,
+    SetSiteStorage { kind: String, key: String, value: String },
+    DeleteSiteStorage { kind: String, key: String },
+    UnlockVault { master: String },
+    LockVault,
+    AddVaultEntry { domain: String, username: String, password: String },
+    DeleteVaultEntry { id: u32 },
+    AutofillVault { id: u32 },
+    SetChromeHeight { height: f64 },
+    DragWindow,
+    MinimizeWindow,
+    ToggleMaximize,
+    CloseWindow,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum ContentIpc {
+    Shortcut { action: String },
+    DevLog { kind: String, message: String },
+    SiteStorage {
+        local_storage: Vec<(String, String)>,
+        cookies: Vec<(String, String)>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DevLogEntry {
+    tab_id: u32,
+    kind: String,
+    message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ApiResponseData {
+    status: u16,
+    elapsed_ms: u128,
+    headers: String,
+    body: String,
+    error: Option<String>,
+}
+
+#[derive(Debug)]
+enum UserEvent {
+    IpcMessage(IpcCommand),
+    ContentShortcut(String),
+    DevLog(u32, String, String),
+    SiteStorage(Vec<(String, String)>, Vec<(String, String)>),
+    ScreenshotDone(String),
+    ApiResponse(ApiResponseData),
+    TitleChanged(u32, String),
+    UrlChanged(u32, String),
+    PageLoading(u32, bool),
+    OpenNewTab(String, bool),
+    AdBlocked,
+    DownloadStarted(u32, String, String, String),
+    DownloadCompleted(u32, bool),
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TabInfo {
+    id: u32,
+    title: String,
+    url: String,
+    loading: bool,
+    incognito: bool,
+    pinned: bool,
+    zoom: f64,
+    workspace: String,
+}
+
+#[derive(Default)]
+struct ExtraUiState {
+    vault_unlocked: bool,
+    vault_master: Option<String>,
+    vault_entries: Vec<vault::VaultEntry>,
+    site_local_storage: Vec<(String, String)>,
+    site_cookies: Vec<(String, String)>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BrowserState<'a> {
+    active_tab_id: u32,
+    split_tab_id: Option<u32>,
+    tabs: Vec<TabInfo>,
+    bookmarks: &'a [storage::Bookmark],
+    history: &'a [storage::HistoryEntry],
+    downloads: &'a [storage::DownloadItem],
+    settings: &'a storage::AppSettings,
+    userscripts: &'a [storage::Userscript],
+    workspaces: &'a [String],
+    active_workspace: &'a str,
+    dev_logs: &'a [DevLogEntry],
+    vault_exists: bool,
+    vault_unlocked: bool,
+    vault_entries: &'a [vault::VaultEntry],
+    site_local_storage: &'a [(String, String)],
+    site_cookies: &'a [(String, String)],
+    viewport_preset: &'a str,
+    blocked_count: u64,
+}
+
+struct Tab {
+    id: u32,
+    title: String,
+    url: String,
+    loading: bool,
+    incognito: bool,
+    pinned: bool,
+    zoom: f64,
+    workspace: String,
+    devtools_open: bool,
+    webview: WebView,
+}
+
+fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
+    Rect {
+        position: Position::Logical(LogicalPosition::new(x, y)),
+        size: Size::Logical(WryLogicalSize::new(w.max(1.0), h.max(1.0))),
+    }
+}
+
+fn normalize_url(input: &str, search_engine: &str) -> String {
+    let trimmed = input.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("newtab") {
+        return NEWTAB_URL.to_string();
+    }
+    if trimmed.starts_with("rustbrowser://") {
+        return trimmed.to_string();
+    }
+    if let Ok(parsed) = Url::parse(trimmed) {
+        if matches!(parsed.scheme(), "http" | "https" | "about" | "data") {
+            return parsed.to_string();
+        }
+    }
+    // Search bangs: !yt, !gh, !w, !g, !ddg
+    let bangs = [
+        ("!yt ", "https://www.youtube.com/results", "search_query"),
+        ("!gh ", "https://github.com/search", "q"),
+        ("!w ", "https://en.wikipedia.org/w/index.php", "search"),
+        ("!g ", "https://www.google.com/search", "q"),
+        ("!ddg ", "https://duckduckgo.com", "q"),
+    ];
+    for (prefix, base, param) in bangs {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            let mut u = Url::parse(base).expect("valid bang URL");
+            u.query_pairs_mut().append_pair(param, rest.trim());
+            return u.to_string();
+        }
+    }
+    if trimmed.contains('.') && !trimmed.contains(' ') {
+        let candidate = format!("https://{trimmed}");
+        if let Ok(parsed) = Url::parse(&candidate) {
+            return parsed.to_string();
+        }
+    }
+    let (base, param) = match search_engine {
+        "google" => ("https://www.google.com/search", "q"),
+        "brave" => ("https://search.brave.com/search", "q"),
+        "bing" => ("https://www.bing.com/search", "q"),
+        _ => ("https://duckduckgo.com", "q"),
+    };
+    let mut search = Url::parse(base).expect("valid search URL");
+    search.query_pairs_mut().append_pair(param, trimmed);
+    search.to_string()
+}
+
+fn viewport_dimensions(preset: &str) -> Option<(f64, f64)> {
+    match preset {
+        "mobile" => Some((390.0, 844.0)),
+        "tablet" => Some((768.0, 1024.0)),
+        "laptop" => Some((1280.0, 800.0)),
+        _ => None,
+    }
+}
+
+fn clamp_viewport(x: f64, y: f64, avail_w: f64, avail_h: f64, preset: &str) -> Rect {
+    if let Some((pw, ph)) = viewport_dimensions(preset) {
+        let w = pw.min(avail_w).max(1.0);
+        let h = ph.min(avail_h).max(1.0);
+        let cx = x + ((avail_w - w) / 2.0).max(0.0);
+        rect(cx, y, w, h)
+    } else {
+        rect(x, y, avail_w, avail_h)
+    }
+}
+
+fn compute_rects(
+    win_w: f64,
+    win_h: f64,
+    settings: &storage::AppSettings,
+    chrome_height: f64,
+    has_split: bool,
+    viewport_preset: &str,
+) -> (Rect, Rect, Option<Rect>) {
+    if settings.sidebar_mode {
+        let sb_w = if settings.sidebar_collapsed {
+            SIDEBAR_COLLAPSED_WIDTH
+        } else if chrome_height > TOPBAR_HEIGHT + 60.0 {
+            360.0_f64.min(win_w * 0.45)
+        } else {
+            SIDEBAR_WIDTH
+        };
+        let chrome_r = rect(0.0, 0.0, sb_w, win_h);
+        let content_w = (win_w - sb_w).max(1.0);
+        if has_split {
+            let half = (content_w / 2.0).max(1.0);
+            (
+                chrome_r,
+                rect(sb_w, 0.0, half, win_h),
+                Some(rect(sb_w + half, 0.0, content_w - half, win_h)),
+            )
+        } else {
+            (chrome_r, clamp_viewport(sb_w, 0.0, content_w, win_h, viewport_preset), None)
+        }
+    } else {
+        let chrome_h = chrome_height.clamp(TOPBAR_HEIGHT, (win_h * 0.72).max(TOPBAR_HEIGHT));
+        let chrome_r = rect(0.0, 0.0, win_w, chrome_h);
+        let content_h = (win_h - chrome_h).max(1.0);
+        if has_split {
+            let half = (win_w / 2.0).max(1.0);
+            (
+                chrome_r,
+                rect(0.0, chrome_h, half, content_h),
+                Some(rect(half, chrome_h, win_w - half, content_h)),
+            )
+        } else {
+            (chrome_r, clamp_viewport(0.0, chrome_h, win_w, content_h, viewport_preset), None)
+        }
+    }
+}
+
+fn apply_layout(
+    window: &Window,
+    chrome_webview: &WebView,
+    tabs: &HashMap<u32, Tab>,
+    active_tab: u32,
+    split_tab: Option<u32>,
+    settings: &storage::AppSettings,
+    chrome_height: f64,
+    viewport_preset: &str,
+) {
+    let size = window.inner_size().to_logical::<f64>(window.scale_factor());
+    let (chrome_r, left_r, right_r) = compute_rects(
+        size.width,
+        size.height,
+        settings,
+        chrome_height,
+        split_tab.is_some(),
+        viewport_preset,
+    );
+    let _ = chrome_webview.set_bounds(chrome_r);
+
+    for (&id, tab) in tabs {
+        if id == active_tab {
+            let _ = tab.webview.set_bounds(left_r);
+            let _ = tab.webview.set_visible(true);
+        } else if Some(id) == split_tab {
+            if let Some(rr) = right_r {
+                let _ = tab.webview.set_bounds(rr);
+                let _ = tab.webview.set_visible(true);
+            }
+        } else {
+            let _ = tab.webview.set_visible(false);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn create_tab(
+    id: u32,
+    initial_url: &str,
+    incognito: bool,
+    window: &Window,
+    bounds: Rect,
+    proxy: &EventLoopProxy<UserEvent>,
+    web_context: &mut WebContext,
+    adblock_flag: &Arc<AtomicBool>,
+    force_dark: bool,
+    next_download_id: &Arc<std::sync::atomic::AtomicU32>,
+    user_agent: &str,
+) -> wry::Result<Tab> {
+    let title_proxy = proxy.clone();
+    let nav_proxy = proxy.clone();
+    let load_proxy = proxy.clone();
+    let new_win_proxy = proxy.clone();
+    let shortcut_proxy = proxy.clone();
+    let dl_start_proxy = proxy.clone();
+    let dl_done_proxy = proxy.clone();
+    let ab_flag = Arc::clone(adblock_flag);
+    let dl_id_counter = Arc::clone(next_download_id);
+
+    let mut init_script = String::from(CONTENT_SHORTCUT_JS);
+    init_script.push_str(DEV_INSPECTOR_JS);
+    if adblock_flag.load(Ordering::Relaxed) {
+        init_script.push_str(adblock::COSMETIC_FILTER_JS);
+    }
+    if force_dark {
+        init_script.push_str(FORCE_DARK_ON_JS);
+    }
+
+    let mut builder = WebViewBuilder::new_with_web_context(web_context)
+        .with_custom_protocol("rustbrowser".into(), |_webview_id, _req| {
+            Response::builder()
+                .status(StatusCode::OK)
+                .header("Content-Type", "text/html; charset=utf-8")
+                .body(NEWTAB_HTML.as_bytes().to_vec().into())
+                .unwrap()
+        })
+        .with_url(initial_url)
+        .with_bounds(bounds)
+        .with_devtools(true)
+        .with_initialization_script(&init_script)
+        .with_ipc_handler(move |req| {
+            if let Ok(msg) = serde_json::from_str::<ContentIpc>(req.body()) {
+                match msg {
+                    ContentIpc::Shortcut { action } => {
+                        let _ = shortcut_proxy.send_event(UserEvent::ContentShortcut(action));
+                    }
+                    ContentIpc::DevLog { kind, message } => {
+                        let _ = shortcut_proxy.send_event(UserEvent::DevLog(id, kind, message));
+                    }
+                    ContentIpc::SiteStorage {
+                        local_storage,
+                        cookies,
+                    } => {
+                        let _ = shortcut_proxy
+                            .send_event(UserEvent::SiteStorage(local_storage, cookies));
+                    }
+                }
+            }
+        })
+        .with_document_title_changed_handler(move |title| {
+            let _ = title_proxy.send_event(UserEvent::TitleChanged(id, title));
+        })
+        .with_on_page_load_handler(move |event, _url| {
+            let loading = matches!(event, PageLoadEvent::Started);
+            let _ = load_proxy.send_event(UserEvent::PageLoading(id, loading));
+        })
+        .with_navigation_handler(move |url| {
+            if ab_flag.load(Ordering::Relaxed) && adblock::should_block_url(&url) {
+                let _ = nav_proxy.send_event(UserEvent::AdBlocked);
+                return false;
+            }
+            let _ = nav_proxy.send_event(UserEvent::UrlChanged(id, url));
+            true
+        })
+        .with_new_window_req_handler(move |url, _features| {
+            let _ = new_win_proxy.send_event(UserEvent::OpenNewTab(url, incognito));
+            wry::NewWindowResponse::Deny
+        })
+        .with_download_started_handler(move |url, default_path| {
+            let filename = default_path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "download.bin".to_string());
+            let target_path: PathBuf = storage::downloads_dir().join(&filename);
+            *default_path = target_path.clone();
+            let dl_id = dl_id_counter.fetch_add(1, Ordering::Relaxed);
+            let _ = dl_start_proxy.send_event(UserEvent::DownloadStarted(
+                dl_id,
+                filename,
+                url,
+                target_path.to_string_lossy().to_string(),
+            ));
+            true
+        })
+        .with_download_completed_handler(move |_url, _path, success| {
+            let _ = dl_done_proxy.send_event(UserEvent::DownloadCompleted(id, success));
+        });
+
+    if !user_agent.is_empty() {
+        builder = builder.with_user_agent(user_agent);
+    }
+
+    let webview = builder.build_as_child(window)?;
+
+    Ok(Tab {
+        id,
+        title: if initial_url == NEWTAB_URL {
+            "New Tab".to_string()
+        } else {
+            "Loading...".to_string()
+        },
+        url: initial_url.to_string(),
+        loading: false,
+        incognito,
+        pinned: false,
+        zoom: 1.0,
+        workspace: "Default".to_string(),
+        devtools_open: false,
+        webview,
+    })
+}
+
+fn inject_matching_userscripts(tab: &Tab, userscripts: &[storage::Userscript]) {
+    let host = Url::parse(&tab.url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+        .unwrap_or_default();
+    if host.is_empty() && !userscripts.iter().any(|u| u.enabled && u.domain == "*") {
+        return;
+    }
+    for us in userscripts.iter().filter(|u| u.enabled) {
+        let pat = us.domain.trim().to_ascii_lowercase();
+        let matched = pat == "*" || (!host.is_empty() && (host == pat || host.ends_with(&format!(".{pat}"))));
+        if !matched {
+            continue;
+        }
+        if us.kind == "css" {
+            if let Ok(css_json) = serde_json::to_string(&us.code) {
+                let script = format!(
+                    "(function(){{const s=document.createElement('style');s.textContent={css_json};(document.head||document.documentElement).appendChild(s);}})();"
+                );
+                let _ = tab.webview.evaluate_script(&script);
+            }
+        } else {
+            let _ = tab.webview.evaluate_script(&us.code);
+        }
+    }
+}
+
+fn sync_chrome_ui(
+    chrome_webview: &WebView,
+    tabs: &HashMap<u32, Tab>,
+    tab_order: &[u32],
+    active_tab: u32,
+    split_tab: Option<u32>,
+    data: &storage::PersistedData,
+    downloads: &[storage::DownloadItem],
+    active_workspace: &str,
+    dev_logs: &[DevLogEntry],
+    extra: &ExtraUiState,
+    viewport_preset: &str,
+    blocked_count: u64,
+) {
+    let state = BrowserState {
+        active_tab_id: active_tab,
+        split_tab_id: split_tab,
+        tabs: tab_order
+            .iter()
+            .filter_map(|id| tabs.get(id))
+            .map(|t| TabInfo {
+                id: t.id,
+                title: t.title.clone(),
+                url: t.url.clone(),
+                loading: t.loading,
+                incognito: t.incognito,
+                pinned: t.pinned,
+                zoom: t.zoom,
+                workspace: t.workspace.clone(),
+            })
+            .collect(),
+        bookmarks: &data.bookmarks,
+        history: &data.history,
+        downloads,
+        settings: &data.settings,
+        userscripts: &data.userscripts,
+        workspaces: &data.workspaces,
+        active_workspace,
+        dev_logs,
+        vault_exists: vault::vault_exists(),
+        vault_unlocked: extra.vault_unlocked,
+        vault_entries: if extra.vault_unlocked {
+            &extra.vault_entries
+        } else {
+            &[]
+        },
+        site_local_storage: &extra.site_local_storage,
+        site_cookies: &extra.site_cookies,
+        viewport_preset,
+        blocked_count,
+    };
+
+    if let Ok(json) = serde_json::to_string(&state) {
+        let script = format!("window.updateBrowserState({json});");
+        let _ = chrome_webview.evaluate_script(&script);
+    }
+}
+
+fn main() -> wry::Result<()> {
+    let mut data = storage::load_data();
+    let adblock_flag = Arc::new(AtomicBool::new(data.settings.adblock_enabled));
+    let next_download_id = Arc::new(std::sync::atomic::AtomicU32::new(1));
+
+    let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+
+    let window = WindowBuilder::new()
+        .with_title("Zivar Browser")
+        .with_decorations(false)
+        .with_inner_size(LogicalSize::new(1280.0, 820.0))
+        .build(&event_loop)
+        .expect("failed to build window");
+
+    let mut normal_ctx = WebContext::new(Some(storage::normal_data_dir()));
+    let mut incognito_ctx = WebContext::new(Some(storage::incognito_data_dir()));
+
+    let size = window.inner_size().to_logical::<f64>(window.scale_factor());
+    let mut chrome_height = TOPBAR_HEIGHT;
+    let mut split_tab: Option<u32> = None;
+    let mut viewport_preset = String::from("desktop");
+    let (chrome_r, content_r, _) = compute_rects(
+        size.width,
+        size.height,
+        &data.settings,
+        chrome_height,
+        false,
+        &viewport_preset,
+    );
+
+    let ipc_proxy = proxy.clone();
+    let chrome_webview = WebViewBuilder::new()
+        .with_html(CHROME_HTML)
+        .with_bounds(chrome_r)
+        .with_ipc_handler(move |req| {
+            if let Ok(cmd) = serde_json::from_str::<IpcCommand>(req.body()) {
+                let _ = ipc_proxy.send_event(UserEvent::IpcMessage(cmd));
+            }
+        })
+        .build_as_child(&window)?;
+
+    let mut next_tab_id: u32 = 1;
+    let mut tabs: HashMap<u32, Tab> = HashMap::new();
+    let mut tab_order: Vec<u32> = Vec::new();
+    let mut closed_tabs: Vec<String> = Vec::new();
+    let mut downloads: Vec<storage::DownloadItem> = Vec::new();
+    let mut dev_logs: Vec<DevLogEntry> = Vec::new();
+    let mut extra_ui = ExtraUiState::default();
+    let mut active_workspace = data
+        .workspaces
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "Default".to_string());
+    let mut next_userscript_id: u32 = data.userscripts.iter().map(|u| u.id).max().unwrap_or(0) + 1;
+    let mut blocked_count: u64 = 0;
+
+    let initial_urls: Vec<String> = if data.session_tabs.is_empty() {
+        vec![NEWTAB_URL.to_string()]
+    } else {
+        data.session_tabs.clone()
+    };
+
+    let mut active_tab: u32 = 1;
+    for (idx, url) in initial_urls.iter().enumerate() {
+        let id = next_tab_id;
+        next_tab_id += 1;
+        if let Ok(tab) = create_tab(
+            id,
+            url,
+            false,
+            &window,
+            content_r,
+            &proxy,
+            &mut normal_ctx,
+            &adblock_flag,
+            data.settings.force_dark_mode,
+            &next_download_id,
+            &data.settings.user_agent,
+        ) {
+            if idx == 0 {
+                active_tab = id;
+            }
+            tabs.insert(id, tab);
+            tab_order.push(id);
+        }
+    }
+
+    apply_layout(
+        &window,
+        &chrome_webview,
+        &tabs,
+        active_tab,
+        split_tab,
+        &data.settings,
+        chrome_height,
+        &viewport_preset,
+    );
+    sync_chrome_ui(
+        &chrome_webview,
+        &tabs,
+        &tab_order,
+        active_tab,
+        split_tab,
+        &data,
+        &downloads,
+        &active_workspace,
+        &dev_logs,
+        &extra_ui,
+        &viewport_preset,
+        blocked_count,
+    );
+
+    event_loop.run(move |event, _, control_flow| {
+        *control_flow = ControlFlow::Wait;
+
+        match event {
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => {
+                data.session_tabs = tab_order
+                    .iter()
+                    .filter_map(|id| tabs.get(id))
+                    .filter(|t| !t.incognito)
+                    .map(|t| t.url.clone())
+                    .collect();
+                storage::save_data(&data);
+                *control_flow = ControlFlow::Exit;
+            }
+            Event::WindowEvent {
+                event: WindowEvent::Resized(_),
+                ..
+            } => {
+                apply_layout(
+                    &window,
+                    &chrome_webview,
+                    &tabs,
+                    active_tab,
+                    split_tab,
+                    &data.settings,
+                    chrome_height,
+                    &viewport_preset,
+                );
+            }
+            Event::UserEvent(user_event) => match user_event {
+                UserEvent::TitleChanged(id, title) => {
+                    if let Some(tab) = tabs.get_mut(&id) {
+                        tab.title = if title.is_empty() {
+                            tab.url.clone()
+                        } else {
+                            title
+                        };
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
+                    }
+                }
+                UserEvent::UrlChanged(id, url) => {
+                    if let Some(tab) = tabs.get_mut(&id) {
+                        tab.url = url.clone();
+                        if !tab.incognito {
+                            storage::record_history(&mut data, tab.title.clone(), url);
+                            storage::save_data(&data);
+                        }
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
+                    }
+                }
+                UserEvent::PageLoading(id, loading) => {
+                    if let Some(tab) = tabs.get_mut(&id) {
+                        tab.loading = loading;
+                        if !loading {
+                            inject_matching_userscripts(tab, &data.userscripts);
+                        }
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
+                    }
+                }
+                UserEvent::DevLog(tab_id, kind, message) => {
+                    dev_logs.insert(0, DevLogEntry { tab_id, kind, message });
+                    if dev_logs.len() > 80 {
+                        dev_logs.truncate(80);
+                    }
+                    sync_chrome_ui(
+                        &chrome_webview,
+                        &tabs,
+                        &tab_order,
+                        active_tab,
+                        split_tab,
+                        &data,
+                        &downloads,
+                        &active_workspace,
+                        &dev_logs,
+                        &extra_ui,
+                        &viewport_preset,
+                        blocked_count,
+                    );
+                }
+                UserEvent::ApiResponse(res) => {
+                    if let Ok(json) = serde_json::to_string(&res) {
+                        let script = format!("if(window.onApiResponse) window.onApiResponse({json});");
+                        let _ = chrome_webview.evaluate_script(&script);
+                    }
+                }
+                UserEvent::SiteStorage(ls, cookies) => {
+                    extra_ui.site_local_storage = ls;
+                    extra_ui.site_cookies = cookies;
+                    sync_chrome_ui(
+                        &chrome_webview,
+                        &tabs,
+                        &tab_order,
+                        active_tab,
+                        split_tab,
+                        &data,
+                        &downloads,
+                        &active_workspace,
+                        &dev_logs,
+                        &extra_ui,
+                        &viewport_preset,
+                        blocked_count,
+                    );
+                }
+                UserEvent::ScreenshotDone(msg) => {
+                    if let Ok(msg_json) = serde_json::to_string(&msg) {
+                        let script = format!("if(window.onToast) window.onToast({msg_json});");
+                        let _ = chrome_webview.evaluate_script(&script);
+                    }
+                }
+                UserEvent::AdBlocked => {
+                    blocked_count += 1;
+                    sync_chrome_ui(
+                        &chrome_webview,
+                        &tabs,
+                        &tab_order,
+                        active_tab,
+                        split_tab,
+                        &data,
+                        &downloads,
+                        &active_workspace,
+                        &dev_logs,
+                        &extra_ui,
+                        &viewport_preset,
+                        blocked_count,
+                    );
+                }
+                UserEvent::DownloadStarted(dl_id, filename, url, path) => {
+                    downloads.insert(
+                        0,
+                        storage::DownloadItem {
+                            id: dl_id,
+                            filename,
+                            url,
+                            path,
+                            status: "Downloading...".to_string(),
+                        },
+                    );
+                    sync_chrome_ui(
+                        &chrome_webview,
+                        &tabs,
+                        &tab_order,
+                        active_tab,
+                        split_tab,
+                        &data,
+                        &downloads,
+                        &active_workspace,
+                        &dev_logs,
+                        &extra_ui,
+                        &viewport_preset,
+                        blocked_count,
+                    );
+                }
+                UserEvent::DownloadCompleted(_tab_id, success) => {
+                    if let Some(item) = downloads.first_mut() {
+                        item.status = if success {
+                            "Completed".to_string()
+                        } else {
+                            "Failed".to_string()
+                        };
+                    }
+                    sync_chrome_ui(
+                        &chrome_webview,
+                        &tabs,
+                        &tab_order,
+                        active_tab,
+                        split_tab,
+                        &data,
+                        &downloads,
+                        &active_workspace,
+                        &dev_logs,
+                        &extra_ui,
+                        &viewport_preset,
+                        blocked_count,
+                    );
+                }
+                UserEvent::OpenNewTab(url, incognito) => {
+                    let target = normalize_url(&url, &data.settings.search_engine);
+                    let id = next_tab_id;
+                    next_tab_id += 1;
+                    let sz = window.inner_size().to_logical::<f64>(window.scale_factor());
+                    let (_, c_rect, _) = compute_rects(
+                        sz.width,
+                        sz.height,
+                        &data.settings,
+                        chrome_height,
+                        split_tab.is_some(),
+                        &viewport_preset,
+                    );
+                    let ctx = if incognito {
+                        &mut incognito_ctx
+                    } else {
+                        &mut normal_ctx
+                    };
+                    if let Ok(mut tab) = create_tab(
+                        id,
+                        &target,
+                        incognito,
+                        &window,
+                        c_rect,
+                        &proxy,
+                        ctx,
+                        &adblock_flag,
+                        data.settings.force_dark_mode,
+                        &next_download_id,
+                        &data.settings.user_agent,
+                    ) {
+                        tab.workspace = active_workspace.clone();
+                        tabs.insert(id, tab);
+                        tab_order.push(id);
+                        active_tab = id;
+                        apply_layout(
+                            &window,
+                            &chrome_webview,
+                            &tabs,
+                            active_tab,
+                            split_tab,
+                            &data.settings,
+                            chrome_height,
+                            &viewport_preset,
+                        );
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
+                    }
+                }
+                UserEvent::ContentShortcut(action) => match action.as_str() {
+                    "new_tab" => {
+                        let _ = proxy.send_event(UserEvent::IpcMessage(IpcCommand::NewTab {
+                            url: None,
+                            incognito: Some(false),
+                        }));
+                    }
+                    "new_incognito" => {
+                        let _ = proxy.send_event(UserEvent::IpcMessage(IpcCommand::NewTab {
+                            url: None,
+                            incognito: Some(true),
+                        }));
+                    }
+                    "reopen_closed" => {
+                        let _ = proxy.send_event(UserEvent::IpcMessage(IpcCommand::ReopenClosedTab));
+                    }
+                    "command_palette" => {
+                        let _ = chrome_webview.focus();
+                        let _ = chrome_webview.evaluate_script("window.openCommandPalette()");
+                    }
+                    "close_tab" => {
+                        let _ = proxy.send_event(UserEvent::IpcMessage(IpcCommand::CloseTab {
+                            id: active_tab,
+                        }));
+                    }
+                    "focus_url" => {
+                        let _ = chrome_webview.focus();
+                        let _ = chrome_webview.evaluate_script("window.focusUrlBar()");
+                    }
+                    "reload" => {
+                        let _ = proxy.send_event(UserEvent::IpcMessage(IpcCommand::Reload));
+                    }
+                    "find" => {
+                        let _ = chrome_webview.focus();
+                        let _ = chrome_webview.evaluate_script("window.openFindBar()");
+                    }
+                    "next_tab" => {
+                        let _ = proxy.send_event(UserEvent::IpcMessage(IpcCommand::NextTab));
+                    }
+                    "zoom_in" => {
+                        let _ = proxy.send_event(UserEvent::IpcMessage(IpcCommand::Zoom { delta: 0.1 }));
+                    }
+                    "zoom_out" => {
+                        let _ = proxy.send_event(UserEvent::IpcMessage(IpcCommand::Zoom { delta: -0.1 }));
+                    }
+                    "zoom_reset" => {
+                        let _ = proxy.send_event(UserEvent::IpcMessage(IpcCommand::Zoom { delta: 0.0 }));
+                    }
+                    "devtools" => {
+                        let _ = proxy.send_event(UserEvent::IpcMessage(IpcCommand::ToggleDevtools));
+                    }
+                    _ => {}
+                },
+                UserEvent::IpcMessage(cmd) => match cmd {
+                    IpcCommand::Ready => {
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
+                    }
+                    IpcCommand::Navigate { url } => {
+                        let target = normalize_url(&url, &data.settings.search_engine);
+                        if let Some(tab) = tabs.get_mut(&active_tab) {
+                            tab.url = target.clone();
+                            let _ = tab.webview.load_url(&target);
+                        }
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
+                    }
+                    IpcCommand::NewTab { url, incognito } => {
+                        let target = url
+                            .as_deref()
+                            .map(|u| normalize_url(u, &data.settings.search_engine))
+                            .unwrap_or_else(|| NEWTAB_URL.to_string());
+                        let is_incog = incognito.unwrap_or(false);
+                        let id = next_tab_id;
+                        next_tab_id += 1;
+                        let sz = window.inner_size().to_logical::<f64>(window.scale_factor());
+                        let (_, c_rect, _) = compute_rects(
+                            sz.width,
+                            sz.height,
+                            &data.settings,
+                            chrome_height,
+                            split_tab.is_some(),
+                            &viewport_preset,
+                        );
+                        let ctx = if is_incog {
+                            &mut incognito_ctx
+                        } else {
+                            &mut normal_ctx
+                        };
+                        if let Ok(mut tab) = create_tab(
+                            id,
+                            &target,
+                            is_incog,
+                            &window,
+                            c_rect,
+                            &proxy,
+                            ctx,
+                            &adblock_flag,
+                            data.settings.force_dark_mode,
+                            &next_download_id,
+                            &data.settings.user_agent,
+                        ) {
+                            tab.workspace = active_workspace.clone();
+                            tabs.insert(id, tab);
+                            tab_order.push(id);
+                            active_tab = id;
+                            apply_layout(
+                                &window,
+                                &chrome_webview,
+                                &tabs,
+                                active_tab,
+                                split_tab,
+                                &data.settings,
+                                chrome_height,
+                                &viewport_preset,
+                            );
+                            sync_chrome_ui(
+                                &chrome_webview,
+                                &tabs,
+                                &tab_order,
+                                active_tab,
+                                split_tab,
+                                &data,
+                                &downloads,
+                                &active_workspace,
+                                &dev_logs,
+                                &extra_ui,
+                                &viewport_preset,
+                                blocked_count,
+                            );
+                        }
+                    }
+                    IpcCommand::SwitchTab { id } => {
+                        if tabs.contains_key(&id) {
+                            if split_tab == Some(id) {
+                                split_tab = Some(active_tab);
+                            }
+                            active_tab = id;
+                            apply_layout(
+                                &window,
+                                &chrome_webview,
+                                &tabs,
+                                active_tab,
+                                split_tab,
+                                &data.settings,
+                                chrome_height,
+                                &viewport_preset,
+                            );
+                            sync_chrome_ui(
+                                &chrome_webview,
+                                &tabs,
+                                &tab_order,
+                                active_tab,
+                                split_tab,
+                                &data,
+                                &downloads,
+                                &active_workspace,
+                                &dev_logs,
+                                &extra_ui,
+                                &viewport_preset,
+                                blocked_count,
+                            );
+                        }
+                    }
+                    IpcCommand::NextTab => {
+                        if tab_order.len() > 1 {
+                            if let Some(idx) = tab_order.iter().position(|&t| t == active_tab) {
+                                let next_id = tab_order[(idx + 1) % tab_order.len()];
+                                active_tab = next_id;
+                                apply_layout(
+                                    &window,
+                                    &chrome_webview,
+                                    &tabs,
+                                    active_tab,
+                                    split_tab,
+                                    &data.settings,
+                                    chrome_height,
+                                    &viewport_preset,
+                                );
+                                sync_chrome_ui(
+                                    &chrome_webview,
+                                    &tabs,
+                                    &tab_order,
+                                    active_tab,
+                                    split_tab,
+                                    &data,
+                                    &downloads,
+                                    &active_workspace,
+                                    &dev_logs,
+                                    &extra_ui,
+                                    &viewport_preset,
+                                    blocked_count,
+                                );
+                            }
+                        }
+                    }
+                    IpcCommand::CloseTab { id } => {
+                        if tabs.get(&id).is_some_and(|t| t.pinned) {
+                            return;
+                        }
+                        if let Some(idx) = tab_order.iter().position(|&t| t == id) {
+                            tab_order.remove(idx);
+                            if let Some(removed) = tabs.remove(&id) {
+                                if !removed.incognito {
+                                    closed_tabs.push(removed.url.clone());
+                                }
+                                let _ = removed.webview.set_visible(false);
+                                drop(removed);
+                            }
+                            if split_tab == Some(id) {
+                                split_tab = None;
+                            }
+                            if tab_order.is_empty() {
+                                let new_id = next_tab_id;
+                                next_tab_id += 1;
+                                let sz = window.inner_size().to_logical::<f64>(window.scale_factor());
+                                let (_, c_rect, _) = compute_rects(
+                                    sz.width,
+                                    sz.height,
+                                    &data.settings,
+                                    chrome_height,
+                                    false,
+                                    &viewport_preset,
+                                );
+                                if let Ok(mut tab) = create_tab(
+                                    new_id,
+                                    NEWTAB_URL,
+                                    false,
+                                    &window,
+                                    c_rect,
+                                    &proxy,
+                                    &mut normal_ctx,
+                                    &adblock_flag,
+                                    data.settings.force_dark_mode,
+                                    &next_download_id,
+                                    &data.settings.user_agent,
+                                ) {
+                                    tab.workspace = active_workspace.clone();
+                                    tabs.insert(new_id, tab);
+                                    tab_order.push(new_id);
+                                    active_tab = new_id;
+                                }
+                            } else if active_tab == id {
+                                let next_idx = idx.min(tab_order.len() - 1);
+                                active_tab = tab_order[next_idx];
+                            }
+                            apply_layout(
+                                &window,
+                                &chrome_webview,
+                                &tabs,
+                                active_tab,
+                                split_tab,
+                                &data.settings,
+                                chrome_height,
+                                &viewport_preset,
+                            );
+                            sync_chrome_ui(
+                                &chrome_webview,
+                                &tabs,
+                                &tab_order,
+                                active_tab,
+                                split_tab,
+                                &data,
+                                &downloads,
+                                &active_workspace,
+                                &dev_logs,
+                                &extra_ui,
+                                &viewport_preset,
+                                blocked_count,
+                            );
+                        }
+                    }
+                    IpcCommand::ReopenClosedTab => {
+                        if let Some(url) = closed_tabs.pop() {
+                            let id = next_tab_id;
+                            next_tab_id += 1;
+                            let sz = window.inner_size().to_logical::<f64>(window.scale_factor());
+                            let (_, c_rect, _) = compute_rects(
+                                sz.width,
+                                sz.height,
+                                &data.settings,
+                                chrome_height,
+                                split_tab.is_some(),
+                                &viewport_preset,
+                            );
+                            if let Ok(mut tab) = create_tab(
+                                id,
+                                &url,
+                                false,
+                                &window,
+                                c_rect,
+                                &proxy,
+                                &mut normal_ctx,
+                                &adblock_flag,
+                                data.settings.force_dark_mode,
+                                &next_download_id,
+                                &data.settings.user_agent,
+                            ) {
+                                tab.workspace = active_workspace.clone();
+                                tabs.insert(id, tab);
+                                tab_order.push(id);
+                                active_tab = id;
+                                apply_layout(
+                                    &window,
+                                    &chrome_webview,
+                                    &tabs,
+                                    active_tab,
+                                    split_tab,
+                                    &data.settings,
+                                    chrome_height,
+                                    &viewport_preset,
+                                );
+                                sync_chrome_ui(
+                                    &chrome_webview,
+                                    &tabs,
+                                    &tab_order,
+                                    active_tab,
+                                    split_tab,
+                                    &data,
+                                    &downloads,
+                                    &active_workspace,
+                                    &dev_logs,
+                                    &extra_ui,
+                                    &viewport_preset,
+                                    blocked_count,
+                                );
+                            }
+                        }
+                    }
+                    IpcCommand::TogglePinTab { id } => {
+                        if let Some(tab) = tabs.get_mut(&id) {
+                            tab.pinned = !tab.pinned;
+                        }
+                        tab_order.sort_by_key(|tid| !tabs.get(tid).is_some_and(|t| t.pinned));
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
+                    }
+                    IpcCommand::Back => {
+                        if let Some(tab) = tabs.get(&active_tab) {
+                            let _ = tab.webview.evaluate_script("window.history.back()");
+                        }
+                    }
+                    IpcCommand::Forward => {
+                        if let Some(tab) = tabs.get(&active_tab) {
+                            let _ = tab.webview.evaluate_script("window.history.forward()");
+                        }
+                    }
+                    IpcCommand::Reload => {
+                        if let Some(tab) = tabs.get(&active_tab) {
+                            let _ = tab.webview.evaluate_script("window.location.reload()");
+                        }
+                    }
+                    IpcCommand::Home => {
+                        if let Some(tab) = tabs.get_mut(&active_tab) {
+                            tab.url = NEWTAB_URL.to_string();
+                            let _ = tab.webview.load_url(NEWTAB_URL);
+                        }
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
+                    }
+                    IpcCommand::Zoom { delta } => {
+                        if let Some(tab) = tabs.get_mut(&active_tab) {
+                            tab.zoom = if delta == 0.0 {
+                                1.0
+                            } else {
+                                (tab.zoom + delta).clamp(0.5, 2.5)
+                            };
+                            let _ = tab.webview.zoom(tab.zoom);
+                        }
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
+                    }
+                    IpcCommand::FindInPage { query, backwards } => {
+                        if let Some(tab) = tabs.get(&active_tab) {
+                            if let Ok(q_json) = serde_json::to_string(&query) {
+                                let script = format!("window.find({q_json}, false, {backwards}, true);");
+                                let _ = tab.webview.evaluate_script(&script);
+                            }
+                        }
+                    }
+                    IpcCommand::ToggleSplit => {
+                        if split_tab.is_some() {
+                            split_tab = None;
+                        } else if let Some(&other) = tab_order.iter().find(|&&t| t != active_tab) {
+                            split_tab = Some(other);
+                        } else {
+                            let new_id = next_tab_id;
+                            next_tab_id += 1;
+                            let sz = window.inner_size().to_logical::<f64>(window.scale_factor());
+                            let (_, c_rect, _) = compute_rects(
+                                sz.width,
+                                sz.height,
+                                &data.settings,
+                                chrome_height,
+                                true,
+                                &viewport_preset,
+                            );
+                            if let Ok(mut tab) = create_tab(
+                                new_id,
+                                NEWTAB_URL,
+                                false,
+                                &window,
+                                c_rect,
+                                &proxy,
+                                &mut normal_ctx,
+                                &adblock_flag,
+                                data.settings.force_dark_mode,
+                                &next_download_id,
+                                &data.settings.user_agent,
+                            ) {
+                                tab.workspace = active_workspace.clone();
+                                tabs.insert(new_id, tab);
+                                tab_order.push(new_id);
+                                split_tab = Some(new_id);
+                            }
+                        }
+                        apply_layout(
+                            &window,
+                            &chrome_webview,
+                            &tabs,
+                            active_tab,
+                            split_tab,
+                            &data.settings,
+                            chrome_height,
+                            &viewport_preset,
+                        );
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
+                    }
+                    IpcCommand::ToggleSidebar => {
+                        data.settings.sidebar_mode = !data.settings.sidebar_mode;
+                        storage::save_data(&data);
+                        apply_layout(
+                            &window,
+                            &chrome_webview,
+                            &tabs,
+                            active_tab,
+                            split_tab,
+                            &data.settings,
+                            chrome_height,
+                            &viewport_preset,
+                        );
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
+                    }
+                    IpcCommand::ToggleSidebarCollapse => {
+                        data.settings.sidebar_collapsed = !data.settings.sidebar_collapsed;
+                        storage::save_data(&data);
+                        apply_layout(
+                            &window,
+                            &chrome_webview,
+                            &tabs,
+                            active_tab,
+                            split_tab,
+                            &data.settings,
+                            chrome_height,
+                            &viewport_preset,
+                        );
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
+                    }
+                    IpcCommand::ToggleBookmark => {
+                        if let Some(tab) = tabs.get(&active_tab) {
+                            if let Some(pos) = data.bookmarks.iter().position(|b| b.url == tab.url) {
+                                data.bookmarks.remove(pos);
+                            } else {
+                                data.bookmarks.insert(
+                                    0,
+                                    storage::Bookmark {
+                                        title: tab.title.clone(),
+                                        url: tab.url.clone(),
+                                    },
+                                );
+                            }
+                            storage::save_data(&data);
+                        }
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
+                    }
+                    IpcCommand::RemoveBookmark { url } => {
+                        data.bookmarks.retain(|b| b.url != url);
+                        storage::save_data(&data);
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
+                    }
+                    IpcCommand::ClearHistory => {
+                        data.history.clear();
+                        storage::save_data(&data);
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
+                    }
+                    IpcCommand::SetTheme { theme } => {
+                        data.settings.theme = theme;
+                        storage::save_data(&data);
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
+                    }
+                    IpcCommand::SetSearchEngine { engine } => {
+                        data.settings.search_engine = engine;
+                        storage::save_data(&data);
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
+                    }
+                    IpcCommand::ToggleForceDark => {
+                        data.settings.force_dark_mode = !data.settings.force_dark_mode;
+                        storage::save_data(&data);
+                        let js = if data.settings.force_dark_mode {
+                            FORCE_DARK_ON_JS
+                        } else {
+                            FORCE_DARK_OFF_JS
+                        };
+                        for tab in tabs.values() {
+                            let _ = tab.webview.evaluate_script(js);
+                        }
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
+                    }
+                    IpcCommand::ToggleReaderMode => {
+                        if let Some(tab) = tabs.get(&active_tab) {
+                            let _ = tab.webview.evaluate_script(READER_MODE_JS);
+                        }
+                    }
+                    IpcCommand::ToggleAdblock => {
+                        data.settings.adblock_enabled = !data.settings.adblock_enabled;
+                        adblock_flag.store(data.settings.adblock_enabled, Ordering::Relaxed);
+                        storage::save_data(&data);
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
+                    }
+                    IpcCommand::SetUserAgent { user_agent } => {
+                        data.settings.user_agent = user_agent;
+                        storage::save_data(&data);
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
+                    }
+                    IpcCommand::ToggleDevtools => {
+                        if let Some(tab) = tabs.get_mut(&active_tab) {
+                            if tab.devtools_open {
+                                tab.webview.close_devtools();
+                            } else {
+                                tab.webview.open_devtools();
+                            }
+                            tab.devtools_open = !tab.devtools_open;
+                        }
+                    }
+                    IpcCommand::SetViewport { preset } => {
+                        viewport_preset = preset;
+                        apply_layout(
+                            &window,
+                            &chrome_webview,
+                            &tabs,
+                            active_tab,
+                            split_tab,
+                            &data.settings,
+                            chrome_height,
+                            &viewport_preset,
+                        );
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
+                    }
+                    IpcCommand::RunDevJs { code } => {
+                        if let Some(tab) = tabs.get(&active_tab) {
+                            let _ = tab.webview.evaluate_script(&code);
+                        }
+                    }
+                    IpcCommand::InjectDevCss { css } => {
+                        if let Some(tab) = tabs.get(&active_tab) {
+                            if let Ok(css_json) = serde_json::to_string(&css) {
+                                let script = format!(
+                                    "(function(){{let s=document.getElementById('__rb_dev_css');if(!s){{s=document.createElement('style');s.id='__rb_dev_css';(document.head||document.documentElement).appendChild(s);}}s.textContent={css_json};}})();"
+                                );
+                                let _ = tab.webview.evaluate_script(&script);
+                            }
+                        }
+                    }
+                    IpcCommand::ToggleCssOutlines => {
+                        if let Some(tab) = tabs.get(&active_tab) {
+                            let script = "(function(){const id='__rb_dev_outlines';const el=document.getElementById(id);if(el){el.remove();}else{const s=document.createElement('style');s.id=id;s.textContent='* { outline: 1px solid rgba(91,140,255,0.5) !important; }';(document.head||document.documentElement).appendChild(s);}})();";
+                            let _ = tab.webview.evaluate_script(script);
+                        }
+                    }
+                    IpcCommand::ClearSiteData => {
+                        if let Some(tab) = tabs.get(&active_tab) {
+                            let script = "(function(){try{localStorage.clear();sessionStorage.clear();}catch(_){}document.cookie.split(';').forEach(c=>{const k=c.split('=')[0].trim();if(k)document.cookie=k+'=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/';});location.reload();})();";
+                            let _ = tab.webview.evaluate_script(script);
+                        }
+                    }
+                    IpcCommand::FormatJsonPage => {
+                        if let Some(tab) = tabs.get(&active_tab) {
+                            let script = "(function(){try{const raw=document.body.innerText.trim();const parsed=JSON.parse(raw);const pre=document.createElement('pre');pre.textContent=JSON.stringify(parsed,null,2);pre.style.cssText='margin:0;padding:24px;background:#0f1117;color:#a5f3fc;font:13px/1.6 Consolas,monospace;min-height:100vh;white-space:pre-wrap;';document.body.innerHTML='';document.body.style.margin='0';document.body.appendChild(pre);}catch(_){}})();";
+                            let _ = tab.webview.evaluate_script(script);
+                        }
+                    }
+                    IpcCommand::ClearDevLogs => {
+                        dev_logs.clear();
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
+                    }
+                    IpcCommand::AddUserscript { domain, kind, code } => {
+                        let us_id = next_userscript_id;
+                        next_userscript_id += 1;
+                        data.userscripts.insert(
+                            0,
+                            storage::Userscript {
+                                id: us_id,
+                                domain: domain.trim().to_string(),
+                                kind,
+                                code,
+                                enabled: true,
+                            },
+                        );
+                        storage::save_data(&data);
+                        if let Some(tab) = tabs.get(&active_tab) {
+                            inject_matching_userscripts(tab, &data.userscripts);
+                        }
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
+                    }
+                    IpcCommand::ToggleUserscript { id } => {
+                        if let Some(us) = data.userscripts.iter_mut().find(|u| u.id == id) {
+                            us.enabled = !us.enabled;
+                            storage::save_data(&data);
+                        }
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
+                    }
+                    IpcCommand::DeleteUserscript { id } => {
+                        data.userscripts.retain(|u| u.id != id);
+                        storage::save_data(&data);
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
+                    }
+                    IpcCommand::SwitchWorkspace { name } => {
+                        if data.workspaces.contains(&name) {
+                            active_workspace = name;
+                            split_tab = None;
+                            if let Some(&first_id) = tab_order
+                                .iter()
+                                .find(|tid| tabs.get(tid).is_some_and(|t| t.workspace == active_workspace))
+                            {
+                                active_tab = first_id;
+                            } else {
+                                let new_id = next_tab_id;
+                                next_tab_id += 1;
+                                let sz = window.inner_size().to_logical::<f64>(window.scale_factor());
+                                let (_, c_rect, _) = compute_rects(
+                                    sz.width,
+                                    sz.height,
+                                    &data.settings,
+                                    chrome_height,
+                                    false,
+                                    &viewport_preset,
+                                );
+                                if let Ok(mut tab) = create_tab(
+                                    new_id,
+                                    NEWTAB_URL,
+                                    false,
+                                    &window,
+                                    c_rect,
+                                    &proxy,
+                                    &mut normal_ctx,
+                                    &adblock_flag,
+                                    data.settings.force_dark_mode,
+                                    &next_download_id,
+                                    &data.settings.user_agent,
+                                ) {
+                                    tab.workspace = active_workspace.clone();
+                                    tabs.insert(new_id, tab);
+                                    tab_order.push(new_id);
+                                    active_tab = new_id;
+                                }
+                            }
+                            apply_layout(
+                                &window,
+                                &chrome_webview,
+                                &tabs,
+                                active_tab,
+                                split_tab,
+                                &data.settings,
+                                chrome_height,
+                                &viewport_preset,
+                            );
+                            sync_chrome_ui(
+                                &chrome_webview,
+                                &tabs,
+                                &tab_order,
+                                active_tab,
+                                split_tab,
+                                &data,
+                                &downloads,
+                                &active_workspace,
+                                &dev_logs,
+                                &extra_ui,
+                                &viewport_preset,
+                                blocked_count,
+                            );
+                        }
+                    }
+                    IpcCommand::AddWorkspace { name } => {
+                        let clean = name.trim().to_string();
+                        if !clean.is_empty() && !data.workspaces.contains(&clean) {
+                            data.workspaces.push(clean.clone());
+                            storage::save_data(&data);
+                            active_workspace = clean;
+                            let new_id = next_tab_id;
+                            next_tab_id += 1;
+                            let sz = window.inner_size().to_logical::<f64>(window.scale_factor());
+                            let (_, c_rect, _) = compute_rects(
+                                sz.width,
+                                sz.height,
+                                &data.settings,
+                                chrome_height,
+                                false,
+                                &viewport_preset,
+                            );
+                            if let Ok(mut tab) = create_tab(
+                                new_id,
+                                NEWTAB_URL,
+                                false,
+                                &window,
+                                c_rect,
+                                &proxy,
+                                &mut normal_ctx,
+                                &adblock_flag,
+                                data.settings.force_dark_mode,
+                                &next_download_id,
+                                &data.settings.user_agent,
+                            ) {
+                                tab.workspace = active_workspace.clone();
+                                tabs.insert(new_id, tab);
+                                tab_order.push(new_id);
+                                active_tab = new_id;
+                            }
+                            apply_layout(
+                                &window,
+                                &chrome_webview,
+                                &tabs,
+                                active_tab,
+                                split_tab,
+                                &data.settings,
+                                chrome_height,
+                                &viewport_preset,
+                            );
+                            sync_chrome_ui(
+                                &chrome_webview,
+                                &tabs,
+                                &tab_order,
+                                active_tab,
+                                split_tab,
+                                &data,
+                                &downloads,
+                                &active_workspace,
+                                &dev_logs,
+                                &extra_ui,
+                                &viewport_preset,
+                                blocked_count,
+                            );
+                        }
+                    }
+                    IpcCommand::SendApiRequest { method, url, headers, body } => {
+                        let api_proxy = proxy.clone();
+                        std::thread::spawn(move || {
+                            let start = std::time::Instant::now();
+                            let cfg = ureq::config::Config::builder()
+                                .http_status_as_error(false)
+                                .build();
+                            let agent = cfg.new_agent();
+
+                            let parse_headers = |raw: &str| -> Vec<(String, String)> {
+                                raw.lines()
+                                    .filter_map(|line| {
+                                        let (k, v) = line.split_once(':')?;
+                                        Some((k.trim().to_string(), v.trim().to_string()))
+                                    })
+                                    .collect()
+                            };
+                            let hdrs = parse_headers(&headers);
+
+                            let res = match method.to_uppercase().as_str() {
+                                "POST" => {
+                                    let mut r = agent.post(&url);
+                                    for (k, v) in &hdrs {
+                                        r = r.header(k, v);
+                                    }
+                                    r.send(body.as_bytes())
+                                }
+                                "PUT" => {
+                                    let mut r = agent.put(&url);
+                                    for (k, v) in &hdrs {
+                                        r = r.header(k, v);
+                                    }
+                                    r.send(body.as_bytes())
+                                }
+                                "PATCH" => {
+                                    let mut r = agent.patch(&url);
+                                    for (k, v) in &hdrs {
+                                        r = r.header(k, v);
+                                    }
+                                    r.send(body.as_bytes())
+                                }
+                                "DELETE" => {
+                                    let mut r = agent.delete(&url);
+                                    for (k, v) in &hdrs {
+                                        r = r.header(k, v);
+                                    }
+                                    r.call()
+                                }
+                                _ => {
+                                    let mut r = agent.get(&url);
+                                    for (k, v) in &hdrs {
+                                        r = r.header(k, v);
+                                    }
+                                    r.call()
+                                }
+                            };
+
+                            let elapsed_ms = start.elapsed().as_millis();
+                            let payload = match res {
+                                Ok(resp) => {
+                                    let status = resp.status().as_u16();
+                                    let hdr_str = resp
+                                        .headers()
+                                        .iter()
+                                        .map(|(k, v)| format!("{k}: {}", v.to_str().unwrap_or("")))
+                                        .collect::<Vec<_>>()
+                                        .join("\n");
+                                    let body_text = resp.into_body().read_to_string().unwrap_or_default();
+                                    ApiResponseData {
+                                        status,
+                                        elapsed_ms,
+                                        headers: hdr_str,
+                                        body: body_text,
+                                        error: None,
+                                    }
+                                }
+                                Err(err) => ApiResponseData {
+                                    status: 0,
+                                    elapsed_ms,
+                                    headers: String::new(),
+                                    body: String::new(),
+                                    error: Some(err.to_string()),
+                                },
+                            };
+                            let _ = api_proxy.send_event(UserEvent::ApiResponse(payload));
+                        });
+                    }
+                    IpcCommand::PickColor => {
+                        if let Some(tab) = tabs.get(&active_tab) {
+                            let script = r#"
+(async function(){
+  const showToast = (txt) => {
+    let t = document.getElementById('__zv_toast');
+    if (t) t.remove();
+    t = document.createElement('div');
+    t.id = '__zv_toast';
+    t.style.cssText = 'position:fixed;bottom:18px;right:18px;z-index:2147483647;background:#19191c;color:#f1f1f4;border:1px solid #e08a3c;border-radius:8px;padding:10px 14px;font:12px Segoe UI,sans-serif;display:flex;align-items:center;gap:8px;box-shadow:0 8px 20px rgba(0,0,0,0.4);';
+    const sw = document.createElement('span');
+    sw.style.cssText = 'width:14px;height:14px;border-radius:4px;border:1px solid #444;background:' + txt;
+    t.appendChild(sw);
+    t.appendChild(document.createTextNode('Picked: ' + txt + ' (copied)'));
+    document.body.appendChild(t);
+    setTimeout(() => t.remove(), 3500);
+  };
+  if (window.EyeDropper) {
+    try {
+      const ed = new EyeDropper();
+      const res = await ed.open();
+      try { await navigator.clipboard.writeText(res.sRGBHex); } catch (_) {}
+      showToast(res.sRGBHex);
+      return;
+    } catch (_) {}
+  }
+  const onClick = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    document.removeEventListener('click', onClick, true);
+    const bg = getComputedStyle(e.target).backgroundColor || '#000000';
+    try { navigator.clipboard.writeText(bg); } catch (_) {}
+    showToast(bg);
+  };
+  document.addEventListener('click', onClick, true);
+})();
+"#;
+                            let _ = tab.webview.evaluate_script(script);
+                        }
+                    }
+                    IpcCommand::ToggleFontInspector => {
+                        if let Some(tab) = tabs.get(&active_tab) {
+                            let script = r#"
+(function(){
+  if (window.__zvFontCleanup) { window.__zvFontCleanup(); return; }
+  const hud = document.createElement('div');
+  hud.id = '__zv_font_hud';
+  hud.style.cssText = 'position:fixed;z-index:2147483647;pointer-events:none;background:#161618;color:#f1f1f4;border:1px solid #e08a3c;border-radius:7px;padding:8px 10px;font:11px/1.5 Consolas,monospace;box-shadow:0 8px 20px rgba(0,0,0,0.45);max-width:320px;';
+  document.body.appendChild(hud);
+  let lastEl = null;
+  const onMove = (e) => {
+    const el = e.target;
+    if (!el || el === hud) return;
+    if (lastEl) lastEl.style.outline = lastEl.__zvOrigOutline || '';
+    el.__zvOrigOutline = el.style.outline;
+    el.style.outline = '1px solid #e08a3c';
+    lastEl = el;
+    const cs = getComputedStyle(el);
+    hud.innerText = `<${el.tagName.toLowerCase()}>\nfont: ${cs.fontFamily}\nsize: ${cs.fontSize} · weight: ${cs.fontWeight}\nline: ${cs.lineHeight}\ncolor: ${cs.color}\nbg: ${cs.backgroundColor}`;
+    hud.style.left = Math.min(e.clientX + 14, window.innerWidth - 330) + 'px';
+    hud.style.top = Math.min(e.clientY + 14, window.innerHeight - 130) + 'px';
+  };
+  const cleanup = () => {
+    document.removeEventListener('mousemove', onMove, true);
+    document.removeEventListener('keydown', onKey, true);
+    if (lastEl) lastEl.style.outline = lastEl.__zvOrigOutline || '';
+    hud.remove();
+    window.__zvFontCleanup = null;
+  };
+  const onKey = (e) => { if (e.key === 'Escape') cleanup(); };
+  document.addEventListener('mousemove', onMove, true);
+  document.addEventListener('keydown', onKey, true);
+  window.__zvFontCleanup = cleanup;
+})();
+"#;
+                            let _ = tab.webview.evaluate_script(script);
+                        }
+                    }
+                    IpcCommand::GenerateQr => {
+                        if let Some(tab) = tabs.get(&active_tab) {
+                            if let Ok(code) = QrCode::new(tab.url.as_bytes()) {
+                                let svg_str = code
+                                    .render::<svg::Color>()
+                                    .min_dimensions(180, 180)
+                                    .dark_color(svg::Color("#f1f1f4"))
+                                    .light_color(svg::Color("#161618"))
+                                    .build();
+                                if let (Ok(svg_json), Ok(url_json)) = (
+                                    serde_json::to_string(&svg_str),
+                                    serde_json::to_string(&tab.url),
+                                ) {
+                                    let script = format!(
+                                        "if(window.onQrGenerated) window.onQrGenerated({svg_json}, {url_json});"
+                                    );
+                                    let _ = chrome_webview.evaluate_script(&script);
+                                }
+                            }
+                        }
+                    }
+                    IpcCommand::CaptureScreenshot => {
+                        let pos = window.outer_position().unwrap_or_default();
+                        let sz = window.outer_size();
+                        let out_path = storage::downloads_dir()
+                            .join(format!("Zivar-Screenshot-{}.png", storage::now_secs()));
+                        let out_str = out_path.to_string_lossy().to_string();
+                        let shot_proxy = proxy.clone();
+                        std::thread::spawn(move || {
+                            let ps = format!(
+                                "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $bmp = New-Object System.Drawing.Bitmap({}, {}); $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen({}, {}, 0, 0, $bmp.Size); $bmp.Save('{}', [System.Drawing.Imaging.ImageFormat]::Png); $g.Dispose(); $bmp.Dispose()",
+                                sz.width.max(1),
+                                sz.height.max(1),
+                                pos.x,
+                                pos.y,
+                                out_str.replace('\'', "''")
+                            );
+                            let res = std::process::Command::new("powershell")
+                                .args(["-NoProfile", "-Command", &ps])
+                                .status();
+                            let msg = match res {
+                                Ok(s) if s.success() => format!("Saved screenshot: {out_str}"),
+                                _ => "Screenshot capture failed".to_string(),
+                            };
+                            let _ = shot_proxy.send_event(UserEvent::ScreenshotDone(msg));
+                        });
+                    }
+                    IpcCommand::InspectSiteStorage => {
+                        if let Some(tab) = tabs.get(&active_tab) {
+                            let script = r#"
+(function(){
+  try {
+    const ls = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      ls.push([k, localStorage.getItem(k) || '']);
+    }
+    const cookies = document.cookie ? document.cookie.split(';').map(c => {
+      const idx = c.indexOf('=');
+      if (idx < 0) return [c.trim(), ''];
+      return [c.slice(0, idx).trim(), c.slice(idx + 1).trim()];
+    }).filter(p => p[0]) : [];
+    if (window.ipc && window.ipc.postMessage) {
+      window.ipc.postMessage(JSON.stringify({ type: 'site_storage', local_storage: ls, cookies: cookies }));
+    }
+  } catch (_) {}
+})();
+"#;
+                            let _ = tab.webview.evaluate_script(script);
+                        }
+                    }
+                    IpcCommand::SetSiteStorage { kind, key, value } => {
+                        if let Some(tab) = tabs.get(&active_tab) {
+                            if let (Ok(k_json), Ok(v_json)) =
+                                (serde_json::to_string(&key), serde_json::to_string(&value))
+                            {
+                                let script = if kind == "cookie" {
+                                    format!("document.cookie = {k_json} + '=' + {v_json} + ';path=/';")
+                                } else {
+                                    format!("localStorage.setItem({k_json}, {v_json});")
+                                };
+                                let _ = tab.webview.evaluate_script(&script);
+                                let _ = proxy.send_event(UserEvent::IpcMessage(IpcCommand::InspectSiteStorage));
+                            }
+                        }
+                    }
+                    IpcCommand::DeleteSiteStorage { kind, key } => {
+                        if let Some(tab) = tabs.get(&active_tab) {
+                            if let Ok(k_json) = serde_json::to_string(&key) {
+                                let script = if kind == "cookie" {
+                                    format!("document.cookie = {k_json} + '=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/';")
+                                } else {
+                                    format!("localStorage.removeItem({k_json});")
+                                };
+                                let _ = tab.webview.evaluate_script(&script);
+                                let _ = proxy.send_event(UserEvent::IpcMessage(IpcCommand::InspectSiteStorage));
+                            }
+                        }
+                    }
+                    IpcCommand::UnlockVault { master } => {
+                        match vault::unlock_or_create(&master) {
+                            Ok(entries) => {
+                                extra_ui.vault_unlocked = true;
+                                extra_ui.vault_master = Some(master);
+                                extra_ui.vault_entries = entries;
+                                sync_chrome_ui(
+                                    &chrome_webview,
+                                    &tabs,
+                                    &tab_order,
+                                    active_tab,
+                                    split_tab,
+                                    &data,
+                                    &downloads,
+                                    &active_workspace,
+                                    &dev_logs,
+                                    &extra_ui,
+                                    &viewport_preset,
+                                    blocked_count,
+                                );
+                            }
+                            Err(err) => {
+                                if let Ok(msg_json) = serde_json::to_string(&err) {
+                                    let _ = chrome_webview.evaluate_script(&format!(
+                                        "if(window.onToast) window.onToast({msg_json});"
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    IpcCommand::LockVault => {
+                        extra_ui.vault_unlocked = false;
+                        extra_ui.vault_master = None;
+                        extra_ui.vault_entries.clear();
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
+                    }
+                    IpcCommand::AddVaultEntry {
+                        domain,
+                        username,
+                        password,
+                    } => {
+                        if let Some(master) = &extra_ui.vault_master {
+                            let next_id = extra_ui
+                                .vault_entries
+                                .iter()
+                                .map(|e| e.id)
+                                .max()
+                                .unwrap_or(0)
+                                + 1;
+                            extra_ui.vault_entries.insert(
+                                0,
+                                vault::VaultEntry {
+                                    id: next_id,
+                                    domain: domain.trim().to_string(),
+                                    username,
+                                    password,
+                                },
+                            );
+                            let _ = vault::save_vault(master, &extra_ui.vault_entries);
+                            sync_chrome_ui(
+                                &chrome_webview,
+                                &tabs,
+                                &tab_order,
+                                active_tab,
+                                split_tab,
+                                &data,
+                                &downloads,
+                                &active_workspace,
+                                &dev_logs,
+                                &extra_ui,
+                                &viewport_preset,
+                                blocked_count,
+                            );
+                        }
+                    }
+                    IpcCommand::DeleteVaultEntry { id } => {
+                        if let Some(master) = &extra_ui.vault_master {
+                            extra_ui.vault_entries.retain(|e| e.id != id);
+                            let _ = vault::save_vault(master, &extra_ui.vault_entries);
+                            sync_chrome_ui(
+                                &chrome_webview,
+                                &tabs,
+                                &tab_order,
+                                active_tab,
+                                split_tab,
+                                &data,
+                                &downloads,
+                                &active_workspace,
+                                &dev_logs,
+                                &extra_ui,
+                                &viewport_preset,
+                                blocked_count,
+                            );
+                        }
+                    }
+                    IpcCommand::AutofillVault { id } => {
+                        if extra_ui.vault_unlocked {
+                            if let (Some(entry), Some(tab)) = (
+                                extra_ui.vault_entries.iter().find(|e| e.id == id),
+                                tabs.get(&active_tab),
+                            ) {
+                                if let (Ok(u_json), Ok(p_json)) = (
+                                    serde_json::to_string(&entry.username),
+                                    serde_json::to_string(&entry.password),
+                                ) {
+                                    let script = format!(
+                                        r#"(function(){{
+  const setVal = (el, val) => {{
+    if (!el) return;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    setter.call(el, val);
+    el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+    el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+  }};
+  const pw = document.querySelector('input[type="password"]');
+  const user = document.querySelector('input[type="email"], input[name*="user" i], input[name*="email" i], input[type="text"]');
+  setVal(user, {u_json});
+  setVal(pw, {p_json});
+}})();"#
+                                    );
+                                    let _ = tab.webview.evaluate_script(&script);
+                                }
+                            }
+                        }
+                    }
+                    IpcCommand::SetChromeHeight { height } => {
+                        let clamped = height.max(TOPBAR_HEIGHT);
+                        if (chrome_height - clamped).abs() > 0.5 {
+                            chrome_height = clamped;
+                            apply_layout(
+                                &window,
+                                &chrome_webview,
+                                &tabs,
+                                active_tab,
+                                split_tab,
+                                &data.settings,
+                                chrome_height,
+                                &viewport_preset,
+                            );
+                        }
+                    }
+                    IpcCommand::DragWindow => {
+                        let _ = window.drag_window();
+                    }
+                    IpcCommand::MinimizeWindow => {
+                        window.set_minimized(true);
+                    }
+                    IpcCommand::ToggleMaximize => {
+                        window.set_maximized(!window.is_maximized());
+                    }
+                    IpcCommand::CloseWindow => {
+                        data.session_tabs = tab_order
+                            .iter()
+                            .filter_map(|id| tabs.get(id))
+                            .filter(|t| !t.incognito)
+                            .map(|t| t.url.clone())
+                            .collect();
+                        storage::save_data(&data);
+                        *control_flow = ControlFlow::Exit;
+                    }
+                },
+            },
+            _ => {}
+        }
+    });
+}
