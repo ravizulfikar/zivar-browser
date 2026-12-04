@@ -1,0 +1,2248 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Zivar Browser</title>
+  <style>
+    :root, html[data-theme="dark"] {
+      --bg-bar: #161618;
+      --bg-nav: #1f1f22;
+      --bg-tab: #1a1a1d;
+      --bg-tab-active: #27272b;
+      --bg-input: #121214;
+      --bg-panel: #19191c;
+      --bg-card: #212125;
+      --border: #2e2e34;
+      --text: #f1f1f4;
+      --text-muted: #93939d;
+      --accent: #e08a3c;
+      --accent-soft: rgba(224, 138, 60, 0.14);
+      --hover: #2a2a30;
+      --danger: #d94848;
+    }
+
+    html[data-theme="light"] {
+      --bg-bar: #e8e8ec;
+      --bg-nav: #f6f6f8;
+      --bg-tab: #dedee4;
+      --bg-tab-active: #ffffff;
+      --bg-input: #ffffff;
+      --bg-panel: #f5f5f7;
+      --bg-card: #ffffff;
+      --border: #d4d4dc;
+      --text: #18181b;
+      --text-muted: #64646e;
+      --accent: #c76b1f;
+      --accent-soft: rgba(199, 107, 31, 0.12);
+      --hover: #e4e4ea;
+      --danger: #cf3636;
+    }
+
+    html[data-theme="midnight"] {
+      --bg-bar: #0c0e12;
+      --bg-nav: #14171d;
+      --bg-tab: #101318;
+      --bg-tab-active: #1c212b;
+      --bg-input: #090b0e;
+      --bg-panel: #11141a;
+      --bg-card: #181c24;
+      --border: #252b36;
+      --text: #eaedf2;
+      --text-muted: #868f9e;
+      --accent: #60a5fa;
+      --accent-soft: rgba(96, 165, 250, 0.14);
+      --hover: #1e242f;
+      --danger: #e04848;
+    }
+
+    html[data-theme="rose"] {
+      --bg-bar: #191416;
+      --bg-nav: #231c1f;
+      --bg-tab: #1e181b;
+      --bg-tab-active: #2e2429;
+      --bg-input: #141012;
+      --bg-panel: #1c1719;
+      --bg-card: #261f22;
+      --border: #382e32;
+      --text: #f4ecee;
+      --text-muted: #a6959b;
+      --accent: #e07a96;
+      --accent-soft: rgba(224, 122, 150, 0.14);
+      --hover: #32282c;
+      --danger: #e55c72;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg-bar);
+      color: var(--text);
+      font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+      font-size: 13px;
+    }
+
+    svg {
+      display: block;
+      flex-shrink: 0;
+    }
+
+    .chrome {
+      display: flex;
+      flex-direction: column;
+      width: 100%;
+      height: 100%;
+    }
+
+    .topbar-shell {
+      display: flex;
+      flex-direction: column;
+      background: var(--bg-nav);
+      border-bottom: 1px solid var(--border);
+    }
+
+    /* Tab bar: 40px */
+    .tab-bar {
+      display: flex;
+      align-items: flex-end;
+      height: 40px;
+      padding: 6px 8px 0 10px;
+      gap: 4px;
+      background: var(--bg-bar);
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+
+    .tab-bar::-webkit-scrollbar {
+      display: none;
+    }
+
+    .tab {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 130px;
+      max-width: 210px;
+      height: 33px;
+      padding: 0 10px;
+      background: var(--bg-tab);
+      color: var(--text-muted);
+      border-radius: 6px 6px 0 0;
+      border: 1px solid transparent;
+      border-bottom: none;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background 0.14s, color 0.14s;
+      position: relative;
+    }
+
+    .tab:hover {
+      background: var(--hover);
+      color: var(--text);
+    }
+
+    .tab.active {
+      background: var(--bg-nav);
+      color: var(--text);
+      border-color: var(--border);
+    }
+
+    .tab.split::after {
+      content: "";
+      position: absolute;
+      left: 10px;
+      right: 10px;
+      bottom: 2px;
+      height: 2px;
+      border-radius: 2px;
+      background: var(--accent);
+    }
+
+    .tab.pinned {
+      min-width: 44px;
+      max-width: 112px;
+      padding: 0 8px;
+    }
+
+    .tab-icon {
+      width: 15px;
+      height: 15px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--accent);
+      flex-shrink: 0;
+    }
+
+    .tab-icon img {
+      width: 14px;
+      height: 14px;
+      border-radius: 3px;
+    }
+
+    .spinner {
+      width: 13px;
+      height: 13px;
+      border: 2px solid var(--border);
+      border-top-color: var(--accent);
+      border-radius: 50%;
+      animation: spin 0.7s linear infinite;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    .tab-title {
+      flex: 1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: 12px;
+      font-weight: 500;
+    }
+
+    .tab-close {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 18px;
+      height: 18px;
+      border: none;
+      border-radius: 5px;
+      background: transparent;
+      color: var(--text-muted);
+      cursor: pointer;
+      opacity: 0.65;
+      transition: background 0.12s, color 0.12s, opacity 0.12s;
+    }
+
+    .tab:hover .tab-close,
+    .tab.active .tab-close {
+      opacity: 1;
+    }
+
+    .tab-close:hover {
+      background: rgba(255, 255, 255, 0.14);
+      color: var(--text);
+    }
+
+    .tab-actions {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      padding-bottom: 3px;
+      margin-left: 2px;
+      flex-shrink: 0;
+    }
+
+    .icon-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 28px;
+      height: 28px;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--text-muted);
+      cursor: pointer;
+      transition: background 0.12s, color 0.12s;
+      flex-shrink: 0;
+    }
+
+    .icon-btn:hover {
+      background: var(--hover);
+      color: var(--text);
+    }
+
+    .icon-btn.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    /* Frameless window controls */
+    .win-controls {
+      margin-left: auto;
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      padding-bottom: 4px;
+      padding-left: 10px;
+      flex-shrink: 0;
+    }
+
+    .win-btn {
+      width: 34px;
+      height: 28px;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--text-muted);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: background 0.12s, color 0.12s;
+    }
+
+    .win-btn:hover {
+      background: var(--hover);
+      color: var(--text);
+    }
+
+    .win-btn.close:hover {
+      background: var(--danger);
+      color: #fff;
+    }
+
+    /* Nav bar: 52px */
+    .nav-bar {
+      display: flex;
+      align-items: center;
+      height: 52px;
+      padding: 0 10px;
+      gap: 6px;
+      background: var(--bg-nav);
+    }
+
+    .nav-group {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+
+    .omnibox-wrap {
+      flex: 1;
+      position: relative;
+      display: flex;
+      align-items: center;
+      min-width: 140px;
+    }
+
+    .omnibox {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      height: 32px;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0 8px 0 10px;
+      transition: border-color 0.12s;
+    }
+
+    .omnibox:focus-within {
+      border-color: var(--accent);
+    }
+
+    .omnibox-shield {
+      color: var(--text-muted);
+      display: inline-flex;
+      align-items: center;
+    }
+
+    #url-input {
+      flex: 1;
+      border: none;
+      outline: none;
+      background: transparent;
+      color: var(--text);
+      font-size: 13px;
+      user-select: text;
+      min-width: 40px;
+    }
+
+    #url-input::placeholder {
+      color: var(--text-muted);
+    }
+
+    .star-btn {
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+    }
+
+    .star-btn:hover {
+      background: var(--hover);
+      color: var(--text);
+    }
+
+    .star-btn.bookmarked {
+      color: #f5b942;
+    }
+
+    .k-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 30px;
+      padding: 0 10px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--bg-card);
+      color: var(--text-muted);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: border-color 0.12s, color 0.12s, background 0.12s;
+    }
+
+    .k-pill:hover {
+      border-color: var(--accent);
+      color: var(--text);
+      background: var(--hover);
+    }
+
+    .kbd {
+      font-size: 10px;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: var(--bg-bar);
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+    }
+
+    /* Autocomplete */
+    .autocomplete {
+      display: none;
+      position: absolute;
+      top: 40px;
+      left: 0;
+      right: 0;
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      box-shadow: 0 14px 28px rgba(0, 0, 0, 0.38);
+      z-index: 40;
+      max-height: 240px;
+      overflow-y: auto;
+      padding: 4px;
+    }
+
+    .autocomplete.open {
+      display: block;
+    }
+
+    .ac-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      cursor: pointer;
+    }
+
+    .ac-item:hover {
+      background: var(--hover);
+    }
+
+    .ac-title {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .ac-url {
+      font-size: 11px;
+      color: var(--text-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 45%;
+    }
+
+    /* Find Bar */
+    .find-bar {
+      display: none;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 12px;
+      background: var(--bg-panel);
+      border-top: 1px solid var(--border);
+    }
+
+    .find-bar.open {
+      display: flex;
+    }
+
+    .find-bar input {
+      width: 260px;
+      height: 30px;
+      padding: 0 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg-input);
+      color: var(--text);
+      outline: none;
+      user-select: text;
+    }
+
+    .find-bar input:focus {
+      border-color: var(--accent);
+    }
+
+    /* Command Palette */
+    .cmd-palette {
+      display: none;
+      flex-direction: column;
+      background: var(--bg-panel);
+      border-top: 1px solid var(--border);
+      padding: 14px;
+      gap: 10px;
+      flex: 1;
+      overflow: hidden;
+    }
+
+    .cmd-palette.open {
+      display: flex;
+    }
+
+    .cmd-input {
+      width: 100%;
+      height: 38px;
+      padding: 0 14px;
+      border-radius: 10px;
+      border: 1px solid var(--accent);
+      background: var(--bg-input);
+      color: var(--text);
+      font-size: 13px;
+      outline: none;
+      user-select: text;
+    }
+
+    .cmd-list {
+      flex: 1;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .cmd-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 9px 12px;
+      border-radius: 8px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      cursor: pointer;
+      font-size: 12px;
+    }
+
+    .cmd-item:hover {
+      background: var(--hover);
+      border-color: var(--accent);
+    }
+
+    .cmd-badge {
+      font-size: 10px;
+      color: var(--text-muted);
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--bg-bar);
+      border: 1px solid var(--border);
+    }
+
+    /* Drawer */
+    .drawer {
+      display: none;
+      flex: 1;
+      flex-direction: column;
+      background: var(--bg-panel);
+      overflow: hidden;
+    }
+
+    /* Zivar Studio Command Center Drawer (2-Column) */
+    .drawer {
+      display: none;
+      flex: 1;
+      flex-direction: row;
+      background: var(--bg-panel);
+      border-top: 1px solid var(--border);
+      overflow: hidden;
+    }
+
+    .drawer.open {
+      display: flex;
+    }
+
+    .drawer-rail {
+      width: 172px;
+      flex-shrink: 0;
+      background: var(--bg-bar);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      padding: 10px 8px;
+      gap: 8px;
+    }
+
+    .drawer-brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 4px 6px 8px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .drawer-brand-name {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    .drawer-brand-tag {
+      font-size: 10px;
+      color: var(--text-muted);
+    }
+
+    .drawer-nav {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      flex: 1;
+      overflow-y: auto;
+    }
+
+    .drawer-tab {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      width: 100%;
+      border: 1px solid transparent;
+      border-radius: 8px;
+      padding: 8px 10px;
+      background: transparent;
+      color: var(--text-muted);
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 500;
+      text-align: left;
+      transition: background 0.12s, color 0.12s, border-color 0.12s;
+    }
+
+    .drawer-tab:hover {
+      background: var(--hover);
+      color: var(--text);
+    }
+
+    .drawer-tab.active {
+      background: var(--accent-soft);
+      border-color: rgba(91, 140, 255, 0.35);
+      color: var(--text);
+      font-weight: 600;
+    }
+
+    .drawer-nav-count {
+      margin-left: auto;
+      font-size: 10px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: var(--bg-card);
+      color: var(--text-muted);
+      border: 1px solid var(--border);
+    }
+
+    .drawer-shield {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    .drawer-shield strong {
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    .drawer-main {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      overflow: hidden;
+    }
+
+    .drawer-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 18px;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-nav);
+    }
+
+    .drawer-header-title {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    .drawer-header-sub {
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-top: 1px;
+    }
+
+    .drawer-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .drawer-body::-webkit-scrollbar,
+    .log-box::-webkit-scrollbar,
+    .api-res::-webkit-scrollbar {
+      width: 6px;
+    }
+
+    .drawer-body::-webkit-scrollbar-thumb,
+    .log-box::-webkit-scrollbar-thumb,
+    .api-res::-webkit-scrollbar-thumb {
+      background: var(--border);
+      border-radius: 999px;
+    }
+
+    .zivar-logo-chip {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 4px;
+      margin-right: 4px;
+      flex-shrink: 0;
+    }
+
+    .qr-box {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      padding: 12px;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+    }
+
+    .toast-bar {
+      display: none;
+      padding: 7px 12px;
+      background: var(--bg-card);
+      border-bottom: 1px solid var(--accent);
+      color: var(--text);
+      font-size: 12px;
+    }
+
+    .toast-bar.open {
+      display: block;
+    }
+
+    .tools-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+      gap: 10px;
+    }
+
+    .tool-card {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 12px;
+      border-radius: 10px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      cursor: pointer;
+      text-align: left;
+      color: var(--text);
+      transition: border-color 0.14s, background 0.14s;
+    }
+
+    .tool-card:hover {
+      border-color: var(--accent);
+      background: var(--hover);
+    }
+
+    .tool-card.active {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+
+    .tool-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 8px;
+      background: var(--bg-bar);
+      border: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--accent);
+      flex-shrink: 0;
+    }
+
+    .tool-meta {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .tool-title {
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .tool-desc {
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    .zoom-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 14px;
+      border-radius: 10px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+    }
+
+    .zoom-controls {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .list-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 9px 12px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+    }
+
+    .list-main {
+      flex: 1;
+      min-width: 0;
+      cursor: pointer;
+    }
+
+    .list-title {
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--text);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .list-sub {
+      font-size: 11px;
+      color: var(--text-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      margin-top: 2px;
+    }
+
+    .setting-card {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 14px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+    }
+
+    select, .ua-input {
+      background: var(--bg-input);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 6px 10px;
+      font-size: 12px;
+      outline: none;
+    }
+
+    .ua-input {
+      width: 240px;
+      user-select: text;
+    }
+
+    .pill-btn {
+      border: 1px solid var(--border);
+      background: var(--bg-nav);
+      color: var(--text);
+      border-radius: 7px;
+      padding: 6px 12px;
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 500;
+    }
+
+    .pill-btn:hover {
+      background: var(--hover);
+    }
+
+    .pill-btn.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+
+    .dev-section {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .dev-chip-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .dev-textarea {
+      width: 100%;
+      min-height: 76px;
+      background: var(--bg-input);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-family: Consolas, "Courier New", monospace;
+      font-size: 12px;
+      resize: vertical;
+      outline: none;
+      user-select: text;
+    }
+
+    .dev-textarea:focus {
+      border-color: var(--accent);
+    }
+
+    .ws-select {
+      height: 28px;
+      margin-bottom: 3px;
+      margin-right: 4px;
+      padding: 0 8px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--text);
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .log-box {
+      max-height: 180px;
+      overflow-y: auto;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 8px;
+      font-family: Consolas, monospace;
+      font-size: 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .log-row {
+      display: flex;
+      gap: 8px;
+      border-bottom: 1px solid rgba(255,255,255,0.04);
+      padding-bottom: 3px;
+      word-break: break-word;
+      user-select: text;
+    }
+
+    .log-kind {
+      font-weight: 700;
+      text-transform: uppercase;
+      min-width: 40px;
+    }
+    .log-kind.log { color: #94a3b8; }
+    .log-kind.warn { color: #f59e0b; }
+    .log-kind.error { color: #f87171; }
+    .log-kind.net { color: #38bdf8; }
+
+    .api-row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .api-res {
+      max-height: 220px;
+      overflow-y: auto;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+      font-family: Consolas, monospace;
+      font-size: 12px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      user-select: text;
+      color: #a5f3fc;
+    }
+
+    /* Sidebar Mode */
+    body.sidebar-mode .topbar-shell {
+      height: 100%;
+      border-bottom: none;
+      border-right: 1px solid var(--border);
+    }
+
+    body.sidebar-mode .nav-bar {
+      order: 1;
+      flex-wrap: wrap;
+      height: auto;
+      padding: 10px 8px;
+      gap: 6px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    body.sidebar-mode .omnibox-wrap {
+      order: 10;
+      flex-basis: 100%;
+    }
+
+    body.sidebar-mode .k-pill span {
+      display: none;
+    }
+
+    body.sidebar-mode .tab-bar {
+      order: 2;
+      flex-direction: column;
+      align-items: stretch;
+      height: auto;
+      flex: 1;
+      padding: 8px;
+      gap: 4px;
+      overflow-y: auto;
+      overflow-x: hidden;
+    }
+
+    body.sidebar-mode .tab {
+      max-width: none;
+      min-width: 0;
+      width: 100%;
+      border-radius: 8px;
+      border: 1px solid transparent;
+    }
+
+    body.sidebar-mode .tab.active {
+      border-color: var(--border);
+    }
+
+    body.sidebar-mode .win-controls {
+      margin-left: 0;
+      padding-left: 0;
+      justify-content: flex-end;
+    }
+
+    body.sidebar-collapsed .nav-bar,
+    body.sidebar-collapsed .tab-title,
+    body.sidebar-collapsed .tab-close,
+    body.sidebar-collapsed .drawer,
+    body.sidebar-collapsed .cmd-palette {
+      display: none !important;
+    }
+
+    body.sidebar-collapsed .tab {
+      justify-content: center;
+      padding: 0;
+    }
+  </style>
+</head>
+<body>
+  <div class="chrome">
+    <div class="topbar-shell">
+      <div class="tab-bar" id="tab-bar">
+        <div class="zivar-logo-chip" title="Zivar Browser">
+          <svg width="20" height="20" viewBox="0 0 32 32" fill="none">
+            <rect x="2" y="2" width="28" height="28" rx="6" fill="#27272b" stroke="#3c3c44" stroke-width="1.5"/>
+            <path d="M10 10.5H22L10.5 21.5H22" stroke="#e08a3c" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <select class="ws-select" id="workspace-select" title="Switch Workspace"></select>
+        <div class="tab-actions" id="tab-actions">
+          <button class="icon-btn" id="new-tab-btn" title="New Tab (Ctrl+T)">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+        </div>
+        <div class="win-controls">
+          <button class="win-btn" id="win-min-btn" title="Minimize">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14"/></svg>
+          </button>
+          <button class="win-btn" id="win-max-btn" title="Maximize / Restore">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"/></svg>
+          </button>
+          <button class="win-btn close" id="win-close-btn" title="Close Window">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="nav-bar">
+        <div class="nav-group">
+          <button class="icon-btn" id="back-btn" title="Back">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>
+          </button>
+          <button class="icon-btn" id="forward-btn" title="Forward">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
+          </button>
+          <button class="icon-btn" id="reload-btn" title="Reload (Ctrl+R)">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+          </button>
+          <button class="icon-btn" id="home-btn" title="Home (New Tab)">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/></svg>
+          </button>
+        </div>
+
+        <div class="omnibox-wrap">
+          <form class="omnibox" id="url-form">
+            <span class="omnibox-shield" title="Search or URL">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            </span>
+            <input id="url-input" type="text" placeholder="Search or enter URL (Ctrl+L) — bangs: !yt !gh !w !g" autocomplete="off" spellcheck="false" />
+            <button type="button" class="star-btn" id="bookmark-btn" title="Bookmark this page">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+            </button>
+          </form>
+          <div class="autocomplete" id="autocomplete"></div>
+        </div>
+
+        <div class="nav-group">
+          <button class="icon-btn" id="split-btn" title="Split View (2 pages side-by-side)">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></svg>
+          </button>
+          <button class="icon-btn" id="sidebar-toggle-btn" title="Toggle Vertical Sidebar">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+          </button>
+          <button class="icon-btn" id="sidebar-collapse-btn" title="Collapse / Expand Sidebar" style="display:none;">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+          </button>
+          <button class="k-pill" id="cmd-btn" title="Command Palette (Ctrl+K)">
+            <span>Actions</span>
+            <span class="kbd">Ctrl+K</span>
+          </button>
+          <button class="icon-btn" id="drawer-btn" title="Tools, Bookmarks, History, Downloads & Settings">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="find-bar" id="find-bar">
+        <input id="find-input" type="text" placeholder="Find in page..." />
+        <button class="pill-btn" id="find-prev-btn">Previous</button>
+        <button class="pill-btn" id="find-next-btn">Next</button>
+        <button class="pill-btn" id="find-close-btn">Done</button>
+      </div>
+    </div>
+
+    <div class="cmd-palette" id="cmd-palette">
+      <input class="cmd-input" id="cmd-input" type="text" placeholder="Type a command, open tab, bookmark, or history... (Esc to close)" autocomplete="off" />
+      <div class="cmd-list" id="cmd-list"></div>
+    </div>
+
+    <div class="drawer" id="drawer">
+      <div class="drawer-rail">
+        <div class="drawer-brand">
+          <svg width="22" height="22" viewBox="0 0 32 32" fill="none">
+            <rect x="2" y="2" width="28" height="28" rx="6" fill="#27272b" stroke="#3c3c44" stroke-width="1.5"/>
+            <path d="M10 10.5H22L10.5 21.5H22" stroke="#e08a3c" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <div>
+            <div class="drawer-brand-name">Zivar Browser</div>
+            <div class="drawer-brand-tag">v0.1 · Local</div>
+          </div>
+        </div>
+        <div class="drawer-nav">
+          <button class="drawer-tab active" data-panel="tools">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+            <span>Quick Tools</span>
+          </button>
+          <button class="drawer-tab" data-panel="developer">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+            <span>Developer</span>
+            <span class="drawer-nav-count" id="nav-count-dev">0</span>
+          </button>
+          <button class="drawer-tab" data-panel="api">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 2L11 13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+            <span>API Client</span>
+          </button>
+          <button class="drawer-tab" data-panel="bookmarks">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15 8.5 22 9.3 17 14 18.2 21 12 17.7 5.8 21 7 14 2 9.3 9 8.5 12 2"/></svg>
+            <span>Bookmarks</span>
+            <span class="drawer-nav-count" id="nav-count-bm">0</span>
+          </button>
+          <button class="drawer-tab" data-panel="history">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
+            <span>History</span>
+          </button>
+          <button class="drawer-tab" data-panel="downloads">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            <span>Downloads</span>
+            <span class="drawer-nav-count" id="nav-count-dl">0</span>
+          </button>
+          <button class="drawer-tab" data-panel="vault">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            <span>Vault</span>
+            <span class="drawer-nav-count" id="nav-count-vault">🔒</span>
+          </button>
+          <button class="drawer-tab" data-panel="settings">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.74 0-1.25.4-1.51 1z"/></svg>
+            <span>Settings</span>
+          </button>
+        </div>
+        <div class="drawer-shield">
+          <span>AdShield</span>
+          <strong id="drawer-adblock-pill">0 blocked</strong>
+        </div>
+      </div>
+      <div class="drawer-main">
+        <div class="drawer-header">
+          <div>
+            <div class="drawer-header-title" id="drawer-panel-title">Quick Tools</div>
+            <div class="drawer-header-sub" id="drawer-panel-sub">Browser actions, privacy &amp; layout controls</div>
+          </div>
+          <button class="icon-btn" id="drawer-close-btn" title="Close Menu">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+        <div class="toast-bar" id="drawer-toast"></div>
+        <div class="drawer-body" id="drawer-body"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const tabBar = document.getElementById("tab-bar");
+    const tabActions = document.getElementById("tab-actions");
+    const urlForm = document.getElementById("url-form");
+    const urlInput = document.getElementById("url-input");
+    const bookmarkBtn = document.getElementById("bookmark-btn");
+    const autocompleteEl = document.getElementById("autocomplete");
+    const findBar = document.getElementById("find-bar");
+    const findInput = document.getElementById("find-input");
+    const drawer = document.getElementById("drawer");
+    const drawerBody = document.getElementById("drawer-body");
+    const cmdPalette = document.getElementById("cmd-palette");
+    const cmdInput = document.getElementById("cmd-input");
+    const cmdList = document.getElementById("cmd-list");
+    const splitBtn = document.getElementById("split-btn");
+    const sidebarToggleBtn = document.getElementById("sidebar-toggle-btn");
+    const sidebarCollapseBtn = document.getElementById("sidebar-collapse-btn");
+    const drawerBtn = document.getElementById("drawer-btn");
+    const workspaceSelect = document.getElementById("workspace-select");
+
+    let lastApiResponse = null;
+    let lastQrData = null;
+    let apiMethodState = "GET";
+    let apiUrlState = "https://httpbin.org/get";
+    let apiHeadersState = "Accept: application/json";
+    let apiBodyState = "";
+
+    workspaceSelect.addEventListener("change", () => {
+      sendIpc({ type: "switch_workspace", name: workspaceSelect.value });
+    });
+
+    window.onApiResponse = function (res) {
+      lastApiResponse = res;
+      if (isDrawerOpen && currentPanel === "api") {
+        renderDrawer();
+      }
+    };
+
+    window.onQrGenerated = function (svg, url) {
+      lastQrData = { svg, url };
+      if (!isDrawerOpen) toggleDrawer(true);
+      document.querySelectorAll(".drawer-tab").forEach((b) => b.classList.toggle("active", b.dataset.panel === "tools"));
+      currentPanel = "tools";
+      renderDrawer();
+    };
+
+    window.onToast = function (msg) {
+      const toast = document.getElementById("drawer-toast");
+      if (toast) {
+        toast.textContent = msg;
+        toast.classList.add("open");
+        setTimeout(() => toast.classList.remove("open"), 4000);
+      }
+    };
+
+    let appState = null;
+    let lastActiveTabId = null;
+    let currentPanel = "tools";
+    let isDrawerOpen = false;
+    let isFindOpen = false;
+    let isAutocompleteOpen = false;
+    let isCmdOpen = false;
+
+    function sendIpc(payload) {
+      if (window.ipc && typeof window.ipc.postMessage === "function") {
+        window.ipc.postMessage(JSON.stringify(payload));
+      }
+    }
+
+    function syncOverlaySize() {
+      let height = 92;
+      if (isDrawerOpen || isCmdOpen) {
+        height = 460;
+      } else if (isAutocompleteOpen) {
+        const acH = Math.min(autocompleteEl.scrollHeight + 16, 240);
+        height = 92 + (isFindOpen ? 48 : 0) + acH;
+      } else if (isFindOpen) {
+        height = 140;
+      }
+      sendIpc({ type: "set_chrome_height", height });
+    }
+
+    function getFaviconUrl(rawUrl) {
+      try {
+        const u = new URL(rawUrl);
+        if (u.protocol === "http:" || u.protocol === "https:") {
+          return "https://www.google.com/s2/favicons?domain=" + encodeURIComponent(u.hostname) + "&sz=32";
+        }
+      } catch (_) {}
+      return "";
+    }
+
+    // Navigation & window events
+    document.getElementById("back-btn").addEventListener("click", () => sendIpc({ type: "back" }));
+    document.getElementById("forward-btn").addEventListener("click", () => sendIpc({ type: "forward" }));
+    document.getElementById("reload-btn").addEventListener("click", () => sendIpc({ type: "reload" }));
+    document.getElementById("home-btn").addEventListener("click", () => sendIpc({ type: "home" }));
+    document.getElementById("new-tab-btn").addEventListener("click", () => sendIpc({ type: "new_tab", incognito: false }));
+    bookmarkBtn.addEventListener("click", () => sendIpc({ type: "toggle_bookmark" }));
+    splitBtn.addEventListener("click", () => sendIpc({ type: "toggle_split" }));
+    sidebarToggleBtn.addEventListener("click", () => sendIpc({ type: "toggle_sidebar" }));
+    sidebarCollapseBtn.addEventListener("click", () => sendIpc({ type: "toggle_sidebar_collapse" }));
+    document.getElementById("cmd-btn").addEventListener("click", () => toggleCmdPalette());
+    document.getElementById("win-min-btn").addEventListener("click", () => sendIpc({ type: "minimize_window" }));
+    document.getElementById("win-max-btn").addEventListener("click", () => sendIpc({ type: "toggle_maximize" }));
+    document.getElementById("win-close-btn").addEventListener("click", () => sendIpc({ type: "close_window" }));
+
+    tabBar.addEventListener("mousedown", (e) => {
+      if (e.button === 0 && (e.target === tabBar || e.target === tabActions)) {
+        sendIpc({ type: "drag_window" });
+      }
+    });
+    tabBar.addEventListener("dblclick", (e) => {
+      if (e.target === tabBar || e.target === tabActions) {
+        sendIpc({ type: "toggle_maximize" });
+      }
+    });
+
+    // Find bar
+    function toggleFindBar(forceState) {
+      isFindOpen = typeof forceState === "boolean" ? forceState : !isFindOpen;
+      findBar.classList.toggle("open", isFindOpen);
+      syncOverlaySize();
+      if (isFindOpen) {
+        findInput.focus();
+        findInput.select();
+      }
+    }
+    document.getElementById("find-close-btn").addEventListener("click", () => toggleFindBar(false));
+    document.getElementById("find-next-btn").addEventListener("click", () => {
+      if (findInput.value) sendIpc({ type: "find_in_page", query: findInput.value, backwards: false });
+    });
+    document.getElementById("find-prev-btn").addEventListener("click", () => {
+      if (findInput.value) sendIpc({ type: "find_in_page", query: findInput.value, backwards: true });
+    });
+    findInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        if (findInput.value) sendIpc({ type: "find_in_page", query: findInput.value, backwards: e.shiftKey });
+      } else if (e.key === "Escape") {
+        toggleFindBar(false);
+      }
+    });
+
+    // Drawer
+    function toggleDrawer(forceState) {
+      isDrawerOpen = typeof forceState === "boolean" ? forceState : !isDrawerOpen;
+      if (isDrawerOpen && isCmdOpen) {
+        isCmdOpen = false;
+        cmdPalette.classList.remove("open");
+      }
+      drawer.classList.toggle("open", isDrawerOpen);
+      drawerBtn.classList.toggle("active", isDrawerOpen);
+      syncOverlaySize();
+      if (isDrawerOpen) renderDrawer();
+    }
+    drawerBtn.addEventListener("click", () => toggleDrawer());
+    document.getElementById("drawer-close-btn").addEventListener("click", () => toggleDrawer(false));
+    document.querySelectorAll(".drawer-tab").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".drawer-tab").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        currentPanel = btn.dataset.panel;
+        renderDrawer();
+      });
+    });
+
+    // Omnibox & Autocomplete
+    urlForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const val = urlInput.value.trim();
+      closeAutocomplete();
+      if (val) {
+        sendIpc({ type: "navigate", url: val });
+        urlInput.blur();
+      }
+    });
+
+    urlInput.addEventListener("focus", () => {
+      urlInput.select();
+      renderAutocomplete(urlInput.value);
+    });
+    urlInput.addEventListener("input", () => renderAutocomplete(urlInput.value));
+    urlInput.addEventListener("blur", () => setTimeout(closeAutocomplete, 150));
+
+    function closeAutocomplete() {
+      isAutocompleteOpen = false;
+      autocompleteEl.classList.remove("open");
+      syncOverlaySize();
+    }
+
+    function renderAutocomplete(query) {
+      if (!appState) return;
+      const q = query.trim().toLowerCase();
+      if (!q) {
+        closeAutocomplete();
+        return;
+      }
+      const combined = [];
+      const seen = new Set();
+      for (const b of appState.bookmarks) {
+        if ((b.title.toLowerCase().includes(q) || b.url.toLowerCase().includes(q)) && !seen.has(b.url)) {
+          seen.add(b.url);
+          combined.push({ title: "Bookmark: " + b.title, url: b.url });
+        }
+      }
+      for (const h of appState.history) {
+        if ((h.title.toLowerCase().includes(q) || h.url.toLowerCase().includes(q)) && !seen.has(h.url)) {
+          seen.add(h.url);
+          combined.push({ title: h.title || h.url, url: h.url });
+        }
+        if (combined.length >= 6) break;
+      }
+      autocompleteEl.innerHTML = "";
+      if (combined.length === 0) {
+        closeAutocomplete();
+        return;
+      }
+      for (const item of combined.slice(0, 6)) {
+        const row = document.createElement("div");
+        row.className = "ac-item";
+        row.innerHTML = `<span class="ac-title"></span><span class="ac-url"></span>`;
+        row.querySelector(".ac-title").textContent = item.title;
+        row.querySelector(".ac-url").textContent = item.url;
+        row.addEventListener("mousedown", (e) => {
+          e.preventDefault();
+          urlInput.value = item.url;
+          closeAutocomplete();
+          sendIpc({ type: "navigate", url: item.url });
+        });
+        autocompleteEl.appendChild(row);
+      }
+      isAutocompleteOpen = true;
+      autocompleteEl.classList.add("open");
+      syncOverlaySize();
+    }
+
+    // Command Palette
+    function toggleCmdPalette(forceState) {
+      isCmdOpen = typeof forceState === "boolean" ? forceState : !isCmdOpen;
+      if (isCmdOpen && isDrawerOpen) {
+        isDrawerOpen = false;
+        drawer.classList.remove("open");
+        drawerBtn.classList.remove("active");
+      }
+      cmdPalette.classList.toggle("open", isCmdOpen);
+      syncOverlaySize();
+      if (isCmdOpen) {
+        cmdInput.value = "";
+        renderCmdPalette("");
+        cmdInput.focus();
+      }
+    }
+
+    function renderCmdPalette(query) {
+      if (!appState) return;
+      const q = query.trim().toLowerCase();
+      const items = [
+        { label: "New Tab (Ctrl+T)", badge: "Action", run: () => sendIpc({ type: "new_tab", incognito: false }) },
+        { label: "New Incognito Tab (Ctrl+Shift+N)", badge: "Privacy", run: () => sendIpc({ type: "new_tab", incognito: true }) },
+        { label: "Reopen Closed Tab (Ctrl+Shift+T)", badge: "Action", run: () => sendIpc({ type: "reopen_closed_tab" }) },
+        { label: "Find in Page (Ctrl+F)", badge: "Page", run: () => toggleFindBar(true) },
+        { label: "Toggle Split View", badge: "Layout", run: () => sendIpc({ type: "toggle_split" }) },
+        { label: "Toggle Vertical Sidebar", badge: "Layout", run: () => sendIpc({ type: "toggle_sidebar" }) },
+        { label: "Toggle Force Dark Mode", badge: "Appearance", run: () => sendIpc({ type: "toggle_force_dark" }) },
+        { label: "Toggle Reader Mode", badge: "Reading", run: () => sendIpc({ type: "toggle_reader_mode" }) },
+        { label: "Toggle AdBlocker", badge: "Privacy", run: () => sendIpc({ type: "toggle_adblock" }) },
+        { label: "Toggle Developer Tools (F12)", badge: "Dev", run: () => sendIpc({ type: "toggle_devtools" }) },
+        { label: "Viewport: Mobile (390×844)", badge: "Dev", run: () => sendIpc({ type: "set_viewport", preset: "mobile" }) },
+        { label: "Viewport: Tablet (768×1024)", badge: "Dev", run: () => sendIpc({ type: "set_viewport", preset: "tablet" }) },
+        { label: "Viewport: Desktop (Full)", badge: "Dev", run: () => sendIpc({ type: "set_viewport", preset: "desktop" }) },
+        { label: "Toggle CSS Layout Outlines", badge: "Dev", run: () => sendIpc({ type: "toggle_css_outlines" }) },
+        { label: "Format JSON Page", badge: "Dev", run: () => sendIpc({ type: "format_json_page" }) },
+        { label: "Clear Site Data & Reload", badge: "Dev", run: () => sendIpc({ type: "clear_site_data" }) },
+        { label: "Color Picker / Eyedropper", badge: "Design", run: () => sendIpc({ type: "pick_color" }) },
+        { label: "Toggle Font Inspector", badge: "Design", run: () => sendIpc({ type: "toggle_font_inspector" }) },
+        { label: "Share URL via QR Code", badge: "Share", run: () => sendIpc({ type: "generate_qr" }) },
+        { label: "Capture Window Screenshot", badge: "Capture", run: () => sendIpc({ type: "capture_screenshot" }) },
+        { label: "Open Password Vault (AES-GCM)", badge: "Vault", run: () => { currentPanel = "vault"; toggleDrawer(true); document.querySelectorAll(".drawer-tab").forEach((b) => b.classList.toggle("active", b.dataset.panel === "vault")); } },
+      ];
+      for (const t of appState.tabs) {
+        items.push({ label: "Switch Tab: " + (t.title || t.url), badge: "Tab", run: () => sendIpc({ type: "switch_tab", id: t.id }) });
+      }
+      for (const b of appState.bookmarks) {
+        items.push({ label: "Bookmark: " + (b.title || b.url), badge: "Bookmark", run: () => sendIpc({ type: "navigate", url: b.url }) });
+      }
+      for (const h of appState.history.slice(0, 20)) {
+        items.push({ label: h.title || h.url, badge: "History", run: () => sendIpc({ type: "navigate", url: h.url }) });
+      }
+      const filtered = items.filter((it) => !q || it.label.toLowerCase().includes(q)).slice(0, 12);
+      cmdList.innerHTML = "";
+      for (const it of filtered) {
+        const el = document.createElement("div");
+        el.className = "cmd-item";
+        el.innerHTML = `<span></span><span class="cmd-badge"></span>`;
+        el.firstChild.textContent = it.label;
+        el.lastChild.textContent = it.badge;
+        el.addEventListener("click", () => {
+          toggleCmdPalette(false);
+          it.run();
+        });
+        cmdList.appendChild(el);
+      }
+    }
+
+    cmdInput.addEventListener("input", () => renderCmdPalette(cmdInput.value));
+    cmdInput.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") toggleCmdPalette(false);
+      else if (e.key === "Enter") {
+        const first = cmdList.querySelector(".cmd-item");
+        if (first) first.click();
+      }
+    });
+
+    const PANEL_META = {
+      tools: ["Quick Tools", "Browser actions, zoom, privacy & layout controls"],
+      developer: ["Developer Studio", "Viewport simulator, live logs, userscripts & workspaces"],
+      api: ["Mini API Client", "Send CORS-free HTTP requests and inspect responses"],
+      bookmarks: ["Bookmarks", "Saved pages across all workspaces"],
+      history: ["Browsing History", "Recently visited pages"],
+      downloads: ["Downloads", "Files saved to your Downloads folder"],
+      vault: ["Password Vault", "AES-256-GCM encrypted local credential manager"],
+      settings: ["Settings", "Theme, search engine, AdShield & custom User-Agent"],
+    };
+
+    function renderDrawer() {
+      if (!appState || !isDrawerOpen) return;
+      const meta = PANEL_META[currentPanel] || ["Zivar Menu", ""];
+      document.getElementById("drawer-panel-title").textContent = meta[0];
+      document.getElementById("drawer-panel-sub").textContent = meta[1];
+      document.getElementById("nav-count-dev").textContent = (appState.devLogs || []).length;
+      document.getElementById("nav-count-bm").textContent = (appState.bookmarks || []).length;
+      document.getElementById("nav-count-dl").textContent = (appState.downloads || []).length;
+      document.getElementById("nav-count-vault").textContent = appState.vaultUnlocked ? (appState.vaultEntries || []).length : "Locked";
+      document.getElementById("drawer-adblock-pill").textContent = (appState.blockedCount || 0) + " blocked";
+      drawerBody.innerHTML = "";
+      const activeTab = appState.tabs.find((t) => t.id === appState.activeTabId);
+
+      if (currentPanel === "tools") {
+        const s = appState.settings;
+        const zoomPct = Math.round(((activeTab && activeTab.zoom) || 1.0) * 100);
+        const isSplit = appState.splitTabId !== null && appState.splitTabId !== undefined;
+        drawerBody.innerHTML = `
+          <div class="zoom-row">
+            <div><div class="list-title">Page Zoom</div><div class="list-sub">Adjust magnification for current tab</div></div>
+            <div class="zoom-controls">
+              <button class="pill-btn" id="t-zoom-out">−</button>
+              <button class="pill-btn" id="t-zoom-reset">${zoomPct}%</button>
+              <button class="pill-btn" id="t-zoom-in">+</button>
+            </div>
+          </div>
+          <div class="tools-grid">
+            <button class="tool-card" id="t-incognito">
+              <div class="tool-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 11h18M5 11l2-6h10l2 6"/><circle cx="8" cy="16" r="3"/><circle cx="16" cy="16" r="3"/></svg></div>
+              <div class="tool-meta"><div class="tool-title">New Incognito Tab</div><div class="tool-desc">Private session · Ctrl+Shift+N</div></div>
+            </button>
+            <button class="tool-card" id="t-reopen">
+              <div class="tool-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></svg></div>
+              <div class="tool-meta"><div class="tool-title">Reopen Closed Tab</div><div class="tool-desc">Restore last tab · Ctrl+Shift+T</div></div>
+            </button>
+            <button class="tool-card" id="t-find">
+              <div class="tool-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg></div>
+              <div class="tool-meta"><div class="tool-title">Find in Page</div><div class="tool-desc">Search text · Ctrl+F</div></div>
+            </button>
+            <button class="tool-card ${s.forceDarkMode ? "active" : ""}" id="t-forcedark">
+              <div class="tool-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg></div>
+              <div class="tool-meta"><div class="tool-title">Force Dark Mode</div><div class="tool-desc">${s.forceDarkMode ? "Active on pages" : "Off"}</div></div>
+            </button>
+            <button class="tool-card" id="t-reader">
+              <div class="tool-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg></div>
+              <div class="tool-meta"><div class="tool-title">Reader Mode</div><div class="tool-desc">Clean article reading view</div></div>
+            </button>
+            <button class="tool-card ${isSplit ? "active" : ""}" id="t-split">
+              <div class="tool-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></svg></div>
+              <div class="tool-meta"><div class="tool-title">Split View</div><div class="tool-desc">${isSplit ? "2 panes active" : "View 2 tabs side-by-side"}</div></div>
+            </button>
+            <button class="tool-card" id="t-devtools">
+              <div class="tool-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg></div>
+              <div class="tool-meta"><div class="tool-title">Developer Tools</div><div class="tool-desc">Inspect DOM & Network · F12</div></div>
+            </button>
+            <button class="tool-card" id="t-color">
+              <div class="tool-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m2 22 1-1h3l9-9"/><path d="M3 21v-3l9-9"/><path d="m15 6 3.4-3.4a2.1 2.1 0 1 1 3 3L18 9"/></svg></div>
+              <div class="tool-meta"><div class="tool-title">Color Eyedropper</div><div class="tool-desc">Pick hex color from page</div></div>
+            </button>
+            <button class="tool-card" id="t-font">
+              <div class="tool-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 7 4 4 20 4 20 7"/><line x1="9" y1="20" x2="15" y2="20"/><line x1="12" y1="4" x2="12" y2="20"/></svg></div>
+              <div class="tool-meta"><div class="tool-title">Font Inspector</div><div class="tool-desc">Hover elements to inspect type</div></div>
+            </button>
+            <button class="tool-card" id="t-qr">
+              <div class="tool-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM17 17h4v4h-4z"/></svg></div>
+              <div class="tool-meta"><div class="tool-title">QR Code Share</div><div class="tool-desc">Open active URL on mobile</div></div>
+            </button>
+            <button class="tool-card" id="t-shot">
+              <div class="tool-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg></div>
+              <div class="tool-meta"><div class="tool-title">Screenshot Window</div><div class="tool-desc">Save PNG to Downloads</div></div>
+            </button>
+          </div>
+          ${lastQrData ? `<div class="qr-box"><div id="qr-svg-wrap"></div><div style="min-width:0;flex:1;"><div class="list-title">Scan to open on mobile</div><div class="list-sub" id="qr-url-sub"></div><button class="pill-btn" id="qr-close-btn" style="margin-top:8px;">Hide QR</button></div></div>` : ""}
+        `;
+        document.getElementById("t-zoom-out").addEventListener("click", () => sendIpc({ type: "zoom", delta: -0.1 }));
+        document.getElementById("t-zoom-reset").addEventListener("click", () => sendIpc({ type: "zoom", delta: 0.0 }));
+        document.getElementById("t-zoom-in").addEventListener("click", () => sendIpc({ type: "zoom", delta: 0.1 }));
+        document.getElementById("t-incognito").addEventListener("click", () => { toggleDrawer(false); sendIpc({ type: "new_tab", incognito: true }); });
+        document.getElementById("t-reopen").addEventListener("click", () => { toggleDrawer(false); sendIpc({ type: "reopen_closed_tab" }); });
+        document.getElementById("t-find").addEventListener("click", () => { toggleDrawer(false); toggleFindBar(true); });
+        document.getElementById("t-forcedark").addEventListener("click", () => sendIpc({ type: "toggle_force_dark" }));
+        document.getElementById("t-reader").addEventListener("click", () => { toggleDrawer(false); sendIpc({ type: "toggle_reader_mode" }); });
+        document.getElementById("t-split").addEventListener("click", () => sendIpc({ type: "toggle_split" }));
+        document.getElementById("t-devtools").addEventListener("click", () => { toggleDrawer(false); sendIpc({ type: "toggle_devtools" }); });
+        document.getElementById("t-color").addEventListener("click", () => { toggleDrawer(false); sendIpc({ type: "pick_color" }); });
+        document.getElementById("t-font").addEventListener("click", () => { toggleDrawer(false); sendIpc({ type: "toggle_font_inspector" }); });
+        document.getElementById("t-qr").addEventListener("click", () => sendIpc({ type: "generate_qr" }));
+        document.getElementById("t-shot").addEventListener("click", () => sendIpc({ type: "capture_screenshot" }));
+        if (lastQrData) {
+          document.getElementById("qr-svg-wrap").innerHTML = lastQrData.svg;
+          document.getElementById("qr-url-sub").textContent = lastQrData.url;
+          document.getElementById("qr-close-btn").addEventListener("click", () => { lastQrData = null; renderDrawer(); });
+        }
+      } else if (currentPanel === "developer") {
+        const vp = appState.viewportPreset || "desktop";
+        drawerBody.innerHTML = `
+          <div class="dev-section">
+            <div><div class="list-title">Responsive Viewport Simulator</div><div class="list-sub">Test mobile, tablet, and laptop breakpoints directly</div></div>
+            <div class="dev-chip-row">
+              <button class="pill-btn ${vp === "desktop" ? "primary" : ""}" data-vp="desktop">Desktop (Full)</button>
+              <button class="pill-btn ${vp === "mobile" ? "primary" : ""}" data-vp="mobile">Mobile (390×844)</button>
+              <button class="pill-btn ${vp === "tablet" ? "primary" : ""}" data-vp="tablet">Tablet (768×1024)</button>
+              <button class="pill-btn ${vp === "laptop" ? "primary" : ""}" data-vp="laptop">Laptop (1280×800)</button>
+            </div>
+          </div>
+          <div class="dev-section">
+            <div><div class="list-title">Quick Localhost</div><div class="list-sub">Jump directly to common local dev servers</div></div>
+            <div class="dev-chip-row">
+              <button class="pill-btn" data-lh="http://localhost:3000">:3000</button>
+              <button class="pill-btn" data-lh="http://localhost:5173">:5173 (Vite)</button>
+              <button class="pill-btn" data-lh="http://localhost:8000">:8000</button>
+              <button class="pill-btn" data-lh="http://localhost:8080">:8080</button>
+              <button class="pill-btn" data-lh="http://localhost:4200">:4200</button>
+            </div>
+          </div>
+          <div class="dev-section">
+            <div><div class="list-title">Page Debug Tools</div><div class="list-sub">Inspect layout, JSON APIs, or reset storage</div></div>
+            <div class="dev-chip-row">
+              <button class="pill-btn" id="dev-devtools">Toggle DevTools (F12)</button>
+              <button class="pill-btn" id="dev-outlines">CSS Layout Outlines</button>
+              <button class="pill-btn" id="dev-color">Color Picker</button>
+              <button class="pill-btn" id="dev-font">Font Inspector</button>
+              <button class="pill-btn" id="dev-json">Format JSON Page</button>
+              <button class="pill-btn" id="dev-clear-site">Clear Site Data & Reload</button>
+            </div>
+          </div>
+          <div class="dev-section">
+            <div><div class="list-title">Live JS / CSS Runner</div><div class="list-sub">Execute JavaScript or inject CSS into the active page</div></div>
+            <textarea class="dev-textarea" id="dev-code-input" placeholder="// e.g. document.body.style.background = '#111'"></textarea>
+            <div class="dev-chip-row">
+              <button class="pill-btn primary" id="dev-run-js">Run JS</button>
+              <button class="pill-btn" id="dev-inject-css">Inject CSS</button>
+            </div>
+          </div>
+          <div class="dev-section">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <div><div class="list-title">Live Console &amp; Network Inspector (${(appState.devLogs || []).length})</div><div class="list-sub">Captures console.log/warn/error &amp; fetch() calls</div></div>
+              <button class="pill-btn" id="dev-clear-logs">Clear</button>
+            </div>
+            <div class="log-box" id="dev-log-box"></div>
+          </div>
+          <div class="dev-section">
+            <div><div class="list-title">Userscripts &amp; Custom CSS per Domain</div><div class="list-sub">Auto-injected on matching domain (use * for all sites)</div></div>
+            <div class="api-row">
+              <input class="ua-input" id="us-domain" type="text" placeholder="github.com or *" style="flex:1;width:auto;" />
+              <select id="us-kind"><option value="css">CSS</option><option value="js">JS</option></select>
+            </div>
+            <textarea class="dev-textarea" id="us-code" placeholder="body { font-size: 16px !important; }"></textarea>
+            <div class="dev-chip-row">
+              <button class="pill-btn primary" id="us-add-btn">Save Rule</button>
+            </div>
+            <div id="us-list" style="display:flex;flex-direction:column;gap:6px;"></div>
+          </div>
+          <div class="dev-section">
+            <div><div class="list-title">Workspaces</div><div class="list-sub">Create a new project workspace</div></div>
+            <div class="api-row">
+              <input class="ua-input" id="ws-new-name" type="text" placeholder="e.g. Research" style="flex:1;width:auto;" />
+              <button class="pill-btn primary" id="ws-add-btn">Add Workspace</button>
+            </div>
+          </div>
+          <div class="dev-section">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <div><div class="list-title">Cookie &amp; LocalStorage Editor</div><div class="list-sub">Inspect or modify active site storage</div></div>
+              <button class="pill-btn" id="st-refresh-btn">Refresh</button>
+            </div>
+            <div class="api-row">
+              <select id="st-kind"><option value="localStorage">localStorage</option><option value="cookie">cookie</option></select>
+              <input class="ua-input" id="st-key" type="text" placeholder="Key" style="flex:1;width:auto;" />
+              <input class="ua-input" id="st-val" type="text" placeholder="Value" style="flex:1;width:auto;" />
+              <button class="pill-btn primary" id="st-save-btn">Set</button>
+            </div>
+            <div id="st-list" style="display:flex;flex-direction:column;gap:5px;max-height:170px;overflow-y:auto;"></div>
+          </div>
+        `;
+        drawerBody.querySelectorAll("[data-vp]").forEach((btn) => {
+          btn.addEventListener("click", () => sendIpc({ type: "set_viewport", preset: btn.dataset.vp }));
+        });
+        drawerBody.querySelectorAll("[data-lh]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            sendIpc({ type: "navigate", url: btn.dataset.lh });
+            toggleDrawer(false);
+          });
+        });
+        document.getElementById("dev-devtools").addEventListener("click", () => sendIpc({ type: "toggle_devtools" }));
+        document.getElementById("dev-outlines").addEventListener("click", () => sendIpc({ type: "toggle_css_outlines" }));
+        document.getElementById("dev-color").addEventListener("click", () => { toggleDrawer(false); sendIpc({ type: "pick_color" }); });
+        document.getElementById("dev-font").addEventListener("click", () => { toggleDrawer(false); sendIpc({ type: "toggle_font_inspector" }); });
+        document.getElementById("dev-json").addEventListener("click", () => sendIpc({ type: "format_json_page" }));
+        document.getElementById("dev-clear-site").addEventListener("click", () => sendIpc({ type: "clear_site_data" }));
+        const codeInput = document.getElementById("dev-code-input");
+        document.getElementById("dev-run-js").addEventListener("click", () => {
+          if (codeInput.value.trim()) sendIpc({ type: "run_dev_js", code: codeInput.value });
+        });
+        document.getElementById("dev-inject-css").addEventListener("click", () => {
+          if (codeInput.value.trim()) sendIpc({ type: "inject_dev_css", css: codeInput.value });
+        });
+        document.getElementById("dev-clear-logs").addEventListener("click", () => sendIpc({ type: "clear_dev_logs" }));
+        const logBox = document.getElementById("dev-log-box");
+        const logs = appState.devLogs || [];
+        if (logs.length === 0) {
+          logBox.innerHTML = `<span class="list-sub">No console or fetch logs captured yet.</span>`;
+        } else {
+          for (const entry of logs) {
+            const r = document.createElement("div");
+            r.className = "log-row";
+            r.innerHTML = `<span class="log-kind"></span><span style="flex:1;"></span>`;
+            const kEl = r.querySelector(".log-kind");
+            kEl.textContent = entry.kind;
+            kEl.classList.add(entry.kind);
+            r.lastChild.textContent = entry.message;
+            logBox.appendChild(r);
+          }
+        }
+        document.getElementById("us-add-btn").addEventListener("click", () => {
+          const domain = document.getElementById("us-domain").value.trim();
+          const kind = document.getElementById("us-kind").value;
+          const code = document.getElementById("us-code").value;
+          if (domain && code.trim()) {
+            sendIpc({ type: "add_userscript", domain, kind, code });
+          }
+        });
+        const usList = document.getElementById("us-list");
+        for (const us of (appState.userscripts || [])) {
+          const row = document.createElement("div");
+          row.className = "list-row";
+          row.innerHTML = `<div class="list-main"><div class="list-title"></div><div class="list-sub"></div></div><div style="display:flex;gap:6px;"><button class="pill-btn us-tog"></button><button class="pill-btn us-del">Delete</button></div>`;
+          row.querySelector(".list-title").textContent = `[${us.kind.toUpperCase()}] ${us.domain}`;
+          row.querySelector(".list-sub").textContent = us.code.slice(0, 80);
+          const togBtn = row.querySelector(".us-tog");
+          togBtn.textContent = us.enabled ? "On" : "Off";
+          if (us.enabled) togBtn.classList.add("primary");
+          togBtn.addEventListener("click", () => sendIpc({ type: "toggle_userscript", id: us.id }));
+          row.querySelector(".us-del").addEventListener("click", () => sendIpc({ type: "delete_userscript", id: us.id }));
+          usList.appendChild(row);
+        }
+        document.getElementById("ws-add-btn").addEventListener("click", () => {
+          const name = document.getElementById("ws-new-name").value.trim();
+          if (name) sendIpc({ type: "add_workspace", name });
+        });
+        document.getElementById("st-refresh-btn").addEventListener("click", () => sendIpc({ type: "inspect_site_storage" }));
+        document.getElementById("st-save-btn").addEventListener("click", () => {
+          const kind = document.getElementById("st-kind").value;
+          const key = document.getElementById("st-key").value.trim();
+          const value = document.getElementById("st-val").value;
+          if (key) sendIpc({ type: "set_site_storage", kind, key, value });
+        });
+        const stList = document.getElementById("st-list");
+        const lsItems = (appState.siteLocalStorage || []).map(([k, v]) => ({ kind: "localStorage", k, v }));
+        const ckItems = (appState.siteCookies || []).map(([k, v]) => ({ kind: "cookie", k, v }));
+        const allSt = [...lsItems, ...ckItems];
+        if (allSt.length === 0) {
+          stList.innerHTML = `<span class="list-sub">Click Refresh to read localStorage and cookies from active tab.</span>`;
+        } else {
+          for (const item of allSt) {
+            const row = document.createElement("div");
+            row.className = "list-row";
+            row.innerHTML = `<div class="list-main"><div class="list-title"></div><div class="list-sub"></div></div><button class="pill-btn">Delete</button>`;
+            row.querySelector(".list-title").textContent = `[${item.kind}] ${item.k}`;
+            row.querySelector(".list-sub").textContent = item.v;
+            row.querySelector(".list-main").addEventListener("click", () => {
+              document.getElementById("st-kind").value = item.kind;
+              document.getElementById("st-key").value = item.k;
+              document.getElementById("st-val").value = item.v;
+            });
+            row.querySelector("button").addEventListener("click", () => sendIpc({ type: "delete_site_storage", kind: item.kind, key: item.k }));
+            stList.appendChild(row);
+          }
+        }
+      } else if (currentPanel === "api") {
+        let resText = "Send a request to inspect status, latency, and response body.";
+        let badgeText = "";
+        if (lastApiResponse) {
+          if (lastApiResponse.error) {
+            badgeText = `ERROR · ${lastApiResponse.elapsedMs}ms`;
+            resText = lastApiResponse.error;
+          } else {
+            badgeText = `HTTP ${lastApiResponse.status} · ${lastApiResponse.elapsedMs}ms`;
+            try {
+              resText = JSON.stringify(JSON.parse(lastApiResponse.body), null, 2);
+            } catch (_) {
+              resText = lastApiResponse.body || "(empty body)";
+            }
+          }
+        }
+        drawerBody.innerHTML = `
+          <div class="dev-section">
+            <div class="api-row">
+              <select id="api-method">
+                <option value="GET">GET</option>
+                <option value="POST">POST</option>
+                <option value="PUT">PUT</option>
+                <option value="PATCH">PATCH</option>
+                <option value="DELETE">DELETE</option>
+              </select>
+              <input class="ua-input" id="api-url" type="text" style="flex:1;width:auto;" placeholder="https://api.example.com/data" />
+              <button class="pill-btn primary" id="api-send-btn">Send</button>
+            </div>
+            <div class="api-row" style="align-items:stretch;">
+              <textarea class="dev-textarea" id="api-headers" style="min-height:58px;" placeholder="Headers (Key: Value per line)"></textarea>
+              <textarea class="dev-textarea" id="api-body" style="min-height:58px;" placeholder='JSON Body (e.g. {"hello":"world"})'></textarea>
+            </div>
+          </div>
+          <div class="dev-section">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <div class="list-title">Response</div>
+              <span class="cmd-badge" id="api-badge">${badgeText}</span>
+            </div>
+            <pre class="api-res" id="api-res"></pre>
+          </div>
+        `;
+        const mEl = document.getElementById("api-method");
+        const uEl = document.getElementById("api-url");
+        const hEl = document.getElementById("api-headers");
+        const bEl = document.getElementById("api-body");
+        mEl.value = apiMethodState;
+        uEl.value = apiUrlState;
+        hEl.value = apiHeadersState;
+        bEl.value = apiBodyState;
+        document.getElementById("api-res").textContent = resText;
+        mEl.addEventListener("change", () => { apiMethodState = mEl.value; });
+        uEl.addEventListener("input", () => { apiUrlState = uEl.value; });
+        hEl.addEventListener("input", () => { apiHeadersState = hEl.value; });
+        bEl.addEventListener("input", () => { apiBodyState = bEl.value; });
+        document.getElementById("api-send-btn").addEventListener("click", () => {
+          apiMethodState = mEl.value;
+          apiUrlState = uEl.value.trim();
+          apiHeadersState = hEl.value;
+          apiBodyState = bEl.value;
+          if (!apiUrlState) return;
+          document.getElementById("api-badge").textContent = "Sending...";
+          sendIpc({
+            type: "send_api_request",
+            method: apiMethodState,
+            url: apiUrlState,
+            headers: apiHeadersState,
+            body: apiBodyState,
+          });
+        });
+      } else if (currentPanel === "bookmarks") {
+        if (appState.bookmarks.length === 0) {
+          drawerBody.innerHTML = `<div class="list-sub">No bookmarks yet. Click the ★ icon inside the address bar to save a page.</div>`;
+          return;
+        }
+        for (const b of appState.bookmarks) {
+          const row = document.createElement("div");
+          row.className = "list-row";
+          row.innerHTML = `<div class="list-main"><div class="list-title"></div><div class="list-sub"></div></div><button class="pill-btn">Remove</button>`;
+          row.querySelector(".list-title").textContent = b.title || b.url;
+          row.querySelector(".list-sub").textContent = b.url;
+          row.querySelector(".list-main").addEventListener("click", () => {
+            sendIpc({ type: "navigate", url: b.url });
+            toggleDrawer(false);
+          });
+          row.querySelector("button").addEventListener("click", () => sendIpc({ type: "remove_bookmark", url: b.url }));
+          drawerBody.appendChild(row);
+        }
+      } else if (currentPanel === "history") {
+        const topRow = document.createElement("div");
+        topRow.style.display = "flex";
+        topRow.style.justifyContent = "flex-end";
+        const clearBtn = document.createElement("button");
+        clearBtn.className = "pill-btn";
+        clearBtn.textContent = "Clear History";
+        clearBtn.addEventListener("click", () => sendIpc({ type: "clear_history" }));
+        topRow.appendChild(clearBtn);
+        drawerBody.appendChild(topRow);
+
+        for (const h of appState.history.slice(0, 60)) {
+          const row = document.createElement("div");
+          row.className = "list-row";
+          row.innerHTML = `<div class="list-main"><div class="list-title"></div><div class="list-sub"></div></div>`;
+          row.querySelector(".list-title").textContent = h.title || h.url;
+          row.querySelector(".list-sub").textContent = h.url;
+          row.querySelector(".list-main").addEventListener("click", () => {
+            sendIpc({ type: "navigate", url: h.url });
+            toggleDrawer(false);
+          });
+          drawerBody.appendChild(row);
+        }
+      } else if (currentPanel === "downloads") {
+        if (appState.downloads.length === 0) {
+          drawerBody.innerHTML = `<div class="list-sub">No downloads yet. Downloaded files save to your Downloads folder.</div>`;
+          return;
+        }
+        for (const d of appState.downloads) {
+          const row = document.createElement("div");
+          row.className = "list-row";
+          row.innerHTML = `<div class="list-main"><div class="list-title"></div><div class="list-sub"></div></div><span class="cmd-badge"></span>`;
+          row.querySelector(".list-title").textContent = d.filename;
+          row.querySelector(".list-sub").textContent = d.path;
+          row.querySelector(".cmd-badge").textContent = d.status;
+          drawerBody.appendChild(row);
+        }
+      } else if (currentPanel === "vault") {
+        if (!appState.vaultUnlocked) {
+          drawerBody.innerHTML = `
+            <div class="dev-section">
+              <div>
+                <div class="list-title">${appState.vaultExists ? "Unlock Encrypted Vault" : "Create Local Vault (AES-256-GCM)"}</div>
+                <div class="list-sub">${appState.vaultExists ? "Enter master password to decrypt your saved logins." : "Set a master password to encrypt credentials locally in vault.enc."}</div>
+              </div>
+              <div class="api-row">
+                <input class="ua-input" id="vault-master-input" type="password" placeholder="Master password..." style="flex:1;width:auto;" />
+                <button class="pill-btn primary" id="vault-unlock-btn">${appState.vaultExists ? "Unlock" : "Create & Unlock"}</button>
+              </div>
+            </div>
+          `;
+          const mInput = document.getElementById("vault-master-input");
+          const unlock = () => { if (mInput.value) sendIpc({ type: "unlock_vault", master: mInput.value }); };
+          document.getElementById("vault-unlock-btn").addEventListener("click", unlock);
+          mInput.addEventListener("keydown", (e) => { if (e.key === "Enter") unlock(); });
+        } else {
+          let activeHost = "";
+          try { if (activeTab) activeHost = new URL(activeTab.url).hostname; } catch (_) {}
+          drawerBody.innerHTML = `
+            <div class="dev-section">
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <div><div class="list-title">Add Credential</div><div class="list-sub">Encrypted locally with AES-256-GCM</div></div>
+                <button class="pill-btn" id="vault-lock-btn">Lock Vault</button>
+              </div>
+              <div class="api-row">
+                <input class="ua-input" id="v-domain" type="text" placeholder="Domain (e.g. github.com)" style="flex:1;width:auto;" />
+                <input class="ua-input" id="v-user" type="text" placeholder="Username / Email" style="flex:1;width:auto;" />
+                <input class="ua-input" id="v-pass" type="password" placeholder="Password" style="flex:1;width:auto;" />
+                <button class="pill-btn primary" id="v-save-btn">Save</button>
+              </div>
+            </div>
+            <div id="vault-list" style="display:flex;flex-direction:column;gap:6px;"></div>
+          `;
+          document.getElementById("v-domain").value = activeHost;
+          document.getElementById("vault-lock-btn").addEventListener("click", () => sendIpc({ type: "lock_vault" }));
+          document.getElementById("v-save-btn").addEventListener("click", () => {
+            const domain = document.getElementById("v-domain").value.trim();
+            const username = document.getElementById("v-user").value.trim();
+            const password = document.getElementById("v-pass").value;
+            if (domain && username && password) {
+              sendIpc({ type: "add_vault_entry", domain, username, password });
+            }
+          });
+          const vList = document.getElementById("vault-list");
+          if ((appState.vaultEntries || []).length === 0) {
+            vList.innerHTML = `<span class="list-sub">No saved credentials yet.</span>`;
+          } else {
+            for (const entry of appState.vaultEntries) {
+              const row = document.createElement("div");
+              row.className = "list-row";
+              row.innerHTML = `<div class="list-main"><div class="list-title"></div><div class="list-sub"></div></div><div style="display:flex;gap:6px;"><button class="pill-btn primary v-fill">Autofill</button><button class="pill-btn v-copy">Copy</button><button class="pill-btn v-del">Delete</button></div>`;
+              row.querySelector(".list-title").textContent = entry.domain;
+              row.querySelector(".list-sub").textContent = entry.username;
+              row.querySelector(".v-fill").addEventListener("click", () => { toggleDrawer(false); sendIpc({ type: "autofill_vault", id: entry.id }); });
+              row.querySelector(".v-copy").addEventListener("click", () => { navigator.clipboard.writeText(entry.password); window.onToast("Password copied to clipboard"); });
+              row.querySelector(".v-del").addEventListener("click", () => sendIpc({ type: "delete_vault_entry", id: entry.id }));
+              vList.appendChild(row);
+            }
+          }
+        }
+      } else if (currentPanel === "settings") {
+        const s = appState.settings;
+        drawerBody.innerHTML = `
+          <div class="setting-card">
+            <div><div class="list-title">Appearance Theme</div><div class="list-sub">Switch browser color scheme</div></div>
+            <select id="theme-select">
+              <option value="dark">Dark</option>
+              <option value="light">Light</option>
+              <option value="midnight">Midnight Blue</option>
+              <option value="rose">Rose Pine</option>
+            </select>
+          </div>
+          <div class="setting-card">
+            <div><div class="list-title">Default Search Engine</div><div class="list-sub">Also supports bangs: !yt, !gh, !w, !g</div></div>
+            <select id="search-select">
+              <option value="duckduckgo">DuckDuckGo</option>
+              <option value="google">Google</option>
+              <option value="brave">Brave Search</option>
+              <option value="bing">Bing</option>
+            </select>
+          </div>
+          <div class="setting-card">
+            <div><div class="list-title">AdBlocker (${appState.blockedCount} blocked)</div><div class="list-sub">Blocks known ad domains & hides ad containers</div></div>
+            <button class="pill-btn ${s.adblockEnabled ? "primary" : ""}" id="adblock-toggle">${s.adblockEnabled ? "Enabled" : "Disabled"}</button>
+          </div>
+          <div class="setting-card">
+            <div><div class="list-title">Custom User-Agent</div><div class="list-sub">Applies to newly opened tabs (empty = default)</div></div>
+            <div style="display:flex;gap:6px;">
+              <input class="ua-input" id="ua-input" type="text" placeholder="Default WebView2 UA" />
+              <button class="pill-btn primary" id="ua-save-btn">Save</button>
+            </div>
+          </div>
+        `;
+        const themeSel = document.getElementById("theme-select");
+        themeSel.value = s.theme;
+        themeSel.addEventListener("change", () => sendIpc({ type: "set_theme", theme: themeSel.value }));
+        const searchSel = document.getElementById("search-select");
+        searchSel.value = s.searchEngine || "duckduckgo";
+        searchSel.addEventListener("change", () => sendIpc({ type: "set_search_engine", engine: searchSel.value }));
+        document.getElementById("adblock-toggle").addEventListener("click", () => sendIpc({ type: "toggle_adblock" }));
+        const uaInput = document.getElementById("ua-input");
+        uaInput.value = s.userAgent || "";
+        document.getElementById("ua-save-btn").addEventListener("click", () => {
+          sendIpc({ type: "set_user_agent", userAgent: uaInput.value.trim() });
+        });
+      }
+    }
+
+    window.focusUrlBar = function () {
+      urlInput.focus();
+      urlInput.select();
+    };
+
+    window.openFindBar = function () {
+      toggleFindBar(true);
+    };
+
+    window.openCommandPalette = function () {
+      toggleCmdPalette(true);
+    };
+
+    window.updateBrowserState = function (state) {
+      appState = state;
+      document.documentElement.setAttribute("data-theme", state.settings.theme || "dark");
+      document.body.classList.toggle("sidebar-mode", !!state.settings.sidebarMode);
+      document.body.classList.toggle("sidebar-collapsed", !!state.settings.sidebarMode && !!state.settings.sidebarCollapsed);
+      sidebarToggleBtn.classList.toggle("active", !!state.settings.sidebarMode);
+      sidebarCollapseBtn.style.display = state.settings.sidebarMode ? "inline-flex" : "none";
+      splitBtn.classList.toggle("active", state.splitTabId !== null && state.splitTabId !== undefined);
+
+      workspaceSelect.innerHTML = "";
+      for (const ws of (state.workspaces || ["Default"])) {
+        const opt = document.createElement("option");
+        opt.value = ws;
+        opt.textContent = ws;
+        if (ws === state.activeWorkspace) opt.selected = true;
+        workspaceSelect.appendChild(opt);
+      }
+
+      tabBar.querySelectorAll(".tab").forEach((el) => el.remove());
+
+      let activeTab = null;
+      for (const tab of state.tabs) {
+        if (tab.id === state.activeTabId) activeTab = tab;
+        if (tab.workspace && state.activeWorkspace && tab.workspace !== state.activeWorkspace) {
+          continue;
+        }
+        const tabEl = document.createElement("div");
+        const isActive = tab.id === state.activeTabId;
+        const isSplit = tab.id === state.splitTabId;
+        tabEl.className = "tab" + (isActive ? " active" : "") + (isSplit ? " split" : "") + (tab.pinned ? " pinned" : "");
+        tabEl.title = (tab.pinned ? "[Pinned · Right-click to unpin] " : "[Right-click to pin] ") + (tab.title || tab.url);
+
+        const iconEl = document.createElement("span");
+        iconEl.className = "tab-icon";
+        if (tab.loading) {
+          iconEl.innerHTML = `<span class="spinner"></span>`;
+        } else if (tab.incognito) {
+          iconEl.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 11h18M5 11l2-6h10l2 6"/><circle cx="8" cy="16" r="3"/><circle cx="16" cy="16" r="3"/></svg>`;
+        } else {
+          const fav = getFaviconUrl(tab.url);
+          if (fav) {
+            const img = document.createElement("img");
+            img.src = fav;
+            img.onerror = () => {
+              iconEl.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></svg>`;
+            };
+            iconEl.appendChild(img);
+          } else {
+            iconEl.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15 8.5 22 9.3 17 14 18.2 21 12 17.7 5.8 21 7 14 2 9.3 9 8.5 12 2"/></svg>`;
+          }
+        }
+
+        const titleEl = document.createElement("span");
+        titleEl.className = "tab-title";
+        titleEl.textContent = (tab.pinned ? "• " : "") + (tab.title || "New Tab");
+
+        tabEl.addEventListener("click", () => sendIpc({ type: "switch_tab", id: tab.id }));
+        tabEl.addEventListener("contextmenu", (e) => {
+          e.preventDefault();
+          sendIpc({ type: "toggle_pin_tab", id: tab.id });
+        });
+
+        tabEl.appendChild(iconEl);
+        tabEl.appendChild(titleEl);
+        if (!tab.pinned) {
+          const closeEl = document.createElement("button");
+          closeEl.className = "tab-close";
+          closeEl.title = "Close Tab (Ctrl+W)";
+          closeEl.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>`;
+          closeEl.addEventListener("click", (e) => {
+            e.stopPropagation();
+            sendIpc({ type: "close_tab", id: tab.id });
+          });
+          tabEl.appendChild(closeEl);
+        }
+        tabBar.insertBefore(tabEl, tabActions);
+
+        if (isActive) activeTab = tab;
+      }
+
+      if (activeTab) {
+        const switchedTab = lastActiveTabId !== state.activeTabId;
+        if (switchedTab || document.activeElement !== urlInput) {
+          urlInput.value = activeTab.url || "";
+        }
+        lastActiveTabId = state.activeTabId;
+
+        const isBookmarked = state.bookmarks.some((b) => b.url === activeTab.url);
+        bookmarkBtn.classList.toggle("bookmarked", isBookmarked);
+        const poly = bookmarkBtn.querySelector("polygon");
+        if (poly) poly.setAttribute("fill", isBookmarked ? "currentColor" : "none");
+      }
+
+      if (isDrawerOpen) renderDrawer();
+    };
+
+    window.addEventListener("keydown", (e) => {
+      if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "n") {
+        e.preventDefault();
+        sendIpc({ type: "new_tab", incognito: true });
+      } else if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "t") {
+        e.preventDefault();
+        sendIpc({ type: "reopen_closed_tab" });
+      } else if (e.ctrlKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        toggleCmdPalette();
+      } else if (e.ctrlKey && e.key.toLowerCase() === "t") {
+        e.preventDefault();
+        sendIpc({ type: "new_tab", incognito: false });
+      } else if (e.ctrlKey && e.key.toLowerCase() === "w") {
+        e.preventDefault();
+        if (appState) sendIpc({ type: "close_tab", id: appState.activeTabId });
+      } else if (e.ctrlKey && e.key.toLowerCase() === "l") {
+        e.preventDefault();
+        window.focusUrlBar();
+      } else if (e.ctrlKey && e.key.toLowerCase() === "r") {
+        e.preventDefault();
+        sendIpc({ type: "reload" });
+      } else if (e.ctrlKey && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        toggleFindBar(true);
+      } else if (e.ctrlKey && e.key === "Tab") {
+        e.preventDefault();
+        sendIpc({ type: "next_tab" });
+      } else if (e.ctrlKey && (e.key === "=" || e.key === "+")) {
+        e.preventDefault();
+        sendIpc({ type: "zoom", delta: 0.1 });
+      } else if (e.ctrlKey && e.key === "-") {
+        e.preventDefault();
+        sendIpc({ type: "zoom", delta: -0.1 });
+      } else if (e.ctrlKey && e.key === "0") {
+        e.preventDefault();
+        sendIpc({ type: "zoom", delta: 0.0 });
+      } else if (e.key === "F12") {
+        e.preventDefault();
+        sendIpc({ type: "toggle_devtools" });
+      }
+    });
+
+    window.addEventListener("DOMContentLoaded", () => {
+      sendIpc({ type: "ready" });
+    });
+  </script>
+</body>
+</html>
