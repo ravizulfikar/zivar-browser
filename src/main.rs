@@ -14,8 +14,10 @@ use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
-    window::{Window, WindowBuilder},
+    window::{Icon, Window, WindowBuilder},
 };
+#[cfg(target_os = "windows")]
+use tao::platform::windows::WindowBuilderExtWindows;
 use url::Url;
 use wry::{
     dpi::{LogicalPosition, LogicalSize as WryLogicalSize, Position, Size},
@@ -29,6 +31,7 @@ const SIDEBAR_COLLAPSED_WIDTH: f64 = 56.0;
 const NEWTAB_URL: &str = "rustbrowser://newtab";
 const NEWTAB_HTML: &str = include_str!("ui/newtab.html");
 const CHROME_HTML: &str = include_str!("ui/chrome.html");
+const APP_ICON_RGBA: &[u8] = include_bytes!("../assets/icon_64.rgba");
 
 const CONTENT_SHORTCUT_JS: &str = r#"
 (function() {
@@ -38,6 +41,7 @@ const CONTENT_SHORTCUT_JS: &str = r#"
     let action = null;
     if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'n') action = 'new_incognito';
     else if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 't') action = 'reopen_closed';
+    else if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'b') action = 'bookmarks_bar';
     else if (e.ctrlKey && e.key.toLowerCase() === 'k') action = 'command_palette';
     else if (e.ctrlKey && e.key.toLowerCase() === 't') action = 'new_tab';
     else if (e.ctrlKey && e.key.toLowerCase() === 'w') action = 'close_tab';
@@ -83,22 +87,51 @@ const READER_MODE_JS: &str = r#"
   const text = (article ? article.innerText : document.body.innerText) || '';
   const overlay = document.createElement('div');
   overlay.id = '__rb_reader_overlay';
-  overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:#16181d;color:#e6e8ee;overflow-y:auto;padding:48px 20px;font-family:Georgia,serif;line-height:1.75;';
+  let fontSize = 18;
+  const themes = {
+    dark: { bg: '#141416', fg: '#ececf0', bar: '#1f1f22', border: '#2e2e34' },
+    sepia: { bg: '#f4ecd8', fg: '#3b2f20', bar: '#eae0c8', border: '#d6c8aa' },
+    light: { bg: '#ffffff', fg: '#18181b', bar: '#f4f4f5', border: '#e4e4e7' }
+  };
+  overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483647;overflow-y:auto;padding:0 20px 64px;font-family:Georgia,"Times New Roman",serif;line-height:1.8;';
+  const bar = document.createElement('div');
+  bar.style.cssText = 'position:sticky;top:0;display:flex;align-items:center;justify-content:center;gap:8px;padding:10px 14px;margin:0 -20px 32px;font-family:"Segoe UI",sans-serif;font-size:12px;';
+  const mkBtn = (txt, fn) => {
+    const b = document.createElement('button');
+    b.textContent = txt;
+    b.style.cssText = 'padding:5px 11px;border-radius:6px;cursor:pointer;font-size:12px;font-weight:500;background:transparent;color:inherit;';
+    b.onclick = fn;
+    return b;
+  };
   const wrap = document.createElement('div');
-  wrap.style.cssText = 'max-width:700px;margin:0 auto;';
-  const closeBtn = document.createElement('button');
-  closeBtn.textContent = 'Exit Reader Mode';
-  closeBtn.style.cssText = 'margin-bottom:24px;padding:8px 14px;border:1px solid #2e3340;border-radius:8px;background:#2b2f3a;color:#e6e8ee;cursor:pointer;font-family:sans-serif;';
-  closeBtn.onclick = () => overlay.remove();
+  wrap.style.cssText = 'max-width:680px;margin:0 auto;';
   const h1 = document.createElement('h1');
   h1.textContent = title;
-  h1.style.cssText = 'font-size:28px;margin-bottom:20px;line-height:1.3;';
+  h1.style.cssText = 'font-size:30px;margin-bottom:22px;line-height:1.3;';
   const bodyDiv = document.createElement('div');
   bodyDiv.style.cssText = 'white-space:pre-wrap;font-size:18px;';
   bodyDiv.textContent = text;
-  wrap.appendChild(closeBtn);
+  const applyTheme = (name) => {
+    const t = themes[name];
+    overlay.style.background = t.bg;
+    overlay.style.color = t.fg;
+    bar.style.background = t.bar;
+    bar.style.borderBottom = '1px solid ' + t.border;
+    bar.querySelectorAll('button').forEach(b => { b.style.border = '1px solid ' + t.border; });
+  };
+  bar.appendChild(mkBtn('A−', () => { fontSize = Math.max(13, fontSize - 2); bodyDiv.style.fontSize = fontSize + 'px'; }));
+  bar.appendChild(mkBtn('A+', () => { fontSize = Math.min(30, fontSize + 2); bodyDiv.style.fontSize = fontSize + 'px'; }));
+  bar.appendChild(mkBtn('Dark', () => applyTheme('dark')));
+  bar.appendChild(mkBtn('Sepia', () => applyTheme('sepia')));
+  bar.appendChild(mkBtn('Light', () => applyTheme('light')));
+  const close = () => { document.removeEventListener('keydown', onEsc); overlay.remove(); };
+  bar.appendChild(mkBtn('Exit (Esc)', close));
+  const onEsc = (e) => { if (e.key === 'Escape') close(); };
+  document.addEventListener('keydown', onEsc);
+  applyTheme('dark');
   wrap.appendChild(h1);
   wrap.appendChild(bodyDiv);
+  overlay.appendChild(bar);
   overlay.appendChild(wrap);
   document.body.appendChild(overlay);
 })();
@@ -202,6 +235,13 @@ enum IpcCommand {
     AddVaultEntry { domain: String, username: String, password: String },
     DeleteVaultEntry { id: u32 },
     AutofillVault { id: u32 },
+    NewContainerTab { container: String, url: Option<String> },
+    AddContainer { name: String, color: String },
+    DeleteContainer { name: String },
+    ToggleBookmarksBar,
+    DuplicateTab { id: u32 },
+    CloseOtherTabs { id: u32 },
+    MoveTabToWorkspace { id: u32, workspace: String },
     SetChromeHeight { height: f64 },
     DragWindow,
     MinimizeWindow,
@@ -266,6 +306,8 @@ struct TabInfo {
     pinned: bool,
     zoom: f64,
     workspace: String,
+    container: Option<String>,
+    container_color: Option<String>,
 }
 
 #[derive(Default)]
@@ -290,6 +332,7 @@ struct BrowserState<'a> {
     userscripts: &'a [storage::Userscript],
     workspaces: &'a [String],
     active_workspace: &'a str,
+    containers: &'a [storage::Container],
     dev_logs: &'a [DevLogEntry],
     vault_exists: bool,
     vault_unlocked: bool,
@@ -309,6 +352,8 @@ struct Tab {
     pinned: bool,
     zoom: f64,
     workspace: String,
+    container: Option<String>,
+    container_color: Option<String>,
     devtools_open: bool,
     webview: WebView,
 }
@@ -414,7 +459,11 @@ fn compute_rects(
             (chrome_r, clamp_viewport(sb_w, 0.0, content_w, win_h, viewport_preset), None)
         }
     } else {
-        let chrome_h = chrome_height.clamp(TOPBAR_HEIGHT, (win_h * 0.72).max(TOPBAR_HEIGHT));
+        let chrome_h = if chrome_height >= 9999.0 {
+            win_h.max(TOPBAR_HEIGHT)
+        } else {
+            chrome_height.clamp(TOPBAR_HEIGHT, (win_h * 0.72).max(TOPBAR_HEIGHT))
+        };
         let chrome_r = rect(0.0, 0.0, win_w, chrome_h);
         let content_h = (win_h - chrome_h).max(1.0);
         if has_split {
@@ -588,6 +637,8 @@ fn create_tab(
         pinned: false,
         zoom: 1.0,
         workspace: "Default".to_string(),
+        container: None,
+        container_color: None,
         devtools_open: false,
         webview,
     })
@@ -649,6 +700,8 @@ fn sync_chrome_ui(
                 pinned: t.pinned,
                 zoom: t.zoom,
                 workspace: t.workspace.clone(),
+                container: t.container.clone(),
+                container_color: t.container_color.clone(),
             })
             .collect(),
         bookmarks: &data.bookmarks,
@@ -658,6 +711,7 @@ fn sync_chrome_ui(
         userscripts: &data.userscripts,
         workspaces: &data.workspaces,
         active_workspace,
+        containers: &data.containers,
         dev_logs,
         vault_exists: vault::vault_exists(),
         vault_unlocked: extra.vault_unlocked,
@@ -686,15 +740,23 @@ fn main() -> wry::Result<()> {
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
 
-    let window = WindowBuilder::new()
+    let app_icon = Icon::from_rgba(APP_ICON_RGBA.to_vec(), 64, 64).ok();
+    let mut win_builder = WindowBuilder::new()
         .with_title("Zivar Browser")
         .with_decorations(false)
-        .with_inner_size(LogicalSize::new(1280.0, 820.0))
+        .with_window_icon(app_icon.clone())
+        .with_inner_size(LogicalSize::new(1280.0, 820.0));
+    #[cfg(target_os = "windows")]
+    {
+        win_builder = win_builder.with_taskbar_icon(app_icon);
+    }
+    let window = win_builder
         .build(&event_loop)
         .expect("failed to build window");
 
     let mut normal_ctx = WebContext::new(Some(storage::normal_data_dir()));
     let mut incognito_ctx = WebContext::new(Some(storage::incognito_data_dir()));
+    let mut container_contexts: HashMap<String, WebContext> = HashMap::new();
 
     let size = window.inner_size().to_logical::<f64>(window.scale_factor());
     let mut chrome_height = TOPBAR_HEIGHT;
@@ -1084,6 +1146,9 @@ fn main() -> wry::Result<()> {
                     }
                     "reopen_closed" => {
                         let _ = proxy.send_event(UserEvent::IpcMessage(IpcCommand::ReopenClosedTab));
+                    }
+                    "bookmarks_bar" => {
+                        let _ = proxy.send_event(UserEvent::IpcMessage(IpcCommand::ToggleBookmarksBar));
                     }
                     "command_palette" => {
                         let _ = chrome_webview.focus();
@@ -2169,39 +2234,80 @@ fn main() -> wry::Result<()> {
                     }
                     IpcCommand::PickColor => {
                         if let Some(tab) = tabs.get(&active_tab) {
+                            let _ = tab.webview.focus();
                             let script = r#"
-(async function(){
-  const showToast = (txt) => {
+(function(){
+  if (window.__zvPickCleanup) { window.__zvPickCleanup(); return; }
+  const toHex = (rgb) => {
+    const m = rgb && rgb.match(/\d+/g);
+    if (!m || m.length < 3) return '#000000';
+    return '#' + m.slice(0, 3).map(n => Number(n).toString(16).padStart(2, '0')).join('').toUpperCase();
+  };
+  const getVisibleBg = (el) => {
+    let cur = el;
+    while (cur && cur.nodeType === 1) {
+      const bg = getComputedStyle(cur).backgroundColor;
+      if (bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') return toHex(bg);
+      cur = cur.parentElement;
+    }
+    return '#FFFFFF';
+  };
+  const style = document.createElement('style');
+  style.id = '__zv_pick_cursor';
+  style.textContent = '* { cursor: crosshair !important; }';
+  (document.head || document.documentElement).appendChild(style);
+
+  const hud = document.createElement('div');
+  hud.id = '__zv_pick_hud';
+  hud.style.cssText = 'position:fixed;z-index:2147483647;pointer-events:none;background:#161618;color:#f1f1f4;border:1px solid #e08a3c;border-radius:7px;padding:7px 10px;font:11px/1.5 Consolas,monospace;box-shadow:0 8px 20px rgba(0,0,0,0.45);display:flex;flex-direction:column;gap:4px;';
+  document.body.appendChild(hud);
+
+  const showToast = (hex, label) => {
     let t = document.getElementById('__zv_toast');
     if (t) t.remove();
     t = document.createElement('div');
     t.id = '__zv_toast';
-    t.style.cssText = 'position:fixed;bottom:18px;right:18px;z-index:2147483647;background:#19191c;color:#f1f1f4;border:1px solid #e08a3c;border-radius:8px;padding:10px 14px;font:12px Segoe UI,sans-serif;display:flex;align-items:center;gap:8px;box-shadow:0 8px 20px rgba(0,0,0,0.4);';
+    t.style.cssText = 'position:fixed;bottom:18px;right:18px;z-index:2147483647;background:#19191c;color:#f1f1f4;border:1px solid #e08a3c;border-radius:8px;padding:9px 14px;font:12px Segoe UI,sans-serif;display:flex;align-items:center;gap:8px;box-shadow:0 8px 20px rgba(0,0,0,0.45);';
     const sw = document.createElement('span');
-    sw.style.cssText = 'width:14px;height:14px;border-radius:4px;border:1px solid #444;background:' + txt;
+    sw.style.cssText = 'width:14px;height:14px;border-radius:4px;border:1px solid #555;background:' + hex;
     t.appendChild(sw);
-    t.appendChild(document.createTextNode('Picked: ' + txt + ' (copied)'));
+    t.appendChild(document.createTextNode(label + ': ' + hex + ' (copied)'));
     document.body.appendChild(t);
     setTimeout(() => t.remove(), 3500);
   };
-  if (window.EyeDropper) {
-    try {
-      const ed = new EyeDropper();
-      const res = await ed.open();
-      try { await navigator.clipboard.writeText(res.sRGBHex); } catch (_) {}
-      showToast(res.sRGBHex);
-      return;
-    } catch (_) {}
-  }
+
+  let curBg = '#000000', curFg = '#FFFFFF';
+  const onMove = (e) => {
+    const el = e.target;
+    if (!el || el === hud) return;
+    curBg = getVisibleBg(el);
+    curFg = toHex(getComputedStyle(el).color);
+    hud.innerHTML = `<div style="display:flex;align-items:center;gap:6px;"><span style="width:12px;height:12px;border-radius:3px;border:1px solid #555;background:${curBg}"></span><span>BG: <b>${curBg}</b></span><span style="width:12px;height:12px;border-radius:3px;border:1px solid #555;background:${curFg};margin-left:6px;"></span><span>Text: <b>${curFg}</b></span></div><div style="color:#93939d;font-size:10px;">Click: BG · Shift+Click: Text · Esc: Cancel</div>`;
+    hud.style.left = Math.min(e.clientX + 16, window.innerWidth - 260) + 'px';
+    hud.style.top = Math.min(e.clientY + 16, window.innerHeight - 64) + 'px';
+  };
+  const cleanup = () => {
+    document.removeEventListener('mousemove', onMove, true);
+    document.removeEventListener('click', onClick, true);
+    document.removeEventListener('keydown', onKey, true);
+    style.remove();
+    hud.remove();
+    window.__zvPickCleanup = null;
+  };
   const onClick = (e) => {
     e.preventDefault();
     e.stopPropagation();
-    document.removeEventListener('click', onClick, true);
-    const bg = getComputedStyle(e.target).backgroundColor || '#000000';
-    try { navigator.clipboard.writeText(bg); } catch (_) {}
-    showToast(bg);
+    const chosen = e.shiftKey ? curFg : curBg;
+    const label = e.shiftKey ? 'Text' : 'Color';
+    try { navigator.clipboard.writeText(chosen); } catch (_) {}
+    cleanup();
+    showToast(chosen, label);
   };
+  const onKey = (e) => { if (e.key === 'Escape') cleanup(); };
+  document.addEventListener('mousemove', onMove, true);
   document.addEventListener('click', onClick, true);
+  document.addEventListener('keydown', onKey, true);
+  window.__zvPickCleanup = cleanup;
 })();
 "#;
                             let _ = tab.webview.evaluate_script(script);
@@ -2209,14 +2315,26 @@ fn main() -> wry::Result<()> {
                     }
                     IpcCommand::ToggleFontInspector => {
                         if let Some(tab) = tabs.get(&active_tab) {
+                            let _ = tab.webview.focus();
                             let script = r#"
 (function(){
   if (window.__zvFontCleanup) { window.__zvFontCleanup(); return; }
+  const toHex = (rgb) => {
+    const m = rgb && rgb.match(/\d+/g);
+    if (!m || m.length < 3) return rgb || '';
+    return '#' + m.slice(0, 3).map(n => Number(n).toString(16).padStart(2, '0')).join('').toUpperCase();
+  };
+  const style = document.createElement('style');
+  style.id = '__zv_font_cursor';
+  style.textContent = '* { cursor: crosshair !important; }';
+  (document.head || document.documentElement).appendChild(style);
+
   const hud = document.createElement('div');
   hud.id = '__zv_font_hud';
-  hud.style.cssText = 'position:fixed;z-index:2147483647;pointer-events:none;background:#161618;color:#f1f1f4;border:1px solid #e08a3c;border-radius:7px;padding:8px 10px;font:11px/1.5 Consolas,monospace;box-shadow:0 8px 20px rgba(0,0,0,0.45);max-width:320px;';
+  hud.style.cssText = 'position:fixed;z-index:2147483647;pointer-events:none;background:#161618;color:#f1f1f4;border:1px solid #e08a3c;border-radius:7px;padding:8px 10px;font:11px/1.5 Consolas,monospace;box-shadow:0 8px 20px rgba(0,0,0,0.45);max-width:340px;';
   document.body.appendChild(hud);
   let lastEl = null;
+  let lastCss = '';
   const onMove = (e) => {
     const el = e.target;
     if (!el || el === hud) return;
@@ -2225,19 +2343,35 @@ fn main() -> wry::Result<()> {
     el.style.outline = '1px solid #e08a3c';
     lastEl = el;
     const cs = getComputedStyle(el);
-    hud.innerText = `<${el.tagName.toLowerCase()}>\nfont: ${cs.fontFamily}\nsize: ${cs.fontSize} · weight: ${cs.fontWeight}\nline: ${cs.lineHeight}\ncolor: ${cs.color}\nbg: ${cs.backgroundColor}`;
-    hud.style.left = Math.min(e.clientX + 14, window.innerWidth - 330) + 'px';
+    const hex = toHex(cs.color);
+    lastCss = `font-family: ${cs.fontFamily};\nfont-size: ${cs.fontSize};\nfont-weight: ${cs.fontWeight};\nline-height: ${cs.lineHeight};\ncolor: ${hex};`;
+    hud.innerHTML = `<div style="color:#e08a3c;font-weight:700;">&lt;${el.tagName.toLowerCase()}&gt;</div><div>font: ${cs.fontFamily}</div><div>size: ${cs.fontSize} · weight: ${cs.fontWeight} · line: ${cs.lineHeight}</div><div style="display:flex;align-items:center;gap:6px;">color: <span style="width:10px;height:10px;border-radius:2px;border:1px solid #555;background:${hex}"></span> ${hex}</div><div style="color:#93939d;font-size:10px;margin-top:3px;">Click: Copy CSS · Esc: Exit</div>`;
+    hud.style.left = Math.min(e.clientX + 14, window.innerWidth - 350) + 'px';
     hud.style.top = Math.min(e.clientY + 14, window.innerHeight - 130) + 'px';
   };
   const cleanup = () => {
     document.removeEventListener('mousemove', onMove, true);
+    document.removeEventListener('click', onClick, true);
     document.removeEventListener('keydown', onKey, true);
     if (lastEl) lastEl.style.outline = lastEl.__zvOrigOutline || '';
+    style.remove();
     hud.remove();
     window.__zvFontCleanup = null;
   };
+  const onClick = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    try { navigator.clipboard.writeText(lastCss); } catch (_) {}
+    cleanup();
+    const t = document.createElement('div');
+    t.style.cssText = 'position:fixed;bottom:18px;right:18px;z-index:2147483647;background:#19191c;color:#f1f1f4;border:1px solid #e08a3c;border-radius:8px;padding:9px 14px;font:12px Segoe UI,sans-serif;';
+    t.textContent = 'Font CSS copied to clipboard';
+    document.body.appendChild(t);
+    setTimeout(() => t.remove(), 2500);
+  };
   const onKey = (e) => { if (e.key === 'Escape') cleanup(); };
   document.addEventListener('mousemove', onMove, true);
+  document.addEventListener('click', onClick, true);
   document.addEventListener('keydown', onKey, true);
   window.__zvFontCleanup = cleanup;
 })();
@@ -2480,6 +2614,296 @@ fn main() -> wry::Result<()> {
                                     let _ = tab.webview.evaluate_script(&script);
                                 }
                             }
+                        }
+                    }
+                    IpcCommand::NewContainerTab { container, url } => {
+                        let color = data
+                            .containers
+                            .iter()
+                            .find(|c| c.name == container)
+                            .map(|c| c.color.clone())
+                            .unwrap_or_else(|| "#e08a3c".to_string());
+                        let target = url
+                            .as_deref()
+                            .map(|u| normalize_url(u, &data.settings.search_engine))
+                            .unwrap_or_else(|| NEWTAB_URL.to_string());
+                        let ctx = container_contexts
+                            .entry(container.clone())
+                            .or_insert_with(|| WebContext::new(Some(storage::container_data_dir(&container))));
+                        let id = next_tab_id;
+                        next_tab_id += 1;
+                        let sz = window.inner_size().to_logical::<f64>(window.scale_factor());
+                        let (_, c_rect, _) = compute_rects(
+                            sz.width,
+                            sz.height,
+                            &data.settings,
+                            chrome_height,
+                            split_tab.is_some(),
+                            &viewport_preset,
+                        );
+                        if let Ok(mut tab) = create_tab(
+                            id,
+                            &target,
+                            false,
+                            &window,
+                            c_rect,
+                            &proxy,
+                            ctx,
+                            &adblock_flag,
+                            data.settings.force_dark_mode,
+                            &next_download_id,
+                            &data.settings.user_agent,
+                        ) {
+                            tab.workspace = active_workspace.clone();
+                            tab.container = Some(container);
+                            tab.container_color = Some(color);
+                            tabs.insert(id, tab);
+                            tab_order.push(id);
+                            active_tab = id;
+                            apply_layout(
+                                &window,
+                                &chrome_webview,
+                                &tabs,
+                                active_tab,
+                                split_tab,
+                                &data.settings,
+                                chrome_height,
+                                &viewport_preset,
+                            );
+                            sync_chrome_ui(
+                                &chrome_webview,
+                                &tabs,
+                                &tab_order,
+                                active_tab,
+                                split_tab,
+                                &data,
+                                &downloads,
+                                &active_workspace,
+                                &dev_logs,
+                                &extra_ui,
+                                &viewport_preset,
+                                blocked_count,
+                            );
+                        }
+                    }
+                    IpcCommand::AddContainer { name, color } => {
+                        let clean = name.trim().to_string();
+                        if !clean.is_empty() && !data.containers.iter().any(|c| c.name == clean) {
+                            data.containers.push(storage::Container { name: clean, color });
+                            storage::save_data(&data);
+                            sync_chrome_ui(
+                                &chrome_webview,
+                                &tabs,
+                                &tab_order,
+                                active_tab,
+                                split_tab,
+                                &data,
+                                &downloads,
+                                &active_workspace,
+                                &dev_logs,
+                                &extra_ui,
+                                &viewport_preset,
+                                blocked_count,
+                            );
+                        }
+                    }
+                    IpcCommand::DeleteContainer { name } => {
+                        data.containers.retain(|c| c.name != name);
+                        storage::save_data(&data);
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
+                    }
+                    IpcCommand::ToggleBookmarksBar => {
+                        data.settings.show_bookmarks_bar = !data.settings.show_bookmarks_bar;
+                        storage::save_data(&data);
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
+                    }
+                    IpcCommand::DuplicateTab { id } => {
+                        if let Some(src) = tabs.get(&id) {
+                            let url = src.url.clone();
+                            let incog = src.incognito;
+                            let ws = src.workspace.clone();
+                            let ctr = src.container.clone();
+                            let ctr_color = src.container_color.clone();
+                            let new_id = next_tab_id;
+                            next_tab_id += 1;
+                            let sz = window.inner_size().to_logical::<f64>(window.scale_factor());
+                            let (_, c_rect, _) = compute_rects(
+                                sz.width,
+                                sz.height,
+                                &data.settings,
+                                chrome_height,
+                                split_tab.is_some(),
+                                &viewport_preset,
+                            );
+                            let ctx = if let Some(ref cname) = ctr {
+                                container_contexts.entry(cname.clone()).or_insert_with(|| {
+                                    WebContext::new(Some(storage::container_data_dir(cname)))
+                                })
+                            } else if incog {
+                                &mut incognito_ctx
+                            } else {
+                                &mut normal_ctx
+                            };
+                            if let Ok(mut tab) = create_tab(
+                                new_id,
+                                &url,
+                                incog,
+                                &window,
+                                c_rect,
+                                &proxy,
+                                ctx,
+                                &adblock_flag,
+                                data.settings.force_dark_mode,
+                                &next_download_id,
+                                &data.settings.user_agent,
+                            ) {
+                                tab.workspace = ws;
+                                tab.container = ctr;
+                                tab.container_color = ctr_color;
+                                tabs.insert(new_id, tab);
+                                tab_order.push(new_id);
+                                active_tab = new_id;
+                                apply_layout(
+                                    &window,
+                                    &chrome_webview,
+                                    &tabs,
+                                    active_tab,
+                                    split_tab,
+                                    &data.settings,
+                                    chrome_height,
+                                    &viewport_preset,
+                                );
+                                sync_chrome_ui(
+                                    &chrome_webview,
+                                    &tabs,
+                                    &tab_order,
+                                    active_tab,
+                                    split_tab,
+                                    &data,
+                                    &downloads,
+                                    &active_workspace,
+                                    &dev_logs,
+                                    &extra_ui,
+                                    &viewport_preset,
+                                    blocked_count,
+                                );
+                            }
+                        }
+                    }
+                    IpcCommand::CloseOtherTabs { id } => {
+                        let target_ws = tabs
+                            .get(&id)
+                            .map(|t| t.workspace.clone())
+                            .unwrap_or_else(|| active_workspace.clone());
+                        let to_close: Vec<u32> = tab_order
+                            .iter()
+                            .copied()
+                            .filter(|&tid| {
+                                tid != id
+                                    && tabs
+                                        .get(&tid)
+                                        .is_some_and(|t| !t.pinned && t.workspace == target_ws)
+                            })
+                            .collect();
+                        for tid in to_close {
+                            tab_order.retain(|&x| x != tid);
+                            if let Some(removed) = tabs.remove(&tid) {
+                                if !removed.incognito {
+                                    closed_tabs.push(removed.url.clone());
+                                }
+                                let _ = removed.webview.set_visible(false);
+                                drop(removed);
+                            }
+                            if split_tab == Some(tid) {
+                                split_tab = None;
+                            }
+                        }
+                        if tabs.contains_key(&id) {
+                            active_tab = id;
+                        }
+                        apply_layout(
+                            &window,
+                            &chrome_webview,
+                            &tabs,
+                            active_tab,
+                            split_tab,
+                            &data.settings,
+                            chrome_height,
+                            &viewport_preset,
+                        );
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
+                    }
+                    IpcCommand::MoveTabToWorkspace { id, workspace } => {
+                        if data.workspaces.contains(&workspace) {
+                            if let Some(tab) = tabs.get_mut(&id) {
+                                tab.workspace = workspace.clone();
+                            }
+                            active_workspace = workspace;
+                            active_tab = id;
+                            split_tab = None;
+                            apply_layout(
+                                &window,
+                                &chrome_webview,
+                                &tabs,
+                                active_tab,
+                                split_tab,
+                                &data.settings,
+                                chrome_height,
+                                &viewport_preset,
+                            );
+                            sync_chrome_ui(
+                                &chrome_webview,
+                                &tabs,
+                                &tab_order,
+                                active_tab,
+                                split_tab,
+                                &data,
+                                &downloads,
+                                &active_workspace,
+                                &dev_logs,
+                                &extra_ui,
+                                &viewport_preset,
+                                blocked_count,
+                            );
                         }
                     }
                     IpcCommand::SetChromeHeight { height } => {
