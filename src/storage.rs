@@ -44,6 +44,8 @@ pub struct AppSettings {
     pub user_agent: String,
     #[serde(default)]
     pub force_dark_mode: bool,
+    #[serde(default)]
+    pub show_bookmarks_bar: bool,
     #[serde(default = "default_search_engine")]
     pub search_engine: String,
 }
@@ -57,6 +59,7 @@ impl Default for AppSettings {
             adblock_enabled: true,
             user_agent: String::new(),
             force_dark_mode: false,
+            show_bookmarks_bar: false,
             search_engine: default_search_engine(),
         }
     }
@@ -70,6 +73,22 @@ pub struct Userscript {
     pub kind: String,
     pub code: String,
     pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Container {
+    pub name: String,
+    pub color: String,
+}
+
+fn default_containers() -> Vec<Container> {
+    vec![
+        Container { name: "Personal".to_string(), color: "#3b82f6".to_string() },
+        Container { name: "Work".to_string(), color: "#e08a3c".to_string() },
+        Container { name: "Shopping".to_string(), color: "#22c55e".to_string() },
+        Container { name: "Banking".to_string(), color: "#ef4444".to_string() },
+    ]
 }
 
 fn default_workspaces() -> Vec<String> {
@@ -95,6 +114,8 @@ pub struct PersistedData {
     pub userscripts: Vec<Userscript>,
     #[serde(default = "default_workspaces")]
     pub workspaces: Vec<String>,
+    #[serde(default = "default_containers")]
+    pub containers: Vec<Container>,
 }
 
 impl Default for PersistedData {
@@ -106,6 +127,7 @@ impl Default for PersistedData {
             settings: AppSettings::default(),
             userscripts: Vec::new(),
             workspaces: default_workspaces(),
+            containers: default_containers(),
         }
     }
 }
@@ -135,6 +157,17 @@ fn data_file_path() -> PathBuf {
 
 pub fn normal_data_dir() -> PathBuf {
     let dir = app_data_dir().join("profile-default");
+    let _ = fs::create_dir_all(&dir);
+    dir
+}
+
+pub fn container_data_dir(name: &str) -> PathBuf {
+    let safe: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    let folder = if safe.is_empty() { "default".to_string() } else { safe.to_ascii_lowercase() };
+    let dir = app_data_dir().join("containers").join(folder);
     let _ = fs::create_dir_all(&dir);
     dir
 }
