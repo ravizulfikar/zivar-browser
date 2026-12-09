@@ -57,7 +57,8 @@ Everything runs locally with zero telemetry — your bookmarks, containers, encr
 
 **Privacy & Security**
 - **AdShield**: built-in domain & cosmetic adblocker with live blocked counter.
-- **Local Password Vault**: AES-256-GCM encrypted credential store (`vault.enc`) with one-click autofill.
+- **Local Password Vault & Passkeys**: AES-256-GCM encrypted credential store (`vault.enc`) with one-click autofill, plus WebAuthn / FIDO2 Passkey support (Native OS Windows Hello / Touch ID or Zivar Local ES256 Software Authenticator).
+- **Browser Data Import**: one-click bookmark & history import from Google Chrome, Mozilla Firefox, Microsoft Edge, and Brave.
 - **Web Notifications Bridge**: routes web notifications directly to Windows native toast notifications.
 
 ## Installation
@@ -67,7 +68,7 @@ Download from the [latest release](https://github.com/ravizulfikar/zivar-browser
 - **Windows (x64):** Run **`ZivarBrowserSetup.exe`** and click **Install** (installs per-user to `%LOCALAPPDATA%\Zivar Browser` with Desktop & Start Menu shortcuts and clean Windows Apps uninstaller).
 - **macOS (Apple Silicon & Intel):** Open **`ZIVAR-Browser-macos-arm64.dmg`** (or `x64.dmg`) and drag **ZIVAR Browser.app** into **Applications**.
 - **Linux (x64):**
-  - Debian / Ubuntu: `sudo apt install ./zivar-browser_0.2.0_amd64.deb`
+  - Debian / Ubuntu: `sudo apt install ./zivar-browser_0.3.0_amd64.deb`
   - Portable (Arch / Fedora / others): extract **`ZIVAR-Browser-linux-x64.tar.gz`** and run `./zivar-browser` (requires `webkit2gtk-4.1` and `gtk3`).
 
 ## Keyboard Shortcuts
