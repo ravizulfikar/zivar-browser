@@ -57,7 +57,8 @@ Semua data berjalan lokal tanpa telemetri — bookmark, sesi container, password
 
 **Privasi & Keamanan**
 - **AdShield**: pemblokir iklan domain & kosmetik bawaan lengkap dengan penghitung.
-- **Password Vault Lokal**: penyimpanan kredensial terenkripsi AES-256-GCM (`vault.enc`) dengan autofill 1-klik.
+- **Password Vault Lokal & Passkey**: penyimpanan kredensial terenkripsi AES-256-GCM (`vault.enc`) dengan autofill 1-klik, plus dukungan Passkey WebAuthn / FIDO2 (Native OS Windows Hello / Touch ID atau Software Authenticator ES256 lokal).
+- **Import Data Browser**: impor bookmark & riwayat 1-klik dari Google Chrome, Mozilla Firefox, Microsoft Edge, dan Brave.
 - **Bridge Notifikasi Windows**: meneruskan notifikasi website langsung ke Windows Toast Notification.
 
 ## Instalasi
@@ -67,7 +68,7 @@ Download dari [halaman release terbaru](https://github.com/ravizulfikar/zivar-br
 - **Windows (x64):** Jalankan **`ZivarBrowserSetup.exe`** lalu klik **Install** (terpasang per-user di `%LOCALAPPDATA%\Zivar Browser` lengkap dengan shortcut Desktop/Start Menu & uninstaller di Windows Apps).
 - **macOS (Apple Silicon & Intel):** Buka **`ZIVAR-Browser-macos-arm64.dmg`** (atau `x64.dmg`) lalu geser **ZIVAR Browser.app** ke folder **Applications**.
 - **Linux (x64):**
-  - Debian / Ubuntu: `sudo apt install ./zivar-browser_0.2.0_amd64.deb`
+  - Debian / Ubuntu: `sudo apt install ./zivar-browser_0.3.0_amd64.deb`
   - Portable (Arch / Fedora / distro lain): ekstrak **`ZIVAR-Browser-linux-x64.tar.gz`** lalu jalankan `./zivar-browser` (butuh `webkit2gtk-4.1` & `gtk3`).
 
 ## Pintasan Keyboard
