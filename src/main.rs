@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod adblock;
+mod import;
 mod storage;
 mod vault;
 
@@ -26,6 +27,8 @@ use wry::{
     http::{Response, StatusCode},
     PageLoadEvent, PermissionKind, PermissionResponse, Rect, WebContext, WebView, WebViewBuilder,
 };
+#[cfg(target_os = "windows")]
+use wry::{WebViewBuilderExtWindows, WebViewExtWindows};
 
 static NOTIFICATIONS_ENABLED: AtomicBool = AtomicBool::new(true);
 
@@ -43,26 +46,220 @@ const CONTENT_SHORTCUT_JS: &str = r#"
   if (window.__rustBrowserShortcuts) return;
   window.__rustBrowserShortcuts = true;
   window.addEventListener('keydown', function(e) {
+    const mod = e.ctrlKey || e.metaKey;
+    const code = e.code || '';
+    const k = (e.key || '').toLowerCase();
     let action = null;
-    if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'n') action = 'new_incognito';
-    else if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 't') action = 'reopen_closed';
-    else if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'b') action = 'bookmarks_bar';
-    else if (e.ctrlKey && e.key.toLowerCase() === 'k') action = 'command_palette';
-    else if (e.ctrlKey && e.key.toLowerCase() === 't') action = 'new_tab';
-    else if (e.ctrlKey && e.key.toLowerCase() === 'w') action = 'close_tab';
-    else if (e.ctrlKey && e.key.toLowerCase() === 'l') action = 'focus_url';
-    else if (e.ctrlKey && e.key.toLowerCase() === 'r') action = 'reload';
-    else if (e.ctrlKey && e.key.toLowerCase() === 'f') action = 'find';
+    if (mod && e.shiftKey && (code === 'KeyN' || k === 'n')) action = 'new_incognito';
+    else if (mod && e.shiftKey && (code === 'KeyT' || k === 't')) action = 'reopen_closed';
+    else if (mod && e.shiftKey && (code === 'KeyB' || k === 'b')) action = 'bookmarks_bar';
+    else if (mod && !e.altKey && (code === 'KeyK' || k === 'k')) action = 'command_palette';
+    else if (mod && !e.shiftKey && !e.altKey && (code === 'KeyT' || k === 't')) action = 'new_tab';
+    else if (mod && !e.shiftKey && !e.altKey && (code === 'KeyW' || k === 'w')) action = 'close_tab';
+    else if (mod && !e.shiftKey && !e.altKey && (code === 'KeyL' || k === 'l')) action = 'focus_url';
+    else if (mod && !e.altKey && (code === 'KeyR' || k === 'r')) action = 'reload';
+    else if (mod && !e.altKey && (code === 'KeyF' || k === 'f')) action = 'find';
     else if (e.ctrlKey && e.key === 'Tab') action = 'next_tab';
-    else if (e.ctrlKey && (e.key === '=' || e.key === '+')) action = 'zoom_in';
-    else if (e.ctrlKey && e.key === '-') action = 'zoom_out';
-    else if (e.ctrlKey && e.key === '0') action = 'zoom_reset';
-    else if (e.key === 'F12') action = 'devtools';
+    else if (mod && (k === '=' || k === '+' || code === 'Equal' || code === 'NumpadAdd')) action = 'zoom_in';
+    else if (mod && (k === '-' || code === 'Minus' || code === 'NumpadSubtract')) action = 'zoom_out';
+    else if (mod && (k === '0' || code === 'Digit0' || code === 'Numpad0')) action = 'zoom_reset';
+    else if (e.altKey && (e.key === 'ArrowLeft' || code === 'ArrowLeft')) action = 'back';
+    else if (e.altKey && (e.key === 'ArrowRight' || code === 'ArrowRight')) action = 'forward';
+    else if (e.key === 'F5' || code === 'F5') action = 'reload';
+    else if (e.key === 'F12' || code === 'F12') action = 'devtools';
     if (action && window.ipc && typeof window.ipc.postMessage === 'function') {
       e.preventDefault();
+      e.stopPropagation();
       window.ipc.postMessage(JSON.stringify({ type: 'shortcut', action: action }));
     }
   }, true);
+})();
+"#;
+
+const PASSKEY_BRIDGE_JS: &str = r#"
+(function() {
+  if (window.__zvPasskeyBridge) return;
+  window.__zvPasskeyBridge = true;
+  window.__zvVirtualPasskey = false;
+  window.__zvStoredPasskeys = [];
+
+  if (!navigator.credentials) return;
+  const origCreate = navigator.credentials.create ? navigator.credentials.create.bind(navigator.credentials) : null;
+  const origGet = navigator.credentials.get ? navigator.credentials.get.bind(navigator.credentials) : null;
+
+  const toB64Url = (buf) => {
+    const bytes = new Uint8Array(buf);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  };
+  const fromB64Url = (str) => {
+    const pad = str.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((str.length + 3) % 4);
+    const bin = atob(pad);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  };
+  const sha256 = async (data) => new Uint8Array(await crypto.subtle.digest('SHA-256', data));
+  const cborBytes = (arr) => {
+    const len = arr.length;
+    let hdr;
+    if (len < 24) hdr = [0x40 | len];
+    else if (len < 256) hdr = [0x58, len];
+    else hdr = [0x59, (len >> 8) & 0xff, len & 0xff];
+    const out = new Uint8Array(hdr.length + len);
+    out.set(hdr, 0);
+    out.set(arr, hdr.length);
+    return out;
+  };
+  const cborText = (s) => {
+    const arr = new TextEncoder().encode(s);
+    const len = arr.length;
+    const hdr = len < 24 ? [0x60 | len] : [0x78, len];
+    const out = new Uint8Array(hdr.length + len);
+    out.set(hdr, 0);
+    out.set(arr, hdr.length);
+    return out;
+  };
+  const concat = (...arrs) => {
+    const total = arrs.reduce((s, a) => s + a.length, 0);
+    const out = new Uint8Array(total);
+    let off = 0;
+    for (const a of arrs) { out.set(a, off); off += a.length; }
+    return out;
+  };
+  const derSig = (rawSig) => {
+    const s = new Uint8Array(rawSig);
+    const trim = (b) => {
+      let i = 0;
+      while (i < b.length - 1 && b[i] === 0) i++;
+      let out = b.slice(i);
+      if (out[0] & 0x80) out = concat(new Uint8Array([0]), out);
+      return out;
+    };
+    const r = trim(s.slice(0, 32));
+    const v = trim(s.slice(32, 64));
+    const seq = concat(new Uint8Array([0x02, r.length]), r, new Uint8Array([0x02, v.length]), v);
+    return concat(new Uint8Array([0x30, seq.length]), seq);
+  };
+
+  if (origCreate) {
+    navigator.credentials.create = async function(options) {
+      if (!window.__zvVirtualPasskey || !options || !options.publicKey) {
+        return origCreate(options);
+      }
+      const pk = options.publicKey;
+      const rpId = (pk.rp && pk.rp.id) || location.hostname;
+      const rpName = (pk.rp && pk.rp.name) || rpId;
+      const userName = (pk.user && (pk.user.name || pk.user.displayName)) || 'user';
+      const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+      const pubJwk = await crypto.subtle.exportKey('jwk', kp.publicKey);
+      const privJwk = await crypto.subtle.exportKey('jwk', kp.privateKey);
+      const credIdBytes = crypto.getRandomValues(new Uint8Array(32));
+      const credIdB64 = toB64Url(credIdBytes);
+
+      const rpHash = await sha256(new TextEncoder().encode(rpId));
+      const xBytes = fromB64Url(pubJwk.x);
+      const yBytes = fromB64Url(pubJwk.y);
+      // COSE EC2 P-256 public key map: {1:2, 3:-7, -1:1, -2:x, -3:y}
+      const coseKey = concat(
+        new Uint8Array([0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21]),
+        cborBytes(xBytes),
+        new Uint8Array([0x22]),
+        cborBytes(yBytes)
+      );
+      const flags = new Uint8Array([0x45]); // UP | UV | AT
+      const signCount = new Uint8Array([0, 0, 0, 0]);
+      const aaguid = new Uint8Array(16);
+      const credLen = new Uint8Array([(credIdBytes.length >> 8) & 0xff, credIdBytes.length & 0xff]);
+      const authData = concat(rpHash, flags, signCount, aaguid, credLen, credIdBytes, coseKey);
+      // CBOR map: {"fmt":"none","attStmt":{},"authData":bstr}
+      const attObj = concat(
+        new Uint8Array([0xa3]),
+        cborText('fmt'), cborText('none'),
+        cborText('attStmt'), new Uint8Array([0xa0]),
+        cborText('authData'), cborBytes(authData)
+      );
+      const clientData = new TextEncoder().encode(JSON.stringify({
+        type: 'webauthn.create',
+        challenge: toB64Url(pk.challenge),
+        origin: location.origin,
+        crossOrigin: false
+      }));
+
+      if (window.ipc && window.ipc.postMessage) {
+        window.ipc.postMessage(JSON.stringify({
+          type: 'passkey_created',
+          rp_id: rpId,
+          rp_name: rpName,
+          user_name: userName,
+          credential_id: credIdB64,
+          public_key_jwk: JSON.stringify(pubJwk),
+          private_key_jwk: JSON.stringify(privJwk)
+        }));
+      }
+
+      return {
+        id: credIdB64,
+        rawId: credIdBytes.buffer,
+        type: 'public-key',
+        authenticatorAttachment: 'platform',
+        getClientExtensionResults: () => ({}),
+        response: {
+          clientDataJSON: clientData.buffer,
+          attestationObject: attObj.buffer,
+          getTransports: () => ['internal'],
+          getAuthenticatorData: () => authData.buffer,
+          getPublicKeyAlgorithm: () => -7
+        }
+      };
+    };
+  }
+
+  if (origGet) {
+    navigator.credentials.get = async function(options) {
+      if (!window.__zvVirtualPasskey || !options || !options.publicKey) {
+        return origGet(options);
+      }
+      const pk = options.publicKey;
+      const rpId = pk.rpId || location.hostname;
+      const stored = (window.__zvStoredPasskeys || []).filter(p => p.rpId === rpId || location.hostname.endsWith('.' + p.rpId));
+      if (!stored.length) return origGet(options);
+      const match = stored[0];
+      const privKey = await crypto.subtle.importKey('jwk', JSON.parse(match.privateKeyJwk), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
+      const rpHash = await sha256(new TextEncoder().encode(match.rpId));
+      const nextCount = (match.signCount || 0) + 1;
+      const sc = new Uint8Array([(nextCount >> 24) & 0xff, (nextCount >> 16) & 0xff, (nextCount >> 8) & 0xff, nextCount & 0xff]);
+      const authData = concat(rpHash, new Uint8Array([0x05]), sc);
+      const clientData = new TextEncoder().encode(JSON.stringify({
+        type: 'webauthn.get',
+        challenge: toB64Url(pk.challenge),
+        origin: location.origin,
+        crossOrigin: false
+      }));
+      const cdHash = await sha256(clientData);
+      const rawSig = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, privKey, concat(authData, cdHash));
+      const sig = derSig(rawSig);
+      const credIdBytes = fromB64Url(match.credentialId);
+
+      if (window.ipc && window.ipc.postMessage) {
+        window.ipc.postMessage(JSON.stringify({ type: 'passkey_used', credential_id: match.credentialId }));
+      }
+      return {
+        id: match.credentialId,
+        rawId: credIdBytes.buffer,
+        type: 'public-key',
+        authenticatorAttachment: 'platform',
+        getClientExtensionResults: () => ({}),
+        response: {
+          clientDataJSON: clientData.buffer,
+          authenticatorData: authData.buffer,
+          signature: sig.buffer,
+          userHandle: new TextEncoder().encode(match.userName).buffer
+        }
+      };
+    };
+  }
 })();
 "#;
 
@@ -408,6 +605,9 @@ enum IpcCommand {
     },
     ToggleMockRule { id: u32 },
     DeleteMockRule { id: u32 },
+    ImportBrowserData { browser: String },
+    ToggleVirtualPasskey,
+    DeletePasskey { id: u32 },
     SetChromeHeight { height: f64 },
     DragWindow,
     MinimizeWindow,
@@ -434,6 +634,17 @@ enum ContentIpc {
     },
     AudioSpectrum {
         bins: Vec<u8>,
+    },
+    PasskeyCreated {
+        rp_id: String,
+        rp_name: String,
+        user_name: String,
+        credential_id: String,
+        public_key_jwk: String,
+        private_key_jwk: String,
+    },
+    PasskeyUsed {
+        credential_id: String,
     },
 }
 
@@ -464,6 +675,8 @@ enum UserEvent {
     MarkdownExport(String, String),
     WebNotification(String, String),
     AudioSpectrum(u32, Vec<u8>),
+    PasskeyCreated(storage::PasskeyRecord),
+    PasskeyUsed(String),
     ScreenshotDone(String),
     ApiResponse(ApiResponseData),
     TitleChanged(u32, String),
@@ -506,6 +719,18 @@ struct ExtraUiState {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct PasskeySummary {
+    id: u32,
+    rp_id: String,
+    rp_name: String,
+    user_name: String,
+    credential_id: String,
+    sign_count: u32,
+    created_at: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct BrowserState<'a> {
     active_tab_id: u32,
     split_tab_id: Option<u32>,
@@ -517,6 +742,7 @@ struct BrowserState<'a> {
     settings: &'a storage::AppSettings,
     userscripts: &'a [storage::Userscript],
     mock_rules: &'a [storage::MockRule],
+    passkeys: Vec<PasskeySummary>,
     net_throttle: &'a str,
     workspaces: &'a [String],
     active_workspace: &'a str,
@@ -731,6 +957,7 @@ fn create_tab(
 
     let mut init_script = String::from(CONTENT_SHORTCUT_JS);
     init_script.push_str(DEV_INSPECTOR_JS);
+    init_script.push_str(PASSKEY_BRIDGE_JS);
     if NOTIFICATIONS_ENABLED.load(Ordering::Relaxed) {
         init_script.push_str(NOTIFICATION_BRIDGE_JS);
     }
@@ -780,6 +1007,31 @@ fn create_tab(
                     ContentIpc::AudioSpectrum { bins } => {
                         let _ = shortcut_proxy
                             .send_event(UserEvent::AudioSpectrum(id, bins));
+                    }
+                    ContentIpc::PasskeyCreated {
+                        rp_id,
+                        rp_name,
+                        user_name,
+                        credential_id,
+                        public_key_jwk,
+                        private_key_jwk,
+                    } => {
+                        let _ = shortcut_proxy.send_event(UserEvent::PasskeyCreated(
+                            storage::PasskeyRecord {
+                                id: 0,
+                                rp_id,
+                                rp_name,
+                                user_name,
+                                credential_id,
+                                public_key_jwk,
+                                private_key_jwk,
+                                sign_count: 0,
+                                created_at: storage::now_secs(),
+                            },
+                        ));
+                    }
+                    ContentIpc::PasskeyUsed { credential_id } => {
+                        let _ = shortcut_proxy.send_event(UserEvent::PasskeyUsed(credential_id));
                     }
                 }
             }
@@ -837,8 +1089,13 @@ fn create_tab(
     if !user_agent.is_empty() {
         builder = builder.with_user_agent(user_agent);
     }
+    #[cfg(target_os = "windows")]
+    {
+        builder = builder.with_browser_accelerator_keys(false);
+    }
 
     let webview = builder.build_as_child(window)?;
+    attach_windows_hotkeys(&webview, proxy);
 
     Ok(Tab {
         id,
@@ -920,6 +1177,81 @@ fn sync_net_config(webview: &WebView, rules: &[storage::MockRule], throttle: &st
     }
 }
 
+fn sync_passkey_config(webview: &WebView, enabled: bool, passkeys: &[storage::PasskeyRecord]) {
+    if let Ok(pk_json) = serde_json::to_string(passkeys) {
+        let flag = if enabled { "true" } else { "false" };
+        let script = format!(
+            "window.__zvVirtualPasskey = {flag}; window.__zvStoredPasskeys = {pk_json};"
+        );
+        let _ = webview.evaluate_script(&script);
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn attach_windows_hotkeys(webview: &WebView, proxy: &EventLoopProxy<UserEvent>) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
+        COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
+    };
+    use webview2_com::AcceleratorKeyPressedEventHandler;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT,
+    };
+
+    let controller = webview.controller();
+    let hk_proxy = proxy.clone();
+    unsafe {
+        let mut token = 0i64;
+        let _ = controller.add_AcceleratorKeyPressed(
+            &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
+                args.KeyEventKind(&mut kind)?;
+                if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+                    && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN
+                {
+                    return Ok(());
+                }
+                let mut vk = 0u32;
+                args.VirtualKey(&mut vk)?;
+                let ctrl = (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
+                let shift = (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
+                let alt = (GetKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0;
+
+                let action = match (ctrl, shift, alt, vk) {
+                    (true, true, false, 0x4E) => Some("new_incognito"), // Ctrl+Shift+N
+                    (true, true, false, 0x54) => Some("reopen_closed"), // Ctrl+Shift+T
+                    (true, true, false, 0x42) => Some("bookmarks_bar"), // Ctrl+Shift+B
+                    (true, false, false, 0x54) => Some("new_tab"),      // Ctrl+T
+                    (true, false, false, 0x57) => Some("close_tab"),    // Ctrl+W
+                    (true, false, false, 0x4C) => Some("focus_url"),    // Ctrl+L
+                    (true, false, false, 0x4B) => Some("command_palette"), // Ctrl+K
+                    (true, false, false, 0x46) => Some("find"),         // Ctrl+F
+                    (true, _, false, 0x52) => Some("reload"),           // Ctrl+R / Ctrl+Shift+R
+                    (true, false, false, 0x09) => Some("next_tab"),     // Ctrl+Tab
+                    (true, _, false, 0xBB | 0x6B) => Some("zoom_in"),   // Ctrl+= / Ctrl++
+                    (true, _, false, 0xBD | 0x6D) => Some("zoom_out"),  // Ctrl+-
+                    (true, false, false, 0x30 | 0x60) => Some("zoom_reset"), // Ctrl+0
+                    (false, false, true, 0x25) => Some("back"),         // Alt+Left
+                    (false, false, true, 0x27) => Some("forward"),      // Alt+Right
+                    (false, false, false, 0x74) => Some("reload"),      // F5
+                    (false, false, false, 0x7B) => Some("devtools"),    // F12
+                    _ => None,
+                };
+                if let Some(act) = action {
+                    let _ = args.SetHandled(true);
+                    let _ = hk_proxy.send_event(UserEvent::ContentShortcut(act.to_string()));
+                }
+                Ok(())
+            })),
+            &mut token,
+        );
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn attach_windows_hotkeys(_webview: &WebView, _proxy: &EventLoopProxy<UserEvent>) {}
+
 fn sync_chrome_ui(
     chrome_webview: &WebView,
     tabs: &HashMap<u32, Tab>,
@@ -962,6 +1294,19 @@ fn sync_chrome_ui(
         settings: &data.settings,
         userscripts: &data.userscripts,
         mock_rules: &data.mock_rules,
+        passkeys: data
+            .passkeys
+            .iter()
+            .map(|p| PasskeySummary {
+                id: p.id,
+                rp_id: p.rp_id.clone(),
+                rp_name: p.rp_name.clone(),
+                user_name: p.user_name.clone(),
+                credential_id: p.credential_id.clone(),
+                sign_count: p.sign_count,
+                created_at: p.created_at,
+            })
+            .collect(),
         net_throttle: if extra.net_throttle.is_empty() {
             "online"
         } else {
@@ -1031,15 +1376,20 @@ fn main() -> wry::Result<()> {
     );
 
     let ipc_proxy = proxy.clone();
-    let chrome_webview = WebViewBuilder::new()
+    let mut chrome_builder = WebViewBuilder::new()
         .with_html(CHROME_HTML)
         .with_bounds(chrome_r)
         .with_ipc_handler(move |req| {
             if let Ok(cmd) = serde_json::from_str::<IpcCommand>(req.body()) {
                 let _ = ipc_proxy.send_event(UserEvent::IpcMessage(cmd));
             }
-        })
-        .build_as_child(&window)?;
+        });
+    #[cfg(target_os = "windows")]
+    {
+        chrome_builder = chrome_builder.with_browser_accelerator_keys(false);
+    }
+    let chrome_webview = chrome_builder.build_as_child(&window)?;
+    attach_windows_hotkeys(&chrome_webview, &proxy);
 
     let mut next_tab_id: u32 = 1;
     let mut tabs: HashMap<u32, Tab> = HashMap::new();
@@ -1052,6 +1402,7 @@ fn main() -> wry::Result<()> {
         ..ExtraUiState::default()
     };
     let mut next_mock_id: u32 = data.mock_rules.iter().map(|r| r.id).max().unwrap_or(0) + 1;
+    let mut next_passkey_id: u32 = data.passkeys.iter().map(|p| p.id).max().unwrap_or(0) + 1;
     let mut active_workspace = data
         .workspaces
         .first()
@@ -1201,6 +1552,11 @@ fn main() -> wry::Result<()> {
                         if !loading && !tab.sleeping {
                             inject_matching_userscripts(tab, &data.userscripts);
                             sync_net_config(&tab.webview, &data.mock_rules, &extra_ui.net_throttle);
+                            sync_passkey_config(
+                                &tab.webview,
+                                data.settings.virtual_passkey_enabled,
+                                &data.passkeys,
+                            );
                             if tab.muted {
                                 apply_tab_mute(&tab.webview, true);
                             }
@@ -1353,6 +1709,67 @@ fn main() -> wry::Result<()> {
                             "if(window.onAudioSpectrum) window.onAudioSpectrum({bins_json});"
                         ));
                     }
+                }
+                UserEvent::PasskeyCreated(mut rec) => {
+                    rec.id = next_passkey_id;
+                    next_passkey_id += 1;
+                    let summary = format!("Passkey saved for {} ({})", rec.rp_id, rec.user_name);
+                    data.passkeys.insert(0, rec);
+                    storage::save_data(&data);
+                    for tab in tabs.values() {
+                        if !tab.sleeping {
+                            sync_passkey_config(
+                                &tab.webview,
+                                data.settings.virtual_passkey_enabled,
+                                &data.passkeys,
+                            );
+                        }
+                    }
+                    sync_chrome_ui(
+                        &chrome_webview,
+                        &tabs,
+                        &tab_order,
+                        active_tab,
+                        split_tab,
+                        &data,
+                        &downloads,
+                        &active_workspace,
+                        &dev_logs,
+                        &extra_ui,
+                        &viewport_preset,
+                        blocked_count,
+                    );
+                    if let Ok(msg_json) = serde_json::to_string(&summary) {
+                        let _ = chrome_webview.evaluate_script(&format!(
+                            "if(window.onToast) window.onToast({msg_json});"
+                        ));
+                    }
+                }
+                UserEvent::PasskeyUsed(cred_id) => {
+                    if let Some(pk) = data.passkeys.iter_mut().find(|p| p.credential_id == cred_id) {
+                        pk.sign_count += 1;
+                        let msg = format!("Authenticated with Passkey: {} ({})", pk.rp_id, pk.user_name);
+                        storage::save_data(&data);
+                        if let Ok(msg_json) = serde_json::to_string(&msg) {
+                            let _ = chrome_webview.evaluate_script(&format!(
+                                "if(window.onToast) window.onToast({msg_json});"
+                            ));
+                        }
+                    }
+                    sync_chrome_ui(
+                        &chrome_webview,
+                        &tabs,
+                        &tab_order,
+                        active_tab,
+                        split_tab,
+                        &data,
+                        &downloads,
+                        &active_workspace,
+                        &dev_logs,
+                        &extra_ui,
+                        &viewport_preset,
+                        blocked_count,
+                    );
                 }
                 UserEvent::ScreenshotDone(msg) => {
                     if let Ok(msg_json) = serde_json::to_string(&msg) {
@@ -1540,6 +1957,12 @@ fn main() -> wry::Result<()> {
                     }
                     "devtools" => {
                         let _ = proxy.send_event(UserEvent::IpcMessage(IpcCommand::ToggleDevtools));
+                    }
+                    "back" => {
+                        let _ = proxy.send_event(UserEvent::IpcMessage(IpcCommand::Back));
+                    }
+                    "forward" => {
+                        let _ = proxy.send_event(UserEvent::IpcMessage(IpcCommand::Forward));
                     }
                     _ => {}
                 },
@@ -3893,6 +4316,89 @@ fn main() -> wry::Result<()> {
                         for tab in tabs.values() {
                             if !tab.sleeping {
                                 sync_net_config(&tab.webview, &data.mock_rules, &extra_ui.net_throttle);
+                            }
+                        }
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
+                    }
+                    IpcCommand::ImportBrowserData { browser } => {
+                        let msg = match import::import_from_browser(&browser, &mut data) {
+                            Ok(rep) => format!(
+                                "Imported {} bookmark(s) & {} history entry(s) from {}",
+                                rep.bookmarks_added, rep.history_added, rep.browser
+                            ),
+                            Err(e) => format!("Import failed: {e}"),
+                        };
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
+                        if let Ok(msg_json) = serde_json::to_string(&msg) {
+                            let _ = chrome_webview.evaluate_script(&format!(
+                                "if(window.onToast) window.onToast({msg_json});"
+                            ));
+                        }
+                    }
+                    IpcCommand::ToggleVirtualPasskey => {
+                        data.settings.virtual_passkey_enabled =
+                            !data.settings.virtual_passkey_enabled;
+                        storage::save_data(&data);
+                        for tab in tabs.values() {
+                            if !tab.sleeping {
+                                sync_passkey_config(
+                                    &tab.webview,
+                                    data.settings.virtual_passkey_enabled,
+                                    &data.passkeys,
+                                );
+                            }
+                        }
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
+                    }
+                    IpcCommand::DeletePasskey { id } => {
+                        data.passkeys.retain(|p| p.id != id);
+                        storage::save_data(&data);
+                        for tab in tabs.values() {
+                            if !tab.sleeping {
+                                sync_passkey_config(
+                                    &tab.webview,
+                                    data.settings.virtual_passkey_enabled,
+                                    &data.passkeys,
+                                );
                             }
                         }
                         sync_chrome_ui(
