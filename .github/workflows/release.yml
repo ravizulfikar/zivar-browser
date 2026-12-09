@@ -9,7 +9,7 @@ on:
       tag:
         description: "Release tag to attach macOS & Linux builds to"
         required: true
-        default: "v0.3.0"
+        default: "v0.3.1"
 
 permissions:
   contents: write
@@ -64,8 +64,8 @@ jobs:
             <key>CFBundleName</key><string>ZIVAR Browser</string>
             <key>CFBundleDisplayName</key><string>ZIVAR Browser</string>
             <key>CFBundleIdentifier</key><string>com.zivar.browser</string>
-            <key>CFBundleVersion</key><string>0.3.0</string>
-            <key>CFBundleShortVersionString</key><string>0.3.0</string>
+            <key>CFBundleVersion</key><string>0.3.1</string>
+            <key>CFBundleShortVersionString</key><string>0.3.1</string>
             <key>CFBundleExecutable</key><string>zivar-browser</string>
             <key>CFBundleIconFile</key><string>AppIcon</string>
             <key>CFBundlePackageType</key><string>APPL</string>
@@ -119,7 +119,7 @@ jobs:
 
           cat > "$PKG/DEBIAN/control" << 'EOF'
           Package: zivar-browser
-          Version: 0.3.0
+          Version: 0.3.1
           Section: web
           Priority: optional
           Architecture: amd64
@@ -139,7 +139,7 @@ jobs:
           Categories=Network;WebBrowser;Development;
           EOF
 
-          dpkg-deb --build "$PKG" dist/zivar-browser_0.3.0_amd64.deb
+          dpkg-deb --build "$PKG" dist/zivar-browser_0.3.1_amd64.deb
 
           # Portable tarball
           mkdir -p tar_stage/zivar-browser
@@ -147,11 +147,11 @@ jobs:
           cp assets/logo.png tar_stage/zivar-browser/logo.png
           cp "$PKG/usr/share/applications/zivar-browser.desktop" tar_stage/zivar-browser/zivar-browser.desktop
           tar -czf dist/ZIVAR-Browser-linux-x64.tar.gz -C tar_stage zivar-browser
-          ls -lh dist/zivar-browser_0.3.0_amd64.deb dist/ZIVAR-Browser-linux-x64.tar.gz
+          ls -lh dist/zivar-browser_0.3.1_amd64.deb dist/ZIVAR-Browser-linux-x64.tar.gz
 
       - name: Upload Linux packages to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
-          gh release upload "$TAG" dist/zivar-browser_0.3.0_amd64.deb dist/ZIVAR-Browser-linux-x64.tar.gz --clobber
+          gh release upload "$TAG" dist/zivar-browser_0.3.1_amd64.deb dist/ZIVAR-Browser-linux-x64.tar.gz --clobber
