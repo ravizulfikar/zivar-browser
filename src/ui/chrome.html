@@ -6,36 +6,36 @@
   <title>Zivar Browser</title>
   <style>
     :root, html[data-theme="dark"] {
-      --bg-bar: #161618;
-      --bg-nav: #1f1f22;
-      --bg-tab: #1a1a1d;
-      --bg-tab-active: #27272b;
-      --bg-input: #121214;
-      --bg-panel: #19191c;
-      --bg-card: #212125;
-      --border: #2e2e34;
-      --text: #f1f1f4;
-      --text-muted: #93939d;
-      --accent: #e08a3c;
-      --accent-soft: rgba(224, 138, 60, 0.14);
-      --hover: #2a2a30;
-      --danger: #d94848;
+      --bg-bar: #0c1017;
+      --bg-nav: #131922;
+      --bg-tab: #0f151e;
+      --bg-tab-active: #1a2330;
+      --bg-input: #090d13;
+      --bg-panel: #10161f;
+      --bg-card: #161f2b;
+      --border: #233246;
+      --text: #edf4fa;
+      --text-muted: #8295ab;
+      --accent: #33b5e5;
+      --accent-soft: rgba(51, 181, 229, 0.16);
+      --hover: #1d293a;
+      --danger: #e5484d;
     }
 
     html[data-theme="light"] {
-      --bg-bar: #e8e8ec;
-      --bg-nav: #f6f6f8;
-      --bg-tab: #dedee4;
+      --bg-bar: #e6eef5;
+      --bg-nav: #f4f8fc;
+      --bg-tab: #dce7f0;
       --bg-tab-active: #ffffff;
       --bg-input: #ffffff;
-      --bg-panel: #f5f5f7;
+      --bg-panel: #f2f6fa;
       --bg-card: #ffffff;
-      --border: #d4d4dc;
-      --text: #18181b;
-      --text-muted: #64646e;
-      --accent: #c76b1f;
-      --accent-soft: rgba(199, 107, 31, 0.12);
-      --hover: #e4e4ea;
+      --border: #c8d8e6;
+      --text: #0f1924;
+      --text-muted: #52677d;
+      --accent: #0099cc;
+      --accent-soft: rgba(0, 153, 204, 0.14);
+      --hover: #dfeaf4;
       --danger: #cf3636;
     }
 
@@ -107,15 +107,51 @@
       flex-direction: column;
       background: var(--bg-nav);
       border-bottom: 1px solid var(--border);
+      position: relative;
     }
 
-    /* Tab bar: 40px */
+    /* Zivar Comet Loading Progress Line */
+    .load-bar {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: -1px;
+      height: 2px;
+      overflow: hidden;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.18s ease;
+      z-index: 30;
+    }
+
+    .load-bar.active {
+      opacity: 1;
+    }
+
+    .load-bar::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      left: -35%;
+      width: 38%;
+      height: 100%;
+      background: linear-gradient(90deg, transparent, #0099cc 40%, #33b5e5 75%, #73e0ff 90%, transparent);
+      border-radius: 2px;
+      animation: zivarComet 1.05s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    }
+
+    @keyframes zivarComet {
+      0% { left: -38%; }
+      100% { left: 105%; }
+    }
+
+    /* Tab bar: 40px — Clean Minimal */
     .tab-bar {
       display: flex;
-      align-items: flex-end;
+      align-items: center;
       height: 40px;
-      padding: 6px 8px 0 10px;
-      gap: 4px;
+      padding: 0 8px 0 10px;
+      gap: 3px;
       background: var(--bg-bar);
       overflow-x: auto;
       scrollbar-width: none;
@@ -128,19 +164,18 @@
     .tab {
       display: flex;
       align-items: center;
-      gap: 8px;
-      min-width: 130px;
-      max-width: 210px;
-      height: 33px;
-      padding: 0 10px;
-      background: var(--bg-tab);
+      gap: 7px;
+      min-width: 112px;
+      max-width: 196px;
+      height: 29px;
+      padding: 0 8px 0 9px;
+      background: transparent;
       color: var(--text-muted);
-      border-radius: 6px 6px 0 0;
+      border-radius: 7px;
       border: 1px solid transparent;
-      border-bottom: none;
       cursor: pointer;
       flex-shrink: 0;
-      transition: background 0.14s, color 0.14s;
+      transition: background 0.14s, color 0.14s, border-color 0.14s;
       position: relative;
     }
 
@@ -150,9 +185,20 @@
     }
 
     .tab.active {
-      background: var(--bg-nav);
+      background: var(--bg-tab-active);
       color: var(--text);
       border-color: var(--border);
+    }
+
+    .tab.active::before {
+      content: "";
+      position: absolute;
+      left: 10px;
+      right: 10px;
+      top: -1px;
+      height: 2px;
+      border-radius: 0 0 2px 2px;
+      background: var(--accent);
     }
 
     .tab.split::after {
@@ -172,6 +218,29 @@
       padding: 0 8px;
     }
 
+    .tab.sleeping {
+      opacity: 0.62;
+    }
+
+    .tab-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 9px;
+      font-weight: 700;
+      padding: 1px 4px;
+      border-radius: 4px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+      flex-shrink: 0;
+    }
+
+    .tab-badge.muted {
+      color: var(--danger);
+      border-color: rgba(217, 72, 72, 0.45);
+    }
+
     .tab-icon {
       width: 15px;
       height: 15px;
@@ -188,17 +257,63 @@
       border-radius: 3px;
     }
 
-    .spinner {
-      width: 13px;
-      height: 13px;
-      border: 2px solid var(--border);
-      border-top-color: var(--accent);
+    /* Custom Zivar Dual-Orbit Spinner */
+    .zivar-orbit {
+      position: relative;
+      width: 15px;
+      height: 15px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .zivar-orbit::before,
+    .zivar-orbit::after {
+      content: "";
+      position: absolute;
       border-radius: 50%;
-      animation: spin 0.7s linear infinite;
+      border: 1.7px solid transparent;
+    }
+
+    .zivar-orbit::before {
+      inset: 0;
+      border-top-color: var(--accent);
+      border-right-color: var(--accent);
+      animation: spin 0.72s cubic-bezier(0.55, 0.15, 0.45, 0.85) infinite;
+    }
+
+    .zivar-orbit::after {
+      inset: 3px;
+      border-bottom-color: #73e0ff;
+      border-left-color: #0099cc;
+      animation: spinRev 0.56s linear infinite;
+    }
+
+    .zivar-orbit-core {
+      width: 3.5px;
+      height: 3.5px;
+      border-radius: 50%;
+      background: var(--accent);
+      animation: zivarPulse 0.85s ease-in-out infinite;
     }
 
     @keyframes spin {
       to { transform: rotate(360deg); }
+    }
+
+    @keyframes spinRev {
+      to { transform: rotate(-360deg); }
+    }
+
+    @keyframes zivarPulse {
+      0%, 100% { transform: scale(0.75); opacity: 0.65; }
+      50% { transform: scale(1.25); opacity: 1; }
+    }
+
+    #reload-btn.loading svg {
+      color: var(--accent);
+      animation: spin 0.9s linear infinite;
     }
 
     .tab-title {
@@ -221,7 +336,7 @@
       background: transparent;
       color: var(--text-muted);
       cursor: pointer;
-      opacity: 0.65;
+      opacity: 0;
       transition: background 0.12s, color 0.12s, opacity 0.12s;
     }
 
@@ -239,7 +354,6 @@
       display: flex;
       align-items: center;
       gap: 2px;
-      padding-bottom: 3px;
       margin-left: 2px;
       flex-shrink: 0;
     }
@@ -275,7 +389,6 @@
       display: flex;
       align-items: center;
       gap: 2px;
-      padding-bottom: 4px;
       padding-left: 10px;
       flex-shrink: 0;
     }
@@ -449,11 +562,14 @@
       gap: 10px;
       padding: 8px 10px;
       border-radius: 8px;
+      border-left: 2px solid transparent;
       cursor: pointer;
     }
 
-    .ac-item:hover {
+    .ac-item:hover,
+    .ac-item.selected {
       background: var(--hover);
+      border-left-color: var(--accent);
     }
 
     .ac-title {
@@ -725,7 +841,8 @@
       font-size: 12px;
     }
 
-    .cmd-item:hover {
+    .cmd-item:hover,
+    .cmd-item.selected {
       background: var(--hover);
       border-color: var(--accent);
     }
@@ -911,7 +1028,6 @@
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      margin-bottom: 4px;
       margin-right: 4px;
       flex-shrink: 0;
     }
@@ -959,18 +1075,11 @@
       transition: border-color 0.12s, background 0.12s;
     }
 
-    .container-pill {
-      font-size: 9px;
-      font-weight: 700;
-      padding: 1px 5px;
-      border-radius: 4px;
-      color: #fff;
+    .container-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
       flex-shrink: 0;
-      text-transform: uppercase;
-      letter-spacing: 0.2px;
-    }
-      color: var(--text);
-      transition: border-color 0.14s, background 0.14s;
     }
 
     .tool-card:hover {
@@ -1146,9 +1255,8 @@
     }
 
     .ws-select {
+      width: 100%;
       height: 28px;
-      margin-bottom: 3px;
-      margin-right: 4px;
       padding: 0 8px;
       border-radius: 7px;
       border: 1px solid var(--border);
@@ -1288,35 +1396,29 @@
     <div class="topbar-shell">
       <div class="tab-bar" id="tab-bar">
         <div class="zivar-logo-chip" title="Zivar Browser">
-          <svg width="21" height="21" viewBox="0 0 32 32" fill="none">
+          <svg width="20" height="20" viewBox="0 0 32 32" fill="none">
             <defs>
               <linearGradient id="zvBg1" x1="0" y1="0" x2="32" y2="32" gradientUnits="userSpaceOnUse">
-                <stop offset="0%" stop-color="#161922"/>
-                <stop offset="100%" stop-color="#0d0f14"/>
+                <stop offset="0%" stop-color="#111b2a"/>
+                <stop offset="100%" stop-color="#090e16"/>
               </linearGradient>
-              <linearGradient id="zvZ1" x1="10" y1="9.5" x2="22" y2="22.5" gradientUnits="userSpaceOnUse">
-                <stop offset="0%" stop-color="#fbbf24"/>
-                <stop offset="100%" stop-color="#e08a3c"/>
+              <linearGradient id="zvZ1" x1="8" y1="8" x2="24" y2="24" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#f2fcff"/>
+                <stop offset="100%" stop-color="#33b5e5"/>
               </linearGradient>
             </defs>
-            <rect x="1.5" y="1.5" width="29" height="29" rx="7.5" fill="url(#zvBg1)" stroke="#384459" stroke-width="1.2"/>
-            <circle cx="16" cy="16" r="10.5" stroke="#38bdf8" stroke-opacity="0.85" stroke-width="1.3"/>
-            <ellipse cx="16" cy="16" rx="5" ry="10.5" stroke="#38bdf8" stroke-opacity="0.5" stroke-width="1"/>
-            <line x1="6" y1="16" x2="26" y2="16" stroke="#38bdf8" stroke-opacity="0.5" stroke-width="1"/>
-            <ellipse cx="16" cy="16" rx="12.2" ry="4.6" transform="rotate(-24 16 16)" stroke="#60a5fa" stroke-opacity="0.9" stroke-width="1.2"/>
-            <path d="M10.2 9.8H21.8L10.2 22.2H21.8" stroke="#0f1117" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round"/>
-            <path d="M10.2 9.8H21.8L10.2 22.2H21.8" stroke="url(#zvZ1)" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/>
+            <rect x="1.5" y="1.5" width="29" height="29" rx="8" fill="url(#zvBg1)" stroke="#33b5e5" stroke-opacity="0.78" stroke-width="1.15"/>
+            <polygon points="8.2,8.5 23.8,8.5 20.8,12.2 8.2,12.2" fill="url(#zvZ1)"/>
+            <polygon points="23.8,8.5 23.8,12 13.8,19.8 23.8,19.8 23.8,23.5 8.2,23.5 8.2,20 18.2,12.2" fill="#33b5e5"/>
+            <rect x="8.2" y="13.8" width="4" height="1.4" fill="#73e0ff"/>
           </svg>
         </div>
-        <select class="ws-select" id="workspace-select" title="Switch Workspace"></select>
         <div class="tab-actions" id="tab-actions">
           <button class="icon-btn" id="new-tab-btn" title="New Tab (Ctrl+T)">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
           </button>
-          <button class="session-tab-btn" id="session-tab-btn" title="New Multi-Session Tab (Isolated Container)">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
-            <span>Session</span>
-            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="m6 9 6 6 6-6"/></svg>
+          <button class="icon-btn" id="session-tab-btn" title="New Multi-Session Tab (Isolated Container)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
           </button>
         </div>
         <div class="win-controls">
@@ -1350,15 +1452,15 @@
 
         <div class="omnibox-wrap">
           <form class="omnibox" id="url-form">
-            <span class="omnibox-shield" title="Search or URL">
+            <span class="omnibox-shield" id="omnibox-shield" title="Search or URL">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
             </span>
-            <input id="url-input" type="text" placeholder="Search or enter URL (Ctrl+L) — bangs: !yt !gh !w !g" autocomplete="off" spellcheck="false" />
+            <input id="url-input" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="autocomplete" placeholder="Search or enter URL (Ctrl+L) — bangs: !yt !gh !w !g" autocomplete="off" spellcheck="false" />
             <button type="button" class="star-btn" id="bookmark-btn" title="Bookmark this page">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
             </button>
           </form>
-          <div class="autocomplete" id="autocomplete"></div>
+          <div class="autocomplete" id="autocomplete" role="listbox"></div>
         </div>
 
         <div class="nav-group">
@@ -1455,6 +1557,25 @@
           <span>NanoID</span>
         </button>
 
+        <span class="qt-sep"></span>
+
+        <button class="qt-btn" id="qt-aot" title="Pin Zivar Window Always on Top">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="17" x2="12" y2="22"/><path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"/></svg>
+          <span>Pin Top</span>
+        </button>
+        <button class="qt-btn" id="qt-pip" title="Pop-out Active Video into Picture-in-Picture">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><rect x="12" y="11" width="8" height="7" rx="1" fill="currentColor" fill-opacity="0.25"/></svg>
+          <span>PiP</span>
+        </button>
+        <button class="qt-btn" id="qt-md" title="Export Active Page to Markdown (.md) & Copy">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
+          <span>Clip .MD</span>
+        </button>
+        <button class="qt-btn" id="qt-sleep-all" title="Hibernate Inactive Tabs to Save RAM">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/><path d="M19 3h4l-4 4h4"/></svg>
+          <span>Save RAM</span>
+        </button>
+
         <span id="qt-status" class="qt-status"></span>
 
         <button class="icon-btn" id="qt-close-btn" title="Close QuickTools" style="margin-left:auto;">
@@ -1470,6 +1591,8 @@
       <div class="session-bar" id="tab-menu-bar" style="height:38px;gap:6px;">
         <span class="session-bar-label" id="tab-menu-title">Tab Actions:</span>
         <button class="pill-btn" id="tm-pin">Pin / Unpin</button>
+        <button class="pill-btn" id="tm-mute">Mute</button>
+        <button class="pill-btn" id="tm-sleep">Sleep Tab</button>
         <button class="pill-btn" id="tm-dup">Duplicate</button>
         <button class="pill-btn" id="tm-close-others">Close Others</button>
         <select id="tm-move-ws" title="Move Tab to Workspace" style="height:26px;padding:0 8px;"></select>
@@ -1490,6 +1613,7 @@
           </div>
         </div>
       </div>
+      <div class="load-bar" id="load-bar"></div>
     </div>
 
     <div class="cmd-palette" id="cmd-palette">
@@ -1503,27 +1627,25 @@
           <svg width="24" height="24" viewBox="0 0 32 32" fill="none">
             <defs>
               <linearGradient id="zvBg2" x1="0" y1="0" x2="32" y2="32" gradientUnits="userSpaceOnUse">
-                <stop offset="0%" stop-color="#161922"/>
-                <stop offset="100%" stop-color="#0d0f14"/>
+                <stop offset="0%" stop-color="#111b2a"/>
+                <stop offset="100%" stop-color="#090e16"/>
               </linearGradient>
-              <linearGradient id="zvZ2" x1="10" y1="9.5" x2="22" y2="22.5" gradientUnits="userSpaceOnUse">
-                <stop offset="0%" stop-color="#fbbf24"/>
-                <stop offset="100%" stop-color="#e08a3c"/>
+              <linearGradient id="zvZ2" x1="8" y1="8" x2="24" y2="24" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#f2fcff"/>
+                <stop offset="100%" stop-color="#33b5e5"/>
               </linearGradient>
             </defs>
-            <rect x="1.5" y="1.5" width="29" height="29" rx="7.5" fill="url(#zvBg2)" stroke="#384459" stroke-width="1.2"/>
-            <circle cx="16" cy="16" r="10.5" stroke="#38bdf8" stroke-opacity="0.85" stroke-width="1.3"/>
-            <ellipse cx="16" cy="16" rx="5" ry="10.5" stroke="#38bdf8" stroke-opacity="0.5" stroke-width="1"/>
-            <line x1="6" y1="16" x2="26" y2="16" stroke="#38bdf8" stroke-opacity="0.5" stroke-width="1"/>
-            <ellipse cx="16" cy="16" rx="12.2" ry="4.6" transform="rotate(-24 16 16)" stroke="#60a5fa" stroke-opacity="0.9" stroke-width="1.2"/>
-            <path d="M10.2 9.8H21.8L10.2 22.2H21.8" stroke="#0f1117" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round"/>
-            <path d="M10.2 9.8H21.8L10.2 22.2H21.8" stroke="url(#zvZ2)" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/>
+            <rect x="1.5" y="1.5" width="29" height="29" rx="8" fill="url(#zvBg2)" stroke="#33b5e5" stroke-opacity="0.78" stroke-width="1.15"/>
+            <polygon points="8.2,8.5 23.8,8.5 20.8,12.2 8.2,12.2" fill="url(#zvZ2)"/>
+            <polygon points="23.8,8.5 23.8,12 13.8,19.8 23.8,19.8 23.8,23.5 8.2,23.5 8.2,20 18.2,12.2" fill="#33b5e5"/>
+            <rect x="8.2" y="13.8" width="4" height="1.4" fill="#73e0ff"/>
           </svg>
           <div>
             <div class="drawer-brand-name">Zivar Browser</div>
             <div class="drawer-brand-tag">v0.1 · Local</div>
           </div>
         </div>
+        <select class="ws-select" id="workspace-select" title="Switch Workspace"></select>
         <div class="drawer-nav">
           <button class="drawer-tab active" data-panel="containers">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="7" width="9" height="10" rx="2"/><rect x="13" y="7" width="9" height="10" rx="2"/></svg>
@@ -1700,6 +1822,10 @@
       isTabMenuOpen = true;
       document.getElementById("tab-menu-title").textContent = "Tab: " + (tab.title || tab.url).slice(0, 26);
       document.getElementById("tm-pin").textContent = tab.pinned ? "Unpin" : "Pin";
+      document.getElementById("tm-mute").textContent = tab.muted ? "Unmute" : "Mute";
+      const sleepBtn = document.getElementById("tm-sleep");
+      const isActiveOrSplit = appState && (tab.id === appState.activeTabId || tab.id === appState.splitTabId);
+      sleepBtn.style.display = (isActiveOrSplit || tab.sleeping) ? "none" : "inline-block";
       const wsSel = document.getElementById("tm-move-ws");
       wsSel.innerHTML = "";
       for (const ws of (appState && appState.workspaces ? appState.workspaces : ["Default"])) {
@@ -1789,7 +1915,7 @@
         const btn = document.createElement("button");
         btn.className = "session-pill";
         btn.innerHTML = `<span class="session-dot"></span><span></span>`;
-        btn.firstChild.style.background = c.color || "#e08a3c";
+        btn.firstChild.style.background = c.color || "#33b5e5";
         btn.lastChild.textContent = c.name;
         btn.addEventListener("click", () => {
           toggleSessionBar(false);
@@ -1864,10 +1990,16 @@
     });
     document.getElementById("qt-uuid").addEventListener("click", () => showGeneratedId(generateUuidV4()));
     document.getElementById("qt-nanoid").addEventListener("click", () => showGeneratedId(generateNanoId()));
+    document.getElementById("qt-aot").addEventListener("click", () => sendIpc({ type: "toggle_always_on_top" }));
+    document.getElementById("qt-pip").addEventListener("click", () => { showQtStatus("Toggling Picture-in-Picture..."); sendIpc({ type: "toggle_pip" }); });
+    document.getElementById("qt-md").addEventListener("click", () => { showQtStatus("Exporting page to Markdown..."); sendIpc({ type: "export_markdown" }); });
+    document.getElementById("qt-sleep-all").addEventListener("click", () => sendIpc({ type: "sleep_inactive_tabs" }));
     document.getElementById("qt-bmbar").addEventListener("click", () => sendIpc({ type: "toggle_bookmarks_bar" }));
     document.getElementById("qt-devtools").addEventListener("click", () => sendIpc({ type: "toggle_devtools" }));
     document.getElementById("tm-close-btn").addEventListener("click", () => closeTabMenu());
     document.getElementById("tm-pin").addEventListener("click", () => { if (contextTabId !== null) sendIpc({ type: "toggle_pin_tab", id: contextTabId }); closeTabMenu(); });
+    document.getElementById("tm-mute").addEventListener("click", () => { if (contextTabId !== null) sendIpc({ type: "toggle_mute_tab", id: contextTabId }); closeTabMenu(); });
+    document.getElementById("tm-sleep").addEventListener("click", () => { if (contextTabId !== null) sendIpc({ type: "sleep_tab", id: contextTabId }); closeTabMenu(); });
     document.getElementById("tm-dup").addEventListener("click", () => { if (contextTabId !== null) sendIpc({ type: "duplicate_tab", id: contextTabId }); closeTabMenu(); });
     document.getElementById("tm-close-others").addEventListener("click", () => { if (contextTabId !== null) sendIpc({ type: "close_other_tabs", id: contextTabId }); closeTabMenu(); });
     document.getElementById("tm-move-btn").addEventListener("click", () => {
@@ -1950,14 +2082,66 @@
       });
     });
 
-    // Omnibox & Autocomplete
+    // Omnibox & Autocomplete (Full Keyboard Navigation)
+    let acItems = [];
+    let acIndex = -1;
+
+    function updateAcSelection() {
+      const rows = autocompleteEl.querySelectorAll(".ac-item");
+      rows.forEach((row, idx) => {
+        const sel = idx === acIndex;
+        row.classList.toggle("selected", sel);
+        row.setAttribute("aria-selected", sel ? "true" : "false");
+        if (sel) {
+          row.scrollIntoView({ block: "nearest" });
+          urlInput.setAttribute("aria-activedescendant", row.id);
+        }
+      });
+      if (acIndex < 0) urlInput.removeAttribute("aria-activedescendant");
+    }
+
     urlForm.addEventListener("submit", (e) => {
       e.preventDefault();
-      const val = urlInput.value.trim();
+      const targetUrl = (isAutocompleteOpen && acIndex >= 0 && acItems[acIndex])
+        ? acItems[acIndex].url
+        : urlInput.value.trim();
       closeAutocomplete();
-      if (val) {
-        sendIpc({ type: "navigate", url: val });
+      if (targetUrl) {
+        urlInput.value = targetUrl;
+        sendIpc({ type: "navigate", url: targetUrl });
         urlInput.blur();
+      }
+    });
+
+    urlInput.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown") {
+        if (!isAutocompleteOpen) renderAutocomplete(urlInput.value);
+        if (isAutocompleteOpen && acItems.length > 0) {
+          e.preventDefault();
+          acIndex = (acIndex + 1) % acItems.length;
+          updateAcSelection();
+        }
+      } else if (e.key === "ArrowUp") {
+        if (isAutocompleteOpen && acItems.length > 0) {
+          e.preventDefault();
+          acIndex = acIndex <= 0 ? acItems.length - 1 : acIndex - 1;
+          updateAcSelection();
+        }
+      } else if (e.key === "Tab") {
+        if (isAutocompleteOpen && acItems.length > 0) {
+          e.preventDefault();
+          const idx = acIndex >= 0 ? acIndex : 0;
+          urlInput.value = acItems[idx].url;
+          acIndex = idx;
+          updateAcSelection();
+        }
+      } else if (e.key === "Escape") {
+        if (isAutocompleteOpen) {
+          e.preventDefault();
+          closeAutocomplete();
+        } else {
+          urlInput.blur();
+        }
       }
     });
 
@@ -1970,6 +2154,10 @@
 
     function closeAutocomplete() {
       isAutocompleteOpen = false;
+      acItems = [];
+      acIndex = -1;
+      urlInput.setAttribute("aria-expanded", "false");
+      urlInput.removeAttribute("aria-activedescendant");
       autocompleteEl.classList.remove("open");
       syncOverlaySize();
     }
@@ -2001,12 +2189,21 @@
         closeAutocomplete();
         return;
       }
-      for (const item of combined.slice(0, 6)) {
+      acItems = combined.slice(0, 6);
+      acIndex = -1;
+      acItems.forEach((item, idx) => {
         const row = document.createElement("div");
         row.className = "ac-item";
+        row.id = "ac-opt-" + idx;
+        row.setAttribute("role", "option");
+        row.setAttribute("aria-selected", "false");
         row.innerHTML = `<span class="ac-title"></span><span class="ac-url"></span>`;
         row.querySelector(".ac-title").textContent = item.title;
         row.querySelector(".ac-url").textContent = item.url;
+        row.addEventListener("mouseenter", () => {
+          acIndex = idx;
+          updateAcSelection();
+        });
         row.addEventListener("mousedown", (e) => {
           e.preventDefault();
           urlInput.value = item.url;
@@ -2014,8 +2211,9 @@
           sendIpc({ type: "navigate", url: item.url });
         });
         autocompleteEl.appendChild(row);
-      }
+      });
       isAutocompleteOpen = true;
+      urlInput.setAttribute("aria-expanded", "true");
       autocompleteEl.classList.add("open");
       syncOverlaySize();
     }
@@ -2050,6 +2248,7 @@
         { label: "Toggle Force Dark Mode", badge: "Appearance", run: () => sendIpc({ type: "toggle_force_dark" }) },
         { label: "Toggle Reader Mode", badge: "Reading", run: () => sendIpc({ type: "toggle_reader_mode" }) },
         { label: "Toggle AdBlocker", badge: "Privacy", run: () => sendIpc({ type: "toggle_adblock" }) },
+        { label: "Toggle Web Notifications Permission", badge: "Site", run: () => sendIpc({ type: "toggle_notifications" }) },
         { label: "Toggle Developer Tools (F12)", badge: "Dev", run: () => sendIpc({ type: "toggle_devtools" }) },
         { label: "Viewport: Mobile (390×844)", badge: "Dev", run: () => sendIpc({ type: "set_viewport", preset: "mobile" }) },
         { label: "Viewport: Tablet (768×1024)", badge: "Dev", run: () => sendIpc({ type: "set_viewport", preset: "tablet" }) },
@@ -2063,8 +2262,13 @@
         { label: "Capture Window Screenshot", badge: "Capture", run: () => sendIpc({ type: "capture_screenshot" }) },
         { label: "Generate UUID v4 (Copy)", badge: "ID", run: () => { toggleQuickTools(true); showGeneratedId(generateUuidV4()); } },
         { label: "Generate NanoID (Copy)", badge: "ID", run: () => { toggleQuickTools(true); showGeneratedId(generateNanoId()); } },
+        { label: "Toggle Always-on-Top Window", badge: "Window", run: () => sendIpc({ type: "toggle_always_on_top" }) },
+        { label: "Picture-in-Picture (PiP) Video", badge: "Media", run: () => sendIpc({ type: "toggle_pip" }) },
+        { label: "Mute / Unmute Active Tab", badge: "Media", run: () => sendIpc({ type: "toggle_mute_tab", id: appState.activeTabId }) },
+        { label: "Hibernate Inactive Tabs (Save RAM)", badge: "Memory", run: () => sendIpc({ type: "sleep_inactive_tabs" }) },
+        { label: "Export Page to Markdown (.md)", badge: "Clipper", run: () => sendIpc({ type: "export_markdown" }) },
         { label: "Toggle Bookmarks Bar (Ctrl+Shift+B)", badge: "View", run: () => sendIpc({ type: "toggle_bookmarks_bar" }) },
-        { label: "Open Offline Dev Utils (JWT / Base64 / Epoch)", badge: "Dev", run: () => { currentPanel = "utils"; toggleDrawer(true); document.querySelectorAll(".drawer-tab").forEach((b) => b.classList.toggle("active", b.dataset.panel === "utils")); } },
+        { label: "Open Offline Dev Utils (JWT / Regex / Hash / Diff)", badge: "Dev", run: () => { currentPanel = "utils"; toggleDrawer(true); document.querySelectorAll(".drawer-tab").forEach((b) => b.classList.toggle("active", b.dataset.panel === "utils")); } },
         { label: "Open Password Vault (AES-GCM)", badge: "Vault", run: () => { currentPanel = "vault"; toggleDrawer(true); document.querySelectorAll(".drawer-tab").forEach((b) => b.classList.toggle("active", b.dataset.panel === "vault")); } },
       ];
       for (const c of (appState.containers || [])) {
@@ -2081,26 +2285,52 @@
       }
       const filtered = items.filter((it) => !q || it.label.toLowerCase().includes(q)).slice(0, 12);
       cmdList.innerHTML = "";
-      for (const it of filtered) {
+      cmdIndex = filtered.length > 0 ? 0 : -1;
+      filtered.forEach((it, idx) => {
         const el = document.createElement("div");
-        el.className = "cmd-item";
+        el.className = "cmd-item" + (idx === cmdIndex ? " selected" : "");
         el.innerHTML = `<span></span><span class="cmd-badge"></span>`;
         el.firstChild.textContent = it.label;
         el.lastChild.textContent = it.badge;
+        el.addEventListener("mouseenter", () => {
+          cmdIndex = idx;
+          updateCmdSelection();
+        });
         el.addEventListener("click", () => {
           toggleCmdPalette(false);
           it.run();
         });
         cmdList.appendChild(el);
-      }
+      });
+    }
+
+    let cmdIndex = -1;
+    function updateCmdSelection() {
+      const rows = cmdList.querySelectorAll(".cmd-item");
+      rows.forEach((row, idx) => {
+        const sel = idx === cmdIndex;
+        row.classList.toggle("selected", sel);
+        if (sel) row.scrollIntoView({ block: "nearest" });
+      });
     }
 
     cmdInput.addEventListener("input", () => renderCmdPalette(cmdInput.value));
     cmdInput.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") toggleCmdPalette(false);
-      else if (e.key === "Enter") {
-        const first = cmdList.querySelector(".cmd-item");
-        if (first) first.click();
+      const rows = cmdList.querySelectorAll(".cmd-item");
+      if (e.key === "Escape") {
+        toggleCmdPalette(false);
+      } else if (e.key === "ArrowDown" && rows.length > 0) {
+        e.preventDefault();
+        cmdIndex = (cmdIndex + 1) % rows.length;
+        updateCmdSelection();
+      } else if (e.key === "ArrowUp" && rows.length > 0) {
+        e.preventDefault();
+        cmdIndex = cmdIndex <= 0 ? rows.length - 1 : cmdIndex - 1;
+        updateCmdSelection();
+      } else if (e.key === "Enter" && rows.length > 0) {
+        e.preventDefault();
+        const target = rows[cmdIndex >= 0 ? cmdIndex : 0];
+        if (target) target.click();
       }
     });
 
@@ -2109,7 +2339,7 @@
       containers: ["Multi-Session Containers", "Isolated cookie & storage sessions per tab (Firefox-style)"],
       developer: ["Developer Studio", "Viewport simulator, live logs, userscripts & workspaces"],
       api: ["Mini API Client", "Send CORS-free HTTP requests and inspect responses"],
-      utils: ["Offline Dev Utilities", "JWT Decoder, Base64/URL Codec & Unix Timestamp Converter"],
+      utils: ["Offline Dev Utilities", "JWT, Base64/URL, Unix Epoch, Regex Tester, SHA-256/512 & JSON Diff"],
       bookmarks: ["Bookmarks", "Saved pages across all workspaces"],
       history: ["Browsing History", "Recently visited pages"],
       downloads: ["Downloads", "Files saved to your Downloads folder"],
@@ -2137,7 +2367,7 @@
             <div><div class="list-title">Create New Session Container</div><div class="list-sub">Each container has isolated cookies, localStorage, and logins</div></div>
             <div class="api-row">
               <input class="ua-input" id="ctr-name" type="text" placeholder="Container name (e.g. Client A, Social)" style="flex:1;width:auto;" />
-              <input id="ctr-color" type="color" value="#e08a3c" style="width:36px;height:30px;border:1px solid var(--border);border-radius:6px;background:var(--bg-input);cursor:pointer;" />
+              <input id="ctr-color" type="color" value="#33b5e5" style="width:36px;height:30px;border:1px solid var(--border);border-radius:6px;background:var(--bg-input);cursor:pointer;" />
               <button class="pill-btn primary" id="ctr-add-btn">Create</button>
             </div>
           </div>
@@ -2434,6 +2664,36 @@
             </div>
             <div class="list-sub" id="u-ts-out" style="user-select:text;color:var(--text);"></div>
           </div>
+          <div class="dev-section">
+            <div><div class="list-title">Regex Tester</div><div class="list-sub">Live regular expression matcher &amp; capture group inspector</div></div>
+            <div class="api-row">
+              <input class="ua-input" id="u-rx-pat" type="text" placeholder="Pattern (e.g. ([a-z0-9._-]+)@([a-z0-9.-]+))" style="flex:1;width:auto;font-family:Consolas,monospace;" />
+              <input class="ua-input" id="u-rx-flg" type="text" value="gim" placeholder="Flags" style="width:68px;font-family:Consolas,monospace;" />
+            </div>
+            <textarea class="dev-textarea" id="u-rx-txt" style="min-height:58px;" placeholder="Test string..."></textarea>
+            <pre class="api-res" id="u-rx-out" style="max-height:120px;">Enter a regex pattern and test string.</pre>
+          </div>
+          <div class="dev-section">
+            <div><div class="list-title">Hash Generator (SHA-256 / SHA-512)</div><div class="list-sub">Offline cryptographic digest via WebCrypto</div></div>
+            <textarea class="dev-textarea" id="u-hash-in" style="min-height:50px;" placeholder="Text to hash..."></textarea>
+            <div class="dev-chip-row">
+              <button class="pill-btn" id="u-hash-256">SHA-256</button>
+              <button class="pill-btn" id="u-hash-512">SHA-512</button>
+              <button class="pill-btn primary" id="u-hash-copy">Copy Hash</button>
+            </div>
+            <pre class="api-res" id="u-hash-out" style="max-height:76px;"></pre>
+          </div>
+          <div class="dev-section">
+            <div><div class="list-title">JSON Diff</div><div class="list-sub">Compare two JSON payloads for added, removed &amp; changed keys</div></div>
+            <div class="api-row" style="align-items:stretch;">
+              <textarea class="dev-textarea" id="u-diff-a" style="min-height:74px;" placeholder='JSON A — e.g. {"id":1,"role":"user"}'></textarea>
+              <textarea class="dev-textarea" id="u-diff-b" style="min-height:74px;" placeholder='JSON B — e.g. {"id":1,"role":"admin","active":true}'></textarea>
+            </div>
+            <div class="dev-chip-row">
+              <button class="pill-btn primary" id="u-diff-run">Compare JSON</button>
+            </div>
+            <pre class="api-res" id="u-diff-out" style="max-height:140px;">Paste two JSON payloads and click Compare JSON.</pre>
+          </div>
         `;
         const b64UrlDecode = (str) => {
           const pad = str.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((str.length + 3) % 4);
@@ -2481,6 +2741,82 @@
           renderTs();
           navigator.clipboard.writeText(String(now));
           window.onToast("Copied Unix timestamp: " + now);
+        });
+        const rxPat = document.getElementById("u-rx-pat");
+        const rxFlg = document.getElementById("u-rx-flg");
+        const rxTxt = document.getElementById("u-rx-txt");
+        const rxOut = document.getElementById("u-rx-out");
+        const runRegex = () => {
+          const pat = rxPat.value;
+          const txt = rxTxt.value;
+          if (!pat) { rxOut.textContent = "Enter a regex pattern and test string."; return; }
+          try {
+            const flags = rxFlg.value.includes("g") ? rxFlg.value : rxFlg.value + "g";
+            const re = new RegExp(pat, flags);
+            const matches = [];
+            let m;
+            let guard = 0;
+            while ((m = re.exec(txt)) !== null && guard < 200) {
+              guard++;
+              const groups = m.slice(1).map((g, idx) => `$${idx + 1}=${JSON.stringify(g)}`).join(", ");
+              matches.push(`[#${matches.length + 1} @${m.index}] ${JSON.stringify(m[0])}${groups ? "  (" + groups + ")" : ""}`);
+              if (m[0].length === 0) re.lastIndex++;
+            }
+            rxOut.textContent = matches.length === 0 ? "0 matches." : `${matches.length} match(es):\n` + matches.join("\n");
+          } catch (err) {
+            rxOut.textContent = "Regex Error: " + err.message;
+          }
+        };
+        rxPat.addEventListener("input", runRegex);
+        rxFlg.addEventListener("input", runRegex);
+        rxTxt.addEventListener("input", runRegex);
+
+        const hashIn = document.getElementById("u-hash-in");
+        const hashOut = document.getElementById("u-hash-out");
+        const computeHash = async (algo) => {
+          try {
+            const bytes = new TextEncoder().encode(hashIn.value);
+            const buf = await crypto.subtle.digest(algo, bytes);
+            const hex = Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
+            hashOut.textContent = `${algo}: ${hex}`;
+          } catch (err) {
+            hashOut.textContent = "Hash Error: " + err.message;
+          }
+        };
+        document.getElementById("u-hash-256").addEventListener("click", () => computeHash("SHA-256"));
+        document.getElementById("u-hash-512").addEventListener("click", () => computeHash("SHA-512"));
+        document.getElementById("u-hash-copy").addEventListener("click", () => {
+          const val = hashOut.textContent.replace(/^SHA-\d+:\s*/, "").trim();
+          if (val) { navigator.clipboard.writeText(val); window.onToast("Copied hash digest"); }
+        });
+
+        document.getElementById("u-diff-run").addEventListener("click", () => {
+          const diffOut = document.getElementById("u-diff-out");
+          try {
+            const objA = JSON.parse(document.getElementById("u-diff-a").value || "{}");
+            const objB = JSON.parse(document.getElementById("u-diff-b").value || "{}");
+            const diffs = [];
+            const walkDiff = (a, b, path) => {
+              if (Object.is(a, b)) return;
+              const isObjA = a !== null && typeof a === "object" && !Array.isArray(a);
+              const isObjB = b !== null && typeof b === "object" && !Array.isArray(b);
+              if (isObjA && isObjB) {
+                const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+                for (const k of keys) {
+                  const p = path ? `${path}.${k}` : k;
+                  if (!(k in a)) diffs.push(`+ Added   ${p}: ${JSON.stringify(b[k])}`);
+                  else if (!(k in b)) diffs.push(`- Removed ${p}: ${JSON.stringify(a[k])}`);
+                  else walkDiff(a[k], b[k], p);
+                }
+              } else if (JSON.stringify(a) !== JSON.stringify(b)) {
+                diffs.push(`~ Changed ${path || "(root)"}: ${JSON.stringify(a)} -> ${JSON.stringify(b)}`);
+              }
+            };
+            walkDiff(objA, objB, "");
+            diffOut.textContent = diffs.length === 0 ? "Identical JSON (no differences)." : diffs.join("\n");
+          } catch (err) {
+            diffOut.textContent = "Invalid JSON: " + err.message;
+          }
         });
       } else if (currentPanel === "bookmarks") {
         if (appState.bookmarks.length === 0) {
@@ -2630,6 +2966,10 @@
             <button class="pill-btn ${s.adblockEnabled ? "primary" : ""}" id="adblock-toggle">${s.adblockEnabled ? "Enabled" : "Disabled"}</button>
           </div>
           <div class="setting-card">
+            <div><div class="list-title">Web Notifications</div><div class="list-sub">Allow websites to send desktop &amp; push notifications</div></div>
+            <button class="pill-btn ${s.notificationsEnabled !== false ? "primary" : ""}" id="notif-toggle">${s.notificationsEnabled !== false ? "Allowed" : "Blocked"}</button>
+          </div>
+          <div class="setting-card">
             <div><div class="list-title">Custom User-Agent</div><div class="list-sub">Applies to newly opened tabs (empty = default)</div></div>
             <div style="display:flex;gap:6px;">
               <input class="ua-input" id="ua-input" type="text" placeholder="Default WebView2 UA" />
@@ -2645,6 +2985,7 @@
         searchSel.addEventListener("change", () => sendIpc({ type: "set_search_engine", engine: searchSel.value }));
         document.getElementById("bmbar-toggle").addEventListener("click", () => sendIpc({ type: "toggle_bookmarks_bar" }));
         document.getElementById("adblock-toggle").addEventListener("click", () => sendIpc({ type: "toggle_adblock" }));
+        document.getElementById("notif-toggle").addEventListener("click", () => sendIpc({ type: "toggle_notifications" }));
         const uaInput = document.getElementById("ua-input");
         uaInput.value = s.userAgent || "";
         document.getElementById("ua-save-btn").addEventListener("click", () => {
@@ -2695,16 +3036,20 @@
         const tabEl = document.createElement("div");
         const isActive = tab.id === state.activeTabId;
         const isSplit = tab.id === state.splitTabId;
-        tabEl.className = "tab" + (isActive ? " active" : "") + (isSplit ? " split" : "") + (tab.pinned ? " pinned" : "");
+        tabEl.className = "tab" + (isActive ? " active" : "") + (isSplit ? " split" : "") + (tab.pinned ? " pinned" : "") + (tab.sleeping ? " sleeping" : "");
         if (tab.containerColor) {
           tabEl.style.borderTop = "2px solid " + tab.containerColor;
         }
-        tabEl.title = (tab.container ? `[Session: ${tab.container}] ` : "") + (tab.pinned ? "[Pinned · Right-click to unpin] " : "[Right-click to pin] ") + (tab.title || tab.url);
+        tabEl.title = (tab.container ? `[Session: ${tab.container}] ` : "")
+          + (tab.sleeping ? "[Sleeping · Click to wake] " : "")
+          + (tab.muted ? "[Muted] " : "")
+          + (tab.pinned ? "[Pinned · Right-click for actions] " : "[Right-click for Tab Actions] ")
+          + (tab.title || tab.url);
 
         const iconEl = document.createElement("span");
         iconEl.className = "tab-icon";
         if (tab.loading) {
-          iconEl.innerHTML = `<span class="spinner"></span>`;
+          iconEl.innerHTML = `<span class="zivar-orbit"><span class="zivar-orbit-core"></span></span>`;
         } else if (tab.incognito) {
           iconEl.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 11h18M5 11l2-6h10l2 6"/><circle cx="8" cy="16" r="3"/><circle cx="16" cy="16" r="3"/></svg>`;
         } else {
@@ -2733,13 +3078,31 @@
 
         tabEl.appendChild(iconEl);
         if (tab.container) {
-          const pill = document.createElement("span");
-          pill.className = "container-pill";
-          pill.style.background = tab.containerColor || "#e08a3c";
-          pill.textContent = tab.container;
-          tabEl.appendChild(pill);
+          const dot = document.createElement("span");
+          dot.className = "container-dot";
+          dot.style.background = tab.containerColor || "#33b5e5";
+          dot.title = "Session: " + tab.container;
+          tabEl.appendChild(dot);
         }
         tabEl.appendChild(titleEl);
+        if (tab.sleeping) {
+          const slEl = document.createElement("span");
+          slEl.className = "tab-badge";
+          slEl.textContent = "Zz";
+          slEl.title = "Tab hibernated to save RAM";
+          tabEl.appendChild(slEl);
+        }
+        if (tab.muted) {
+          const mEl = document.createElement("span");
+          mEl.className = "tab-badge muted";
+          mEl.title = "Audio muted (click to unmute)";
+          mEl.innerHTML = `<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>`;
+          mEl.addEventListener("click", (e) => {
+            e.stopPropagation();
+            sendIpc({ type: "toggle_mute_tab", id: tab.id });
+          });
+          tabEl.appendChild(mEl);
+        }
         if (!tab.pinned) {
           const closeEl = document.createElement("button");
           closeEl.className = "tab-close";
@@ -2765,6 +3128,17 @@
         document.getElementById("qt-zoom-reset").textContent = Math.round((activeTab.zoom || 1.0) * 100) + "%";
         document.getElementById("qt-forcedark").classList.toggle("active", !!state.settings.forceDarkMode);
         document.getElementById("qt-bmbar").classList.toggle("active", !!state.settings.showBookmarksBar);
+        document.getElementById("qt-aot").classList.toggle("active", !!state.alwaysOnTop);
+
+        const isLoading = !!activeTab.loading;
+        document.getElementById("load-bar").classList.toggle("active", isLoading);
+        document.getElementById("reload-btn").classList.toggle("loading", isLoading);
+        const shieldEl = document.getElementById("omnibox-shield");
+        if (shieldEl) {
+          shieldEl.innerHTML = isLoading
+            ? `<span class="zivar-orbit" title="Loading page..."><span class="zivar-orbit-core"></span></span>`
+            : `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>`;
+        }
 
         const isBookmarked = state.bookmarks.some((b) => b.url === activeTab.url);
         bookmarkBtn.classList.toggle("bookmarked", isBookmarked);
