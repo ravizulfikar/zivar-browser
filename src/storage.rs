@@ -31,7 +31,11 @@ pub struct DownloadItem {
 }
 
 fn default_search_engine() -> String {
-    "duckduckgo".to_string()
+    "google".to_string()
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -46,6 +50,8 @@ pub struct AppSettings {
     pub force_dark_mode: bool,
     #[serde(default)]
     pub show_bookmarks_bar: bool,
+    #[serde(default = "default_true")]
+    pub notifications_enabled: bool,
     #[serde(default = "default_search_engine")]
     pub search_engine: String,
 }
@@ -60,6 +66,7 @@ impl Default for AppSettings {
             user_agent: String::new(),
             force_dark_mode: false,
             show_bookmarks_bar: false,
+            notifications_enabled: true,
             search_engine: default_search_engine(),
         }
     }
@@ -84,8 +91,8 @@ pub struct Container {
 
 fn default_containers() -> Vec<Container> {
     vec![
-        Container { name: "Personal".to_string(), color: "#3b82f6".to_string() },
-        Container { name: "Work".to_string(), color: "#e08a3c".to_string() },
+        Container { name: "Personal".to_string(), color: "#33b5e5".to_string() },
+        Container { name: "Work".to_string(), color: "#0099cc".to_string() },
         Container { name: "Shopping".to_string(), color: "#22c55e".to_string() },
         Container { name: "Banking".to_string(), color: "#ef4444".to_string() },
     ]
