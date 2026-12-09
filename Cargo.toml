@@ -14,3 +14,9 @@ tao = "0.38.0"
 ureq = { version = "3.5.2", default-features = false, features = ["native-tls", "gzip"] }
 url = "2.5.9"
 wry = { version = "0.58.2", features = ["devtools"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
+codegen-units = 1
