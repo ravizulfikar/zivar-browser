@@ -1899,7 +1899,7 @@
           </svg>
           <div>
             <div class="drawer-brand-name">Zivar Browser</div>
-            <div class="drawer-brand-tag">v0.3.0 · Local</div>
+            <div class="drawer-brand-tag">v0.3.1 · Local</div>
           </div>
         </div>
         <select class="ws-select" id="workspace-select" title="Switch Workspace"></select>
@@ -2738,6 +2738,7 @@
         { label: "Open Postman-Style API Client", badge: "API", run: () => { currentPanel = "api"; toggleDrawer(true); document.querySelectorAll(".drawer-tab").forEach((b) => b.classList.toggle("active", b.dataset.panel === "api")); } },
         { label: "Mute / Unmute Active Tab", badge: "Media", run: () => sendIpc({ type: "toggle_mute_tab", id: appState.activeTabId }) },
         { label: "Hibernate Inactive Tabs (Save RAM)", badge: "Memory", run: () => sendIpc({ type: "sleep_inactive_tabs" }) },
+        { label: "Toggle Eco RAM Mode (Auto-Suspend & Low-Memory Engine)", badge: "Memory", run: () => sendIpc({ type: "toggle_eco_ram_mode" }) },
         { label: "Export Page to Markdown (.md)", badge: "Clipper", run: () => sendIpc({ type: "export_markdown" }) },
         { label: "Toggle Bookmarks Bar (Ctrl+Shift+B)", badge: "View", run: () => sendIpc({ type: "toggle_bookmarks_bar" }) },
         { label: "Open Offline Dev Utils (JWT / Regex / Hash / Diff)", badge: "Dev", run: () => { currentPanel = "utils"; toggleDrawer(true); document.querySelectorAll(".drawer-tab").forEach((b) => b.classList.toggle("active", b.dataset.panel === "utils")); } },
@@ -3809,6 +3810,10 @@
             <div><div class="list-title">Web Notifications</div><div class="list-sub">Allow websites to send desktop &amp; push notifications</div></div>
             <button class="pill-btn ${s.notificationsEnabled !== false ? "primary" : ""}" id="notif-toggle">${s.notificationsEnabled !== false ? "Allowed" : "Blocked"}</button>
           </div>
+          <div class="setting-card">
+            <div><div class="list-title">Eco RAM Mode (Low-Memory Engine)</div><div class="list-sub">Auto-suspend hidden tabs, cap V8 heap &amp; auto-sleep idle tabs after 3m</div></div>
+            <button class="pill-btn ${s.ecoRamMode !== false ? "primary" : ""}" id="eco-ram-toggle">${s.ecoRamMode !== false ? "Enabled" : "Disabled"}</button>
+          </div>
           <div class="dev-section">
             <div>
               <div class="list-title">Import Bookmarks &amp; History from Browser</div>
@@ -3838,6 +3843,7 @@
         document.getElementById("bmbar-toggle").addEventListener("click", () => sendIpc({ type: "toggle_bookmarks_bar" }));
         document.getElementById("adblock-toggle").addEventListener("click", () => sendIpc({ type: "toggle_adblock" }));
         document.getElementById("notif-toggle").addEventListener("click", () => sendIpc({ type: "toggle_notifications" }));
+        document.getElementById("eco-ram-toggle").addEventListener("click", () => sendIpc({ type: "toggle_eco_ram_mode" }));
         drawerBody.querySelectorAll("[data-imp]").forEach((btn) => {
           btn.addEventListener("click", () => sendIpc({ type: "import_browser_data", browser: btn.dataset.imp }));
         });
