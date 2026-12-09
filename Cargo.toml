@@ -1,6 +1,6 @@
 [package]
 name = "rust-browser"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 
 [dependencies]
@@ -14,6 +14,10 @@ tao = "0.38.0"
 ureq = { version = "3.5.2", default-features = false, features = ["native-tls", "gzip"] }
 url = "2.5.9"
 wry = { version = "0.58.2", features = ["devtools"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+webview2-com = "0.39.1"
+windows = { version = "0.62.2", features = ["Win32_UI_Input_KeyboardAndMouse"] }
 
 [profile.release]
 opt-level = 3
