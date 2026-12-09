@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod adblock;
 mod storage;
 mod vault;
@@ -22,13 +24,16 @@ use url::Url;
 use wry::{
     dpi::{LogicalPosition, LogicalSize as WryLogicalSize, Position, Size},
     http::{Response, StatusCode},
-    PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder,
+    PageLoadEvent, PermissionKind, PermissionResponse, Rect, WebContext, WebView, WebViewBuilder,
 };
+
+static NOTIFICATIONS_ENABLED: AtomicBool = AtomicBool::new(true);
 
 const TOPBAR_HEIGHT: f64 = 92.0;
 const SIDEBAR_WIDTH: f64 = 260.0;
 const SIDEBAR_COLLAPSED_WIDTH: f64 = 56.0;
 const NEWTAB_URL: &str = "rustbrowser://newtab";
+const DEFAULT_HOME_URL: &str = "https://www.google.com/";
 const NEWTAB_HTML: &str = include_str!("ui/newtab.html");
 const CHROME_HTML: &str = include_str!("ui/chrome.html");
 const APP_ICON_RGBA: &[u8] = include_bytes!("../assets/icon_64.rgba");
@@ -180,6 +185,80 @@ const DEV_INSPECTOR_JS: &str = r#"
 })();
 "#;
 
+const NOTIFICATION_BRIDGE_JS: &str = r#"
+(function() {
+  if (window.__zivarNotifBridge) return;
+  window.__zivarNotifBridge = true;
+  window.__zivarNotifEnabled = true;
+
+  class ZivarNotification {
+    constructor(title, options) {
+      this.title = String(title || 'Zivar Browser');
+      this.body = (options && options.body) ? String(options.body) : '';
+      this.icon = (options && options.icon) ? String(options.icon) : '';
+      this.tag = (options && options.tag) ? String(options.tag) : '';
+      this.onclick = null;
+      this.onclose = null;
+      this.onerror = null;
+      this.onshow = null;
+      if (window.__zivarNotifEnabled && window.ipc && window.ipc.postMessage) {
+        try {
+          window.ipc.postMessage(JSON.stringify({
+            type: 'web_notification',
+            title: this.title,
+            body: this.body
+          }));
+        } catch (_) {}
+      }
+      setTimeout(() => { if (typeof this.onshow === 'function') this.onshow(new Event('show')); }, 10);
+    }
+    static get permission() {
+      return window.__zivarNotifEnabled ? 'granted' : 'denied';
+    }
+    static requestPermission(cb) {
+      const res = window.__zivarNotifEnabled ? 'granted' : 'denied';
+      if (typeof cb === 'function') {
+        try { cb(res); } catch (_) {}
+      }
+      return Promise.resolve(res);
+    }
+    close() {
+      if (typeof this.onclose === 'function') this.onclose(new Event('close'));
+    }
+    addEventListener() {}
+    removeEventListener() {}
+  }
+
+  try {
+    Object.defineProperty(window, 'Notification', {
+      value: ZivarNotification,
+      configurable: true,
+      writable: true
+    });
+  } catch (_) {
+    window.Notification = ZivarNotification;
+  }
+
+  if (navigator.permissions && typeof navigator.permissions.query === 'function') {
+    const origQuery = navigator.permissions.query.bind(navigator.permissions);
+    navigator.permissions.query = function(desc) {
+      if (desc && (desc.name === 'notifications' || desc.name === 'push')) {
+        const state = window.__zivarNotifEnabled ? 'granted' : 'denied';
+        return Promise.resolve({
+          name: desc.name,
+          state: state,
+          onchange: null,
+          addEventListener() {},
+          removeEventListener() {},
+          dispatchEvent() { return false; }
+        });
+      }
+      return origQuery(desc);
+    };
+  }
+})();
+"#;
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum IpcCommand {
@@ -208,6 +287,7 @@ enum IpcCommand {
     ToggleForceDark,
     ToggleReaderMode,
     ToggleAdblock,
+    ToggleNotifications,
     SetUserAgent { user_agent: String },
     ToggleDevtools,
     SetViewport { preset: String },
@@ -242,6 +322,12 @@ enum IpcCommand {
     DuplicateTab { id: u32 },
     CloseOtherTabs { id: u32 },
     MoveTabToWorkspace { id: u32, workspace: String },
+    ToggleAlwaysOnTop,
+    TogglePip,
+    ToggleMuteTab { id: u32 },
+    SleepTab { id: u32 },
+    SleepInactiveTabs,
+    ExportMarkdown,
     SetChromeHeight { height: f64 },
     DragWindow,
     MinimizeWindow,
@@ -257,6 +343,14 @@ enum ContentIpc {
     SiteStorage {
         local_storage: Vec<(String, String)>,
         cookies: Vec<(String, String)>,
+    },
+    MarkdownExport {
+        title: String,
+        markdown: String,
+    },
+    WebNotification {
+        title: String,
+        body: String,
     },
 }
 
@@ -284,6 +378,8 @@ enum UserEvent {
     ContentShortcut(String),
     DevLog(u32, String, String),
     SiteStorage(Vec<(String, String)>, Vec<(String, String)>),
+    MarkdownExport(String, String),
+    WebNotification(String, String),
     ScreenshotDone(String),
     ApiResponse(ApiResponseData),
     TitleChanged(u32, String),
@@ -304,6 +400,8 @@ struct TabInfo {
     loading: bool,
     incognito: bool,
     pinned: bool,
+    muted: bool,
+    sleeping: bool,
     zoom: f64,
     workspace: String,
     container: Option<String>,
@@ -312,6 +410,7 @@ struct TabInfo {
 
 #[derive(Default)]
 struct ExtraUiState {
+    always_on_top: bool,
     vault_unlocked: bool,
     vault_master: Option<String>,
     vault_entries: Vec<vault::VaultEntry>,
@@ -324,6 +423,7 @@ struct ExtraUiState {
 struct BrowserState<'a> {
     active_tab_id: u32,
     split_tab_id: Option<u32>,
+    always_on_top: bool,
     tabs: Vec<TabInfo>,
     bookmarks: &'a [storage::Bookmark],
     history: &'a [storage::HistoryEntry],
@@ -350,6 +450,8 @@ struct Tab {
     loading: bool,
     incognito: bool,
     pinned: bool,
+    muted: bool,
+    sleeping: bool,
     zoom: f64,
     workspace: String,
     container: Option<String>,
@@ -541,6 +643,9 @@ fn create_tab(
 
     let mut init_script = String::from(CONTENT_SHORTCUT_JS);
     init_script.push_str(DEV_INSPECTOR_JS);
+    if NOTIFICATIONS_ENABLED.load(Ordering::Relaxed) {
+        init_script.push_str(NOTIFICATION_BRIDGE_JS);
+    }
     if adblock_flag.load(Ordering::Relaxed) {
         init_script.push_str(adblock::COSMETIC_FILTER_JS);
     }
@@ -575,6 +680,14 @@ fn create_tab(
                     } => {
                         let _ = shortcut_proxy
                             .send_event(UserEvent::SiteStorage(local_storage, cookies));
+                    }
+                    ContentIpc::MarkdownExport { title, markdown } => {
+                        let _ = shortcut_proxy
+                            .send_event(UserEvent::MarkdownExport(title, markdown));
+                    }
+                    ContentIpc::WebNotification { title, body } => {
+                        let _ = shortcut_proxy
+                            .send_event(UserEvent::WebNotification(title, body));
                     }
                 }
             }
@@ -616,6 +729,17 @@ fn create_tab(
         })
         .with_download_completed_handler(move |_url, _path, success| {
             let _ = dl_done_proxy.send_event(UserEvent::DownloadCompleted(id, success));
+        })
+        .with_permission_handler(|kind| match kind {
+            PermissionKind::Notifications => {
+                if NOTIFICATIONS_ENABLED.load(Ordering::Relaxed) {
+                    PermissionResponse::Allow
+                } else {
+                    PermissionResponse::Deny
+                }
+            }
+            PermissionKind::ClipboardRead | PermissionKind::Autoplay => PermissionResponse::Allow,
+            _ => PermissionResponse::Default,
         });
 
     if !user_agent.is_empty() {
@@ -632,9 +756,11 @@ fn create_tab(
             "Loading...".to_string()
         },
         url: initial_url.to_string(),
-        loading: false,
+        loading: initial_url != NEWTAB_URL,
         incognito,
         pinned: false,
+        muted: false,
+        sleeping: false,
         zoom: 1.0,
         workspace: "Default".to_string(),
         container: None,
@@ -671,6 +797,25 @@ fn inject_matching_userscripts(tab: &Tab, userscripts: &[storage::Userscript]) {
     }
 }
 
+fn apply_tab_mute(webview: &WebView, muted: bool) {
+    let script = format!(
+        r#"(function(){{
+  const m = {muted};
+  window.__zvTabMuted = m;
+  document.querySelectorAll('video, audio').forEach(el => {{ el.muted = m; }});
+  if (m && !window.__zvMuteObs) {{
+    window.__zvMuteObs = new MutationObserver(() => {{
+      if (window.__zvTabMuted) {{
+        document.querySelectorAll('video, audio').forEach(el => {{ if (!el.muted) el.muted = true; }});
+      }}
+    }});
+    if (document.documentElement) window.__zvMuteObs.observe(document.documentElement, {{ childList: true, subtree: true }});
+  }}
+}})();"#
+    );
+    let _ = webview.evaluate_script(&script);
+}
+
 fn sync_chrome_ui(
     chrome_webview: &WebView,
     tabs: &HashMap<u32, Tab>,
@@ -688,6 +833,7 @@ fn sync_chrome_ui(
     let state = BrowserState {
         active_tab_id: active_tab,
         split_tab_id: split_tab,
+        always_on_top: extra.always_on_top,
         tabs: tab_order
             .iter()
             .filter_map(|id| tabs.get(id))
@@ -698,6 +844,8 @@ fn sync_chrome_ui(
                 loading: t.loading,
                 incognito: t.incognito,
                 pinned: t.pinned,
+                muted: t.muted,
+                sleeping: t.sleeping,
                 zoom: t.zoom,
                 workspace: t.workspace.clone(),
                 container: t.container.clone(),
@@ -735,6 +883,7 @@ fn sync_chrome_ui(
 fn main() -> wry::Result<()> {
     let mut data = storage::load_data();
     let adblock_flag = Arc::new(AtomicBool::new(data.settings.adblock_enabled));
+    NOTIFICATIONS_ENABLED.store(data.settings.notifications_enabled, Ordering::Relaxed);
     let next_download_id = Arc::new(std::sync::atomic::AtomicU32::new(1));
 
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
@@ -797,11 +946,7 @@ fn main() -> wry::Result<()> {
     let mut next_userscript_id: u32 = data.userscripts.iter().map(|u| u.id).max().unwrap_or(0) + 1;
     let mut blocked_count: u64 = 0;
 
-    let initial_urls: Vec<String> = if data.session_tabs.is_empty() {
-        vec![NEWTAB_URL.to_string()]
-    } else {
-        data.session_tabs.clone()
-    };
+    let initial_urls: Vec<String> = vec![DEFAULT_HOME_URL.to_string()];
 
     let mut active_tab: u32 = 1;
     for (idx, url) in initial_urls.iter().enumerate() {
@@ -888,11 +1033,13 @@ fn main() -> wry::Result<()> {
             Event::UserEvent(user_event) => match user_event {
                 UserEvent::TitleChanged(id, title) => {
                     if let Some(tab) = tabs.get_mut(&id) {
-                        tab.title = if title.is_empty() {
-                            tab.url.clone()
-                        } else {
-                            title
-                        };
+                        if !tab.sleeping {
+                            tab.title = if title.is_empty() {
+                                tab.url.clone()
+                            } else {
+                                title
+                            };
+                        }
                         sync_chrome_ui(
                             &chrome_webview,
                             &tabs,
@@ -911,10 +1058,12 @@ fn main() -> wry::Result<()> {
                 }
                 UserEvent::UrlChanged(id, url) => {
                     if let Some(tab) = tabs.get_mut(&id) {
-                        tab.url = url.clone();
-                        if !tab.incognito {
-                            storage::record_history(&mut data, tab.title.clone(), url);
-                            storage::save_data(&data);
+                        if !tab.sleeping {
+                            tab.url = url.clone();
+                            if !tab.incognito {
+                                storage::record_history(&mut data, tab.title.clone(), url);
+                                storage::save_data(&data);
+                            }
                         }
                         sync_chrome_ui(
                             &chrome_webview,
@@ -934,9 +1083,12 @@ fn main() -> wry::Result<()> {
                 }
                 UserEvent::PageLoading(id, loading) => {
                     if let Some(tab) = tabs.get_mut(&id) {
-                        tab.loading = loading;
-                        if !loading {
+                        tab.loading = if tab.sleeping { false } else { loading };
+                        if !loading && !tab.sleeping {
                             inject_matching_userscripts(tab, &data.userscripts);
+                            if tab.muted {
+                                apply_tab_mute(&tab.webview, true);
+                            }
                         }
                         sync_chrome_ui(
                             &chrome_webview,
@@ -997,6 +1149,69 @@ fn main() -> wry::Result<()> {
                         &viewport_preset,
                         blocked_count,
                     );
+                }
+                UserEvent::MarkdownExport(title, markdown) => {
+                    let safe: String = title
+                        .chars()
+                        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+                        .collect::<String>()
+                        .trim_matches('-')
+                        .chars()
+                        .take(40)
+                        .collect();
+                    let stem = if safe.is_empty() { "zivar-clip" } else { &safe };
+                    let out_path = storage::downloads_dir()
+                        .join(format!("{stem}-{}.md", storage::now_secs()));
+                    let msg = match std::fs::write(&out_path, markdown) {
+                        Ok(()) => format!("Saved Markdown: {}", out_path.to_string_lossy()),
+                        Err(e) => format!("Markdown export failed: {e}"),
+                    };
+                    if let Ok(msg_json) = serde_json::to_string(&msg) {
+                        let _ = chrome_webview.evaluate_script(&format!(
+                            "if(window.onToast) window.onToast({msg_json});"
+                        ));
+                    }
+                }
+                UserEvent::WebNotification(title, body) => {
+                    if data.settings.notifications_enabled {
+                        let summary = if body.is_empty() {
+                            format!("Notification: {title}")
+                        } else {
+                            format!("{title} — {body}")
+                        };
+                        if let Ok(msg_json) = serde_json::to_string(&summary) {
+                            let _ = chrome_webview.evaluate_script(&format!(
+                                "if(window.onToast) window.onToast({msg_json});"
+                            ));
+                        }
+                        std::thread::spawn(move || {
+                            let esc = |s: &str| {
+                                s.replace('&', "&amp;")
+                                    .replace('<', "&lt;")
+                                    .replace('>', "&gt;")
+                                    .replace('"', "&quot;")
+                                    .replace('\'', "&apos;")
+                            };
+                            let t = esc(&title);
+                            let b = esc(&body);
+                            let ps = format!(
+                                "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; \
+                                 [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null; \
+                                 $xml = New-Object Windows.Data.Xml.Dom.XmlDocument; \
+                                 $xml.LoadXml('<toast><visual><binding template=\"ToastGeneric\"><text>{t}</text><text>{b}</text></binding></visual></toast>'); \
+                                 $toast = [Windows.UI.Notifications.ToastNotification]::new($xml); \
+                                 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Zivar Browser').Show($toast)"
+                            );
+                            #[cfg(target_os = "windows")]
+                            {
+                                use std::os::windows::process::CommandExt;
+                                let _ = std::process::Command::new("powershell.exe")
+                                    .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
+                                    .creation_flags(0x0800_0000)
+                                    .status();
+                            }
+                        });
+                    }
                 }
                 UserEvent::ScreenshotDone(msg) => {
                     if let Ok(msg_json) = serde_json::to_string(&msg) {
@@ -1208,6 +1423,7 @@ fn main() -> wry::Result<()> {
                         let target = normalize_url(&url, &data.settings.search_engine);
                         if let Some(tab) = tabs.get_mut(&active_tab) {
                             tab.url = target.clone();
+                            tab.loading = target != NEWTAB_URL;
                             let _ = tab.webview.load_url(&target);
                         }
                         sync_chrome_ui(
@@ -1296,6 +1512,12 @@ fn main() -> wry::Result<()> {
                                 split_tab = Some(active_tab);
                             }
                             active_tab = id;
+                            if let Some(tab) = tabs.get_mut(&active_tab) {
+                                if tab.sleeping {
+                                    tab.sleeping = false;
+                                    let _ = tab.webview.load_url(&tab.url);
+                                }
+                            }
                             apply_layout(
                                 &window,
                                 &chrome_webview,
@@ -1327,6 +1549,12 @@ fn main() -> wry::Result<()> {
                             if let Some(idx) = tab_order.iter().position(|&t| t == active_tab) {
                                 let next_id = tab_order[(idx + 1) % tab_order.len()];
                                 active_tab = next_id;
+                                if let Some(tab) = tabs.get_mut(&active_tab) {
+                                    if tab.sleeping {
+                                        tab.sleeping = false;
+                                        let _ = tab.webview.load_url(&tab.url);
+                                    }
+                                }
                                 apply_layout(
                                     &window,
                                     &chrome_webview,
@@ -1518,14 +1746,30 @@ fn main() -> wry::Result<()> {
                         }
                     }
                     IpcCommand::Reload => {
-                        if let Some(tab) = tabs.get(&active_tab) {
+                        if let Some(tab) = tabs.get_mut(&active_tab) {
+                            tab.loading = tab.url != NEWTAB_URL;
                             let _ = tab.webview.evaluate_script("window.location.reload()");
                         }
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
                     }
                     IpcCommand::Home => {
                         if let Some(tab) = tabs.get_mut(&active_tab) {
-                            tab.url = NEWTAB_URL.to_string();
-                            let _ = tab.webview.load_url(NEWTAB_URL);
+                            tab.url = DEFAULT_HOME_URL.to_string();
+                            tab.loading = true;
+                            let _ = tab.webview.load_url(DEFAULT_HOME_URL);
                         }
                         sync_chrome_ui(
                             &chrome_webview,
@@ -1827,6 +2071,33 @@ fn main() -> wry::Result<()> {
                     IpcCommand::ToggleAdblock => {
                         data.settings.adblock_enabled = !data.settings.adblock_enabled;
                         adblock_flag.store(data.settings.adblock_enabled, Ordering::Relaxed);
+                        storage::save_data(&data);
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
+                    }
+                    IpcCommand::ToggleNotifications => {
+                        data.settings.notifications_enabled = !data.settings.notifications_enabled;
+                        NOTIFICATIONS_ENABLED
+                            .store(data.settings.notifications_enabled, Ordering::Relaxed);
+                        let flag_js = format!(
+                            "window.__zivarNotifEnabled = {};",
+                            data.settings.notifications_enabled
+                        );
+                        for tab in tabs.values() {
+                            let _ = tab.webview.evaluate_script(&flag_js);
+                        }
                         storage::save_data(&data);
                         sync_chrome_ui(
                             &chrome_webview,
@@ -2259,7 +2530,7 @@ fn main() -> wry::Result<()> {
 
   const hud = document.createElement('div');
   hud.id = '__zv_pick_hud';
-  hud.style.cssText = 'position:fixed;z-index:2147483647;pointer-events:none;background:#161618;color:#f1f1f4;border:1px solid #e08a3c;border-radius:7px;padding:7px 10px;font:11px/1.5 Consolas,monospace;box-shadow:0 8px 20px rgba(0,0,0,0.45);display:flex;flex-direction:column;gap:4px;';
+  hud.style.cssText = 'position:fixed;z-index:2147483647;pointer-events:none;background:#161618;color:#f1f1f4;border:1px solid #33b5e5;border-radius:7px;padding:7px 10px;font:11px/1.5 Consolas,monospace;box-shadow:0 8px 20px rgba(0,0,0,0.45);display:flex;flex-direction:column;gap:4px;';
   document.body.appendChild(hud);
 
   const showToast = (hex, label) => {
@@ -2267,7 +2538,7 @@ fn main() -> wry::Result<()> {
     if (t) t.remove();
     t = document.createElement('div');
     t.id = '__zv_toast';
-    t.style.cssText = 'position:fixed;bottom:18px;right:18px;z-index:2147483647;background:#19191c;color:#f1f1f4;border:1px solid #e08a3c;border-radius:8px;padding:9px 14px;font:12px Segoe UI,sans-serif;display:flex;align-items:center;gap:8px;box-shadow:0 8px 20px rgba(0,0,0,0.45);';
+    t.style.cssText = 'position:fixed;bottom:18px;right:18px;z-index:2147483647;background:#19191c;color:#f1f1f4;border:1px solid #33b5e5;border-radius:8px;padding:9px 14px;font:12px Segoe UI,sans-serif;display:flex;align-items:center;gap:8px;box-shadow:0 8px 20px rgba(0,0,0,0.45);';
     const sw = document.createElement('span');
     sw.style.cssText = 'width:14px;height:14px;border-radius:4px;border:1px solid #555;background:' + hex;
     t.appendChild(sw);
@@ -2331,7 +2602,7 @@ fn main() -> wry::Result<()> {
 
   const hud = document.createElement('div');
   hud.id = '__zv_font_hud';
-  hud.style.cssText = 'position:fixed;z-index:2147483647;pointer-events:none;background:#161618;color:#f1f1f4;border:1px solid #e08a3c;border-radius:7px;padding:8px 10px;font:11px/1.5 Consolas,monospace;box-shadow:0 8px 20px rgba(0,0,0,0.45);max-width:340px;';
+  hud.style.cssText = 'position:fixed;z-index:2147483647;pointer-events:none;background:#161618;color:#f1f1f4;border:1px solid #33b5e5;border-radius:7px;padding:8px 10px;font:11px/1.5 Consolas,monospace;box-shadow:0 8px 20px rgba(0,0,0,0.45);max-width:340px;';
   document.body.appendChild(hud);
   let lastEl = null;
   let lastCss = '';
@@ -2340,12 +2611,12 @@ fn main() -> wry::Result<()> {
     if (!el || el === hud) return;
     if (lastEl) lastEl.style.outline = lastEl.__zvOrigOutline || '';
     el.__zvOrigOutline = el.style.outline;
-    el.style.outline = '1px solid #e08a3c';
+    el.style.outline = '1px solid #33b5e5';
     lastEl = el;
     const cs = getComputedStyle(el);
     const hex = toHex(cs.color);
     lastCss = `font-family: ${cs.fontFamily};\nfont-size: ${cs.fontSize};\nfont-weight: ${cs.fontWeight};\nline-height: ${cs.lineHeight};\ncolor: ${hex};`;
-    hud.innerHTML = `<div style="color:#e08a3c;font-weight:700;">&lt;${el.tagName.toLowerCase()}&gt;</div><div>font: ${cs.fontFamily}</div><div>size: ${cs.fontSize} · weight: ${cs.fontWeight} · line: ${cs.lineHeight}</div><div style="display:flex;align-items:center;gap:6px;">color: <span style="width:10px;height:10px;border-radius:2px;border:1px solid #555;background:${hex}"></span> ${hex}</div><div style="color:#93939d;font-size:10px;margin-top:3px;">Click: Copy CSS · Esc: Exit</div>`;
+    hud.innerHTML = `<div style="color:#33b5e5;font-weight:700;">&lt;${el.tagName.toLowerCase()}&gt;</div><div>font: ${cs.fontFamily}</div><div>size: ${cs.fontSize} · weight: ${cs.fontWeight} · line: ${cs.lineHeight}</div><div style="display:flex;align-items:center;gap:6px;">color: <span style="width:10px;height:10px;border-radius:2px;border:1px solid #555;background:${hex}"></span> ${hex}</div><div style="color:#93939d;font-size:10px;margin-top:3px;">Click: Copy CSS · Esc: Exit</div>`;
     hud.style.left = Math.min(e.clientX + 14, window.innerWidth - 350) + 'px';
     hud.style.top = Math.min(e.clientY + 14, window.innerHeight - 130) + 'px';
   };
@@ -2364,7 +2635,7 @@ fn main() -> wry::Result<()> {
     try { navigator.clipboard.writeText(lastCss); } catch (_) {}
     cleanup();
     const t = document.createElement('div');
-    t.style.cssText = 'position:fixed;bottom:18px;right:18px;z-index:2147483647;background:#19191c;color:#f1f1f4;border:1px solid #e08a3c;border-radius:8px;padding:9px 14px;font:12px Segoe UI,sans-serif;';
+    t.style.cssText = 'position:fixed;bottom:18px;right:18px;z-index:2147483647;background:#19191c;color:#f1f1f4;border:1px solid #33b5e5;border-radius:8px;padding:9px 14px;font:12px Segoe UI,sans-serif;';
     t.textContent = 'Font CSS copied to clipboard';
     document.body.appendChild(t);
     setTimeout(() => t.remove(), 2500);
@@ -2622,7 +2893,7 @@ fn main() -> wry::Result<()> {
                             .iter()
                             .find(|c| c.name == container)
                             .map(|c| c.color.clone())
-                            .unwrap_or_else(|| "#e08a3c".to_string());
+                            .unwrap_or_else(|| "#33b5e5".to_string());
                         let target = url
                             .as_deref()
                             .map(|u| normalize_url(u, &data.settings.search_engine))
@@ -2904,6 +3175,180 @@ fn main() -> wry::Result<()> {
                                 &viewport_preset,
                                 blocked_count,
                             );
+                        }
+                    }
+                    IpcCommand::ToggleAlwaysOnTop => {
+                        extra_ui.always_on_top = !extra_ui.always_on_top;
+                        window.set_always_on_top(extra_ui.always_on_top);
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
+                    }
+                    IpcCommand::TogglePip => {
+                        if let Some(tab) = tabs.get(&active_tab) {
+                            let script = r#"
+(async function(){
+  const notify = (txt) => {
+    let t = document.getElementById('__zv_toast');
+    if (t) t.remove();
+    t = document.createElement('div');
+    t.id = '__zv_toast';
+    t.style.cssText = 'position:fixed;bottom:18px;right:18px;z-index:2147483647;background:#19191c;color:#f1f1f4;border:1px solid #33b5e5;border-radius:8px;padding:9px 14px;font:12px Segoe UI,sans-serif;box-shadow:0 8px 20px rgba(0,0,0,0.45);';
+    t.textContent = txt;
+    document.body.appendChild(t);
+    setTimeout(() => t.remove(), 2800);
+  };
+  try {
+    if (document.pictureInPictureElement) {
+      await document.exitPictureInPicture();
+      notify('Exited Picture-in-Picture');
+      return;
+    }
+    const vids = Array.from(document.querySelectorAll('video'));
+    if (vids.length === 0) { notify('No <video> element found on this page'); return; }
+    const playing = vids.find(v => !v.paused && !v.ended && v.readyState > 2);
+    const target = playing || vids.sort((a, b) => (b.clientWidth * b.clientHeight) - (a.clientWidth * a.clientHeight))[0];
+    target.removeAttribute('disablePictureInPicture');
+    target.disablePictureInPicture = false;
+    await target.requestPictureInPicture();
+    notify('Picture-in-Picture active');
+  } catch (err) {
+    notify('PiP blocked by page gesture policy — click video once first');
+  }
+})();
+"#;
+                            let _ = tab.webview.evaluate_script(script);
+                        }
+                    }
+                    IpcCommand::ToggleMuteTab { id } => {
+                        if let Some(tab) = tabs.get_mut(&id) {
+                            tab.muted = !tab.muted;
+                            apply_tab_mute(&tab.webview, tab.muted);
+                        }
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
+                    }
+                    IpcCommand::SleepTab { id } => {
+                        if id != active_tab && Some(id) != split_tab {
+                            if let Some(tab) = tabs.get_mut(&id) {
+                                if !tab.sleeping && !tab.url.starts_with("rustbrowser://") {
+                                    tab.sleeping = true;
+                                    tab.loading = false;
+                                    let _ = tab.webview.load_url("about:blank");
+                                }
+                            }
+                            sync_chrome_ui(
+                                &chrome_webview,
+                                &tabs,
+                                &tab_order,
+                                active_tab,
+                                split_tab,
+                                &data,
+                                &downloads,
+                                &active_workspace,
+                                &dev_logs,
+                                &extra_ui,
+                                &viewport_preset,
+                                blocked_count,
+                            );
+                        }
+                    }
+                    IpcCommand::SleepInactiveTabs => {
+                        let mut count = 0u32;
+                        for (&tid, tab) in tabs.iter_mut() {
+                            if tid != active_tab
+                                && Some(tid) != split_tab
+                                && !tab.sleeping
+                                && !tab.url.starts_with("rustbrowser://")
+                            {
+                                tab.sleeping = true;
+                                tab.loading = false;
+                                let _ = tab.webview.load_url("about:blank");
+                                count += 1;
+                            }
+                        }
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
+                        let msg = format!("Hibernated {count} inactive tab(s) to free RAM");
+                        if let Ok(msg_json) = serde_json::to_string(&msg) {
+                            let _ = chrome_webview.evaluate_script(&format!(
+                                "if(window.onToast) window.onToast({msg_json});"
+                            ));
+                        }
+                    }
+                    IpcCommand::ExportMarkdown => {
+                        if let Some(tab) = tabs.get(&active_tab) {
+                            let script = r#"
+(function(){
+  const root = document.querySelector('article, main, [role="main"]') || document.body;
+  const walk = (node) => {
+    if (!node) return '';
+    if (node.nodeType === 3) return node.nodeValue.replace(/\s+/g, ' ');
+    if (node.nodeType !== 1) return '';
+    const tag = node.tagName.toLowerCase();
+    if (['script','style','noscript','svg','nav','footer','iframe'].includes(tag)) return '';
+    if (tag === 'pre') return '\n```\n' + (node.innerText || '').trim() + '\n```\n\n';
+    if (tag === 'code') return '`' + (node.innerText || '').trim() + '`';
+    const inner = Array.from(node.childNodes).map(walk).join('');
+    if (/^h[1-6]$/.test(tag)) return '\n' + '#'.repeat(Number(tag[1])) + ' ' + inner.trim() + '\n\n';
+    if (tag === 'p' || tag === 'section') return inner.trim() ? inner.trim() + '\n\n' : '';
+    if (tag === 'br') return '\n';
+    if (tag === 'li') return '- ' + inner.trim() + '\n';
+    if (tag === 'ul' || tag === 'ol') return '\n' + inner + '\n';
+    if (tag === 'blockquote') return '\n> ' + inner.trim().replace(/\n/g, '\n> ') + '\n\n';
+    if (tag === 'strong' || tag === 'b') return '**' + inner.trim() + '**';
+    if (tag === 'em' || tag === 'i') return '*' + inner.trim() + '*';
+    if (tag === 'a') {
+      const href = node.href || '';
+      const txt = inner.trim();
+      return (txt && href && !href.startsWith('javascript:')) ? `[${txt}](${href})` : txt;
+    }
+    return inner;
+  };
+  const title = document.title || 'Untitled';
+  const md = `# ${title}\n\n> Source: ${location.href}\n\n` + walk(root).replace(/\n{3,}/g, '\n\n').trim() + '\n';
+  try { navigator.clipboard.writeText(md); } catch (_) {}
+  if (window.ipc && window.ipc.postMessage) {
+    window.ipc.postMessage(JSON.stringify({ type: 'markdown_export', title: title, markdown: md }));
+  }
+})();
+"#;
+                            let _ = tab.webview.evaluate_script(script);
                         }
                     }
                     IpcCommand::SetChromeHeight { height } => {
