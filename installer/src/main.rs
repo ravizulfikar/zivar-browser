@@ -286,7 +286,7 @@ fn register_uninstaller(install_dir: &PathBuf, exe_path: &PathBuf, uninstall_cmd
     let entries = [
         ("DisplayName", "REG_SZ", "Zivar Browser"),
         ("Publisher", "REG_SZ", "Zivar"),
-        ("DisplayVersion", "REG_SZ", "0.2.0"),
+        ("DisplayVersion", "REG_SZ", "0.3.0"),
         ("InstallLocation", "REG_SZ", &dir_s),
         ("DisplayIcon", "REG_SZ", &exe_s),
         ("UninstallString", "REG_SZ", &uninst_s),
@@ -884,7 +884,7 @@ unsafe extern "system" fn wnd_proc(
                 // Footer version note
                 draw_text(
                     mem_dc,
-                    "v0.2.0 · x64 Windows",
+                    "v0.3.0 · x64 Windows",
                     RECT {
                         left: 28,
                         top: WIN_H - 48,
