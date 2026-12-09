@@ -167,12 +167,43 @@ const DEV_INSPECTOR_JS: &str = r#"
   wrapConsole('error', 'error');
   window.addEventListener('error', (e) => post('error', e.message + ' (' + (e.filename || '') + ':' + (e.lineno || 0) + ')'));
   const origFetch = window.fetch;
+  window.__zvNetRules = window.__zvNetRules || [];
+  window.__zvNetThrottle = window.__zvNetThrottle || 'online';
+  const matchRule = (url, pat) => {
+    if (!pat) return false;
+    return pat === '*' || url.toLowerCase().includes(pat.toLowerCase());
+  };
   if (origFetch) {
-    window.fetch = function(input, init) {
+    window.fetch = async function(input, init) {
       const url = typeof input === 'string' ? input : (input && input.url ? input.url : String(input));
       const method = (init && init.method) ? init.method.toUpperCase() : 'GET';
       const t0 = performance.now();
-      return origFetch.apply(this, arguments).then((res) => {
+      const th = window.__zvNetThrottle || 'online';
+      if (th === 'offline') {
+        post('error', method + ' BLOCKED (Offline Mode) ' + url);
+        throw new TypeError('Failed to fetch (Zivar Offline Mode)');
+      }
+      if (th === 'fast3g') await new Promise(r => setTimeout(r, 450));
+      else if (th === 'slow3g') await new Promise(r => setTimeout(r, 1800));
+
+      const rules = (window.__zvNetRules || []).filter(r => r.enabled && matchRule(url, r.urlPattern));
+      let nextInit = init ? Object.assign({}, init) : {};
+      for (const r of rules) {
+        if (r.headerKey) {
+          const h = new Headers(nextInit.headers || (input && input.headers) || {});
+          h.set(r.headerKey, r.headerVal || '');
+          nextInit.headers = h;
+        }
+        if (r.mockBody && r.mockBody.trim().length > 0) {
+          const status = r.mockStatus || 200;
+          post('net', '[MOCK ' + status + '] ' + method + ' ' + url);
+          return new Response(r.mockBody, {
+            status: status,
+            headers: { 'Content-Type': 'application/json' }
+          });
+        }
+      }
+      return origFetch.call(this, input, nextInit).then((res) => {
         const ms = Math.round(performance.now() - t0);
         post('net', method + ' ' + res.status + ' (' + ms + 'ms) ' + url);
         return res;
@@ -182,6 +213,34 @@ const DEV_INSPECTOR_JS: &str = r#"
       });
     };
   }
+  const origXhrOpen = XMLHttpRequest.prototype.open;
+  const origXhrSend = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.open = function(method, url) {
+    this.__zvMethod = method;
+    this.__zvUrl = String(url || '');
+    return origXhrOpen.apply(this, arguments);
+  };
+  XMLHttpRequest.prototype.send = function(body) {
+    const url = this.__zvUrl || '';
+    const th = window.__zvNetThrottle || 'online';
+    if (th === 'offline') {
+      post('error', 'XHR BLOCKED (Offline Mode) ' + url);
+      this.abort();
+      return;
+    }
+    const rules = (window.__zvNetRules || []).filter(r => r.enabled && matchRule(url, r.urlPattern));
+    for (const r of rules) {
+      if (r.headerKey) {
+        try { this.setRequestHeader(r.headerKey, r.headerVal || ''); } catch (_) {}
+      }
+    }
+    const delay = th === 'slow3g' ? 1800 : (th === 'fast3g' ? 450 : 0);
+    if (delay > 0) {
+      setTimeout(() => origXhrSend.call(this, body), delay);
+    } else {
+      origXhrSend.call(this, body);
+    }
+  };
 })();
 "#;
 
@@ -328,6 +387,27 @@ enum IpcCommand {
     SleepTab { id: u32 },
     SleepInactiveTabs,
     ExportMarkdown,
+    ApplyAudioFx {
+        volume: f64,
+        bass: f64,
+        mid: f64,
+        treble: f64,
+        compressor: bool,
+    },
+    SetVideoSpeed { rate: f64 },
+    SetVideoLoop { action: String },
+    ControlMedia { action: String },
+    ToggleDomInspector,
+    SetNetThrottle { mode: String },
+    AddMockRule {
+        url_pattern: String,
+        header_key: String,
+        header_val: String,
+        mock_status: u16,
+        mock_body: String,
+    },
+    ToggleMockRule { id: u32 },
+    DeleteMockRule { id: u32 },
     SetChromeHeight { height: f64 },
     DragWindow,
     MinimizeWindow,
@@ -351,6 +431,9 @@ enum ContentIpc {
     WebNotification {
         title: String,
         body: String,
+    },
+    AudioSpectrum {
+        bins: Vec<u8>,
     },
 }
 
@@ -380,6 +463,7 @@ enum UserEvent {
     SiteStorage(Vec<(String, String)>, Vec<(String, String)>),
     MarkdownExport(String, String),
     WebNotification(String, String),
+    AudioSpectrum(u32, Vec<u8>),
     ScreenshotDone(String),
     ApiResponse(ApiResponseData),
     TitleChanged(u32, String),
@@ -416,6 +500,8 @@ struct ExtraUiState {
     vault_entries: Vec<vault::VaultEntry>,
     site_local_storage: Vec<(String, String)>,
     site_cookies: Vec<(String, String)>,
+    net_throttle: String,
+    last_media_tab_id: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -430,6 +516,8 @@ struct BrowserState<'a> {
     downloads: &'a [storage::DownloadItem],
     settings: &'a storage::AppSettings,
     userscripts: &'a [storage::Userscript],
+    mock_rules: &'a [storage::MockRule],
+    net_throttle: &'a str,
     workspaces: &'a [String],
     active_workspace: &'a str,
     containers: &'a [storage::Container],
@@ -689,6 +777,10 @@ fn create_tab(
                         let _ = shortcut_proxy
                             .send_event(UserEvent::WebNotification(title, body));
                     }
+                    ContentIpc::AudioSpectrum { bins } => {
+                        let _ = shortcut_proxy
+                            .send_event(UserEvent::AudioSpectrum(id, bins));
+                    }
                 }
             }
         })
@@ -816,6 +908,18 @@ fn apply_tab_mute(webview: &WebView, muted: bool) {
     let _ = webview.evaluate_script(&script);
 }
 
+fn sync_net_config(webview: &WebView, rules: &[storage::MockRule], throttle: &str) {
+    if let (Ok(rules_json), Ok(th_json)) = (
+        serde_json::to_string(rules),
+        serde_json::to_string(throttle),
+    ) {
+        let script = format!(
+            "window.__zvNetRules = {rules_json}; window.__zvNetThrottle = {th_json};"
+        );
+        let _ = webview.evaluate_script(&script);
+    }
+}
+
 fn sync_chrome_ui(
     chrome_webview: &WebView,
     tabs: &HashMap<u32, Tab>,
@@ -857,6 +961,12 @@ fn sync_chrome_ui(
         downloads,
         settings: &data.settings,
         userscripts: &data.userscripts,
+        mock_rules: &data.mock_rules,
+        net_throttle: if extra.net_throttle.is_empty() {
+            "online"
+        } else {
+            &extra.net_throttle
+        },
         workspaces: &data.workspaces,
         active_workspace,
         containers: &data.containers,
@@ -937,7 +1047,11 @@ fn main() -> wry::Result<()> {
     let mut closed_tabs: Vec<String> = Vec::new();
     let mut downloads: Vec<storage::DownloadItem> = Vec::new();
     let mut dev_logs: Vec<DevLogEntry> = Vec::new();
-    let mut extra_ui = ExtraUiState::default();
+    let mut extra_ui = ExtraUiState {
+        net_throttle: "online".to_string(),
+        ..ExtraUiState::default()
+    };
+    let mut next_mock_id: u32 = data.mock_rules.iter().map(|r| r.id).max().unwrap_or(0) + 1;
     let mut active_workspace = data
         .workspaces
         .first()
@@ -1086,6 +1200,7 @@ fn main() -> wry::Result<()> {
                         tab.loading = if tab.sleeping { false } else { loading };
                         if !loading && !tab.sleeping {
                             inject_matching_userscripts(tab, &data.userscripts);
+                            sync_net_config(&tab.webview, &data.mock_rules, &extra_ui.net_throttle);
                             if tab.muted {
                                 apply_tab_mute(&tab.webview, true);
                             }
@@ -1211,6 +1326,14 @@ fn main() -> wry::Result<()> {
                                     .status();
                             }
                         });
+                    }
+                }
+                UserEvent::AudioSpectrum(tab_id, bins) => {
+                    extra_ui.last_media_tab_id = Some(tab_id);
+                    if let Ok(bins_json) = serde_json::to_string(&bins) {
+                        let _ = chrome_webview.evaluate_script(&format!(
+                            "if(window.onAudioSpectrum) window.onAudioSpectrum({bins_json});"
+                        ));
                     }
                 }
                 UserEvent::ScreenshotDone(msg) => {
@@ -3350,6 +3473,393 @@ fn main() -> wry::Result<()> {
 "#;
                             let _ = tab.webview.evaluate_script(script);
                         }
+                    }
+                    IpcCommand::ApplyAudioFx {
+                        volume,
+                        bass,
+                        mid,
+                        treble,
+                        compressor,
+                    } => {
+                        if let Some(tab) = tabs.get(&active_tab) {
+                            let vol = volume.clamp(0.0, 3.0);
+                            let b = bass.clamp(-12.0, 12.0);
+                            let m = mid.clamp(-12.0, 12.0);
+                            let t = treble.clamp(-12.0, 12.0);
+                            let comp = if compressor { "true" } else { "false" };
+                            let script = format!(
+                                r#"(function(){{
+  const cfg = {{ vol: {vol}, bass: {b}, mid: {m}, treble: {t}, comp: {comp} }};
+  window.__zvAudioCfg = cfg;
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return;
+  if (!window.__zvAudioCtx) {{
+    const ctx = new AC();
+    const bassNode = ctx.createBiquadFilter();
+    bassNode.type = 'lowshelf';
+    bassNode.frequency.value = 90;
+    const midNode = ctx.createBiquadFilter();
+    midNode.type = 'peaking';
+    midNode.frequency.value = 1100;
+    midNode.Q.value = 1.0;
+    const trebleNode = ctx.createBiquadFilter();
+    trebleNode.type = 'highshelf';
+    trebleNode.frequency.value = 7500;
+    const compNode = ctx.createDynamicsCompressor();
+    const gainNode = ctx.createGain();
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 64;
+    analyser.smoothingTimeConstant = 0.78;
+    bassNode.connect(midNode);
+    midNode.connect(trebleNode);
+    trebleNode.connect(compNode);
+    compNode.connect(gainNode);
+    gainNode.connect(analyser);
+    analyser.connect(ctx.destination);
+    window.__zvAudioCtx = ctx;
+    window.__zvAudioNodes = {{ bass: bassNode, mid: midNode, treble: trebleNode, comp: compNode, gain: gainNode, analyser: analyser }};
+    if (!window.__zvVizTimer) {{
+      const buf = new Uint8Array(analyser.frequencyBinCount);
+      window.__zvVizTimer = setInterval(() => {{
+        if (!window.ipc || !window.ipc.postMessage) return;
+        analyser.getByteFrequencyData(buf);
+        let sum = 0;
+        const bins = [];
+        for (let i = 0; i < 16; i++) {{
+          const v = buf[i] || 0;
+          sum += v;
+          bins.push(v);
+        }}
+        if (sum > 8) {{
+          window.ipc.postMessage(JSON.stringify({{ type: 'audio_spectrum', bins }}));
+        }}
+      }}, 95);
+    }}
+  }}
+  const ctx = window.__zvAudioCtx;
+  const n = window.__zvAudioNodes;
+  if (ctx.state === 'suspended') {{ ctx.resume().catch(()=>{{}}); }}
+  n.bass.gain.setTargetAtTime(cfg.bass, ctx.currentTime, 0.03);
+  n.mid.gain.setTargetAtTime(cfg.mid, ctx.currentTime, 0.03);
+  n.treble.gain.setTargetAtTime(cfg.treble, ctx.currentTime, 0.03);
+  n.gain.gain.setTargetAtTime(cfg.vol, ctx.currentTime, 0.03);
+  n.comp.threshold.setTargetAtTime(cfg.comp ? -24 : -4, ctx.currentTime, 0.04);
+  n.comp.ratio.setTargetAtTime(cfg.comp ? 8 : 3, ctx.currentTime, 0.04);
+  n.comp.knee.setTargetAtTime(cfg.comp ? 24 : 10, ctx.currentTime, 0.04);
+
+  const hookMedia = () => {{
+    document.querySelectorAll('video, audio').forEach((el) => {{
+      if (el.__zvAudioHooked) return;
+      try {{
+        const src = ctx.createMediaElementSource(el);
+        src.connect(n.bass);
+        el.__zvAudioHooked = true;
+      }} catch (_) {{}}
+    }});
+  }};
+  hookMedia();
+  if (!window.__zvAudioObs) {{
+    window.__zvAudioObs = new MutationObserver(hookMedia);
+    if (document.documentElement) window.__zvAudioObs.observe(document.documentElement, {{ childList: true, subtree: true }});
+  }}
+}})();"#
+                            );
+                            let _ = tab.webview.evaluate_script(&script);
+                        }
+                    }
+                    IpcCommand::SetVideoSpeed { rate } => {
+                        let r = rate.clamp(0.25, 4.0);
+                        if let Some(tab) = tabs.get(&active_tab) {
+                            let script = format!(
+                                r#"(function(){{
+  const vids = document.querySelectorAll('video, audio');
+  vids.forEach(v => {{ v.playbackRate = {r}; }});
+  let t = document.getElementById('__zv_toast');
+  if (t) t.remove();
+  t = document.createElement('div');
+  t.id = '__zv_toast';
+  t.style.cssText = 'position:fixed;bottom:18px;right:18px;z-index:2147483647;background:#10161f;color:#edf4fa;border:1px solid #33b5e5;border-radius:8px;padding:8px 14px;font:12px Segoe UI,sans-serif;box-shadow:0 8px 20px rgba(0,0,0,0.45);';
+  t.textContent = vids.length ? 'Playback Speed: {r}x' : 'No media element found on page';
+  document.body.appendChild(t);
+  setTimeout(() => t.remove(), 2200);
+}})();"#
+                            );
+                            let _ = tab.webview.evaluate_script(&script);
+                        }
+                    }
+                    IpcCommand::SetVideoLoop { action } => {
+                        if let Some(tab) = tabs.get(&active_tab) {
+                            let act_json = serde_json::to_string(&action).unwrap_or_else(|_| "\"clear\"".into());
+                            let script = format!(
+                                r#"(function(){{
+  const act = {act_json};
+  const v = document.querySelector('video, audio');
+  const notify = (txt) => {{
+    let t = document.getElementById('__zv_toast');
+    if (t) t.remove();
+    t = document.createElement('div');
+    t.id = '__zv_toast';
+    t.style.cssText = 'position:fixed;bottom:18px;right:18px;z-index:2147483647;background:#10161f;color:#edf4fa;border:1px solid #33b5e5;border-radius:8px;padding:8px 14px;font:12px Segoe UI,sans-serif;box-shadow:0 8px 20px rgba(0,0,0,0.45);';
+    t.textContent = txt;
+    document.body.appendChild(t);
+    setTimeout(() => t.remove(), 2400);
+  }};
+  const fmt = (s) => {{
+    const m = Math.floor(s / 60);
+    const sec = Math.floor(s % 60).toString().padStart(2, '0');
+    return m + ':' + sec;
+  }};
+  if (!v) {{ notify('No video/audio found for A-B Loop'); return; }}
+  if (act === 'clear') {{
+    window.__zvLoopA = null; window.__zvLoopB = null;
+    notify('A-B Loop cleared');
+    return;
+  }}
+  if (act === 'set_a') {{
+    window.__zvLoopA = v.currentTime;
+    notify('Loop Point A set at ' + fmt(v.currentTime));
+  }} else if (act === 'set_b') {{
+    window.__zvLoopB = v.currentTime;
+    if (window.__zvLoopA == null) window.__zvLoopA = 0;
+    if (window.__zvLoopB <= window.__zvLoopA) window.__zvLoopA = Math.max(0, window.__zvLoopB - 5);
+    notify('Looping A-B: ' + fmt(window.__zvLoopA) + ' → ' + fmt(window.__zvLoopB));
+  }}
+  if (!v.__zvLoopBound) {{
+    v.__zvLoopBound = true;
+    v.addEventListener('timeupdate', () => {{
+      if (window.__zvLoopA != null && window.__zvLoopB != null && v.currentTime >= window.__zvLoopB) {{
+        v.currentTime = window.__zvLoopA;
+        if (v.paused) v.play().catch(()=>{{}});
+      }}
+    }});
+  }}
+}})();"#
+                            );
+                            let _ = tab.webview.evaluate_script(&script);
+                        }
+                    }
+                    IpcCommand::ControlMedia { action } => {
+                        let target_id = extra_ui
+                            .last_media_tab_id
+                            .filter(|id| tabs.contains_key(id))
+                            .unwrap_or(active_tab);
+                        let act_json = serde_json::to_string(&action).unwrap_or_else(|_| "\"toggle\"".into());
+                        let script = format!(
+                            r#"(function(){{
+  const act = {act_json};
+  const list = Array.from(document.querySelectorAll('video, audio'));
+  const m = list.find(x => !x.paused && !x.ended) || list[0];
+  if (!m) return;
+  if (act === 'toggle') {{
+    if (m.paused) m.play().catch(()=>{{}}); else m.pause();
+  }} else if (act === 'back10') {{
+    m.currentTime = Math.max(0, m.currentTime - 10);
+  }} else if (act === 'fwd10') {{
+    m.currentTime = Math.min(m.duration || m.currentTime + 10, m.currentTime + 10);
+  }}
+}})();"#
+                        );
+                        if let Some(tab) = tabs.get(&target_id) {
+                            let _ = tab.webview.evaluate_script(&script);
+                        }
+                        if target_id != active_tab {
+                            if let Some(tab) = tabs.get(&active_tab) {
+                                let _ = tab.webview.evaluate_script(&script);
+                            }
+                        }
+                    }
+                    IpcCommand::ToggleDomInspector => {
+                        if let Some(tab) = tabs.get(&active_tab) {
+                            let script = r#"
+(function(){
+  if (window.__zvDomInspectStop) { window.__zvDomInspectStop(); return; }
+  const ov = document.createElement('div');
+  ov.id = '__zv_dom_ov';
+  ov.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483646;border:1.5px solid #33b5e5;background:rgba(51,181,229,0.16);box-sizing:border-box;transition:all 0.04s linear;';
+  const hud = document.createElement('div');
+  hud.id = '__zv_dom_hud';
+  hud.style.cssText = 'position:fixed;bottom:14px;left:14px;z-index:2147483647;background:#0c1017;color:#edf4fa;border:1px solid #33b5e5;border-radius:8px;padding:9px 12px;font:11.5px/1.45 Consolas,monospace;max-width:440px;box-shadow:0 10px 26px rgba(0,0,0,0.55);pointer-events:none;';
+  document.documentElement.appendChild(ov);
+  document.documentElement.appendChild(hud);
+
+  const getSelector = (el) => {
+    if (el.id) return '#' + el.id;
+    const parts = [];
+    let cur = el;
+    while (cur && cur.nodeType === 1 && parts.length < 4) {
+      let s = cur.tagName.toLowerCase();
+      if (cur.className && typeof cur.className === 'string') {
+        const cls = cur.className.trim().split(/\s+/).filter(Boolean).slice(0, 2);
+        if (cls.length) s += '.' + cls.join('.');
+      }
+      parts.unshift(s);
+      cur = cur.parentElement;
+    }
+    return parts.join(' > ');
+  };
+  const getXPath = (el) => {
+    if (el.id) return `//*[@id="${el.id}"]`;
+    const segs = [];
+    let cur = el;
+    while (cur && cur.nodeType === 1) {
+      let idx = 1;
+      let sib = cur.previousElementSibling;
+      while (sib) { if (sib.tagName === cur.tagName) idx++; sib = sib.previousElementSibling; }
+      segs.unshift(cur.tagName.toLowerCase() + '[' + idx + ']');
+      cur = cur.parentElement;
+    }
+    return '/' + segs.join('/');
+  };
+
+  let lastEl = null;
+  const onMove = (e) => {
+    const el = document.elementFromPoint(e.clientX, e.clientY);
+    if (!el || el === ov || el === hud) return;
+    lastEl = el;
+    const r = el.getBoundingClientRect();
+    const cs = getComputedStyle(el);
+    ov.style.left = r.left + 'px';
+    ov.style.top = r.top + 'px';
+    ov.style.width = r.width + 'px';
+    ov.style.height = r.height + 'px';
+    const sel = getSelector(el);
+    const xp = getXPath(el);
+    hud.textContent = `${sel}\nSize: ${Math.round(r.width)}×${Math.round(r.height)}px | Pad: ${cs.padding} | Mar: ${cs.margin}\nXPath: ${xp}\n[Click: Copy Selector · Shift+Click: XPath · Alt+Click: CSS · Esc: Exit]`;
+    hud.style.whiteSpace = 'pre-wrap';
+  };
+  const stop = () => {
+    document.removeEventListener('mousemove', onMove, true);
+    document.removeEventListener('click', onClick, true);
+    document.removeEventListener('keydown', onKey, true);
+    ov.remove(); hud.remove();
+    window.__zvDomInspectStop = null;
+  };
+  const onClick = (e) => {
+    e.preventDefault(); e.stopPropagation();
+    if (!lastEl) return;
+    const text = e.shiftKey ? getXPath(lastEl) : (e.altKey ? getComputedStyle(lastEl).cssText.slice(0, 600) : getSelector(lastEl));
+    try { navigator.clipboard.writeText(text); } catch (_) {}
+    hud.textContent = 'Copied: ' + text;
+    setTimeout(stop, 850);
+  };
+  const onKey = (e) => { if (e.key === 'Escape') stop(); };
+  document.addEventListener('mousemove', onMove, true);
+  document.addEventListener('click', onClick, true);
+  document.addEventListener('keydown', onKey, true);
+  window.__zvDomInspectStop = stop;
+})();
+"#;
+                            let _ = tab.webview.evaluate_script(script);
+                        }
+                    }
+                    IpcCommand::SetNetThrottle { mode } => {
+                        extra_ui.net_throttle = mode;
+                        for tab in tabs.values() {
+                            if !tab.sleeping {
+                                sync_net_config(&tab.webview, &data.mock_rules, &extra_ui.net_throttle);
+                            }
+                        }
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
+                    }
+                    IpcCommand::AddMockRule {
+                        url_pattern,
+                        header_key,
+                        header_val,
+                        mock_status,
+                        mock_body,
+                    } => {
+                        let id = next_mock_id;
+                        next_mock_id += 1;
+                        data.mock_rules.push(storage::MockRule {
+                            id,
+                            url_pattern,
+                            header_key,
+                            header_val,
+                            mock_status,
+                            mock_body,
+                            enabled: true,
+                        });
+                        storage::save_data(&data);
+                        for tab in tabs.values() {
+                            if !tab.sleeping {
+                                sync_net_config(&tab.webview, &data.mock_rules, &extra_ui.net_throttle);
+                            }
+                        }
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
+                    }
+                    IpcCommand::ToggleMockRule { id } => {
+                        if let Some(r) = data.mock_rules.iter_mut().find(|r| r.id == id) {
+                            r.enabled = !r.enabled;
+                        }
+                        storage::save_data(&data);
+                        for tab in tabs.values() {
+                            if !tab.sleeping {
+                                sync_net_config(&tab.webview, &data.mock_rules, &extra_ui.net_throttle);
+                            }
+                        }
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
+                    }
+                    IpcCommand::DeleteMockRule { id } => {
+                        data.mock_rules.retain(|r| r.id != id);
+                        storage::save_data(&data);
+                        for tab in tabs.values() {
+                            if !tab.sleeping {
+                                sync_net_config(&tab.webview, &data.mock_rules, &extra_ui.net_throttle);
+                            }
+                        }
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
                     }
                     IpcCommand::SetChromeHeight { height } => {
                         let clamped = height.max(TOPBAR_HEIGHT);
