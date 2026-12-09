@@ -37,6 +37,8 @@ const SIDEBAR_WIDTH: f64 = 260.0;
 const SIDEBAR_COLLAPSED_WIDTH: f64 = 56.0;
 const NEWTAB_URL: &str = "rustbrowser://newtab";
 const DEFAULT_HOME_URL: &str = "https://www.google.com/";
+#[cfg(target_os = "windows")]
+const WEBVIEW2_ECO_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --enable-low-end-device-mode --js-flags=--max-old-space-size=192 --renderer-process-limit=3 --disk-cache-size=20971520 --media-cache-size=20971520 --disable-gpu-shader-disk-cache";
 const NEWTAB_HTML: &str = include_str!("ui/newtab.html");
 const CHROME_HTML: &str = include_str!("ui/chrome.html");
 const APP_ICON_RGBA: &[u8] = include_bytes!("../assets/icon_64.rgba");
@@ -607,6 +609,7 @@ enum IpcCommand {
     DeleteMockRule { id: u32 },
     ImportBrowserData { browser: String },
     ToggleVirtualPasskey,
+    ToggleEcoRamMode,
     DeletePasskey { id: u32 },
     SetChromeHeight { height: f64 },
     DragWindow,
@@ -686,6 +689,7 @@ enum UserEvent {
     AdBlocked,
     DownloadStarted(u32, String, String, String),
     DownloadCompleted(u32, bool),
+    MemoryTick,
 }
 
 #[derive(Serialize)]
@@ -771,6 +775,7 @@ struct Tab {
     container: Option<String>,
     container_color: Option<String>,
     devtools_open: bool,
+    last_active_at: u64,
     webview: WebView,
 }
 
@@ -918,17 +923,25 @@ fn apply_layout(
 
     for (&id, tab) in tabs {
         if id == active_tab {
+            resume_webview(&tab.webview, settings.eco_ram_mode);
             let _ = tab.webview.set_bounds(left_r);
             let _ = tab.webview.set_visible(true);
         } else if Some(id) == split_tab {
             if let Some(rr) = right_r {
+                resume_webview(&tab.webview, settings.eco_ram_mode);
                 let _ = tab.webview.set_bounds(rr);
                 let _ = tab.webview.set_visible(true);
             }
         } else {
             let _ = tab.webview.set_visible(false);
+            if settings.eco_ram_mode {
+                suspend_webview(&tab.webview);
+            } else {
+                set_webview_low_memory(&tab.webview);
+            }
         }
     }
+    set_webview_low_memory(chrome_webview);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1091,7 +1104,9 @@ fn create_tab(
     }
     #[cfg(target_os = "windows")]
     {
-        builder = builder.with_browser_accelerator_keys(false);
+        builder = builder
+            .with_browser_accelerator_keys(false)
+            .with_additional_browser_args(WEBVIEW2_ECO_ARGS);
     }
 
     let webview = builder.build_as_child(window)?;
@@ -1115,6 +1130,7 @@ fn create_tab(
         container: None,
         container_color: None,
         devtools_open: false,
+        last_active_at: storage::now_secs(),
         webview,
     })
 }
@@ -1252,6 +1268,69 @@ fn attach_windows_hotkeys(webview: &WebView, proxy: &EventLoopProxy<UserEvent>) 
 #[cfg(not(target_os = "windows"))]
 fn attach_windows_hotkeys(_webview: &WebView, _proxy: &EventLoopProxy<UserEvent>) {}
 
+#[cfg(target_os = "windows")]
+fn set_webview_low_memory(webview: &WebView) {
+    let _ = webview.set_memory_usage_level(wry::MemoryUsageLevel::Low);
+}
+
+#[cfg(not(target_os = "windows"))]
+fn set_webview_low_memory(_webview: &WebView) {}
+
+#[cfg(target_os = "windows")]
+fn suspend_webview(webview: &WebView) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
+    use webview2_com::TrySuspendCompletedHandler;
+    use windows::core::Interface;
+    let _ = webview.set_memory_usage_level(wry::MemoryUsageLevel::Low);
+    if let Ok(wv3) = webview.webview().cast::<ICoreWebView2_3>() {
+        unsafe {
+            let _ = wv3.TrySuspend(&TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(()))));
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn suspend_webview(_webview: &WebView) {}
+
+#[cfg(target_os = "windows")]
+fn resume_webview(webview: &WebView, eco_mode: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
+    use windows::core::Interface;
+    if let Ok(wv3) = webview.webview().cast::<ICoreWebView2_3>() {
+        unsafe {
+            let _ = wv3.Resume();
+        }
+    }
+    let level = if eco_mode {
+        wry::MemoryUsageLevel::Low
+    } else {
+        wry::MemoryUsageLevel::Normal
+    };
+    let _ = webview.set_memory_usage_level(level);
+}
+
+#[cfg(not(target_os = "windows"))]
+fn resume_webview(_webview: &WebView, _eco_mode: bool) {}
+
+#[cfg(target_os = "windows")]
+fn trim_host_working_set() {
+    use windows::Win32::System::Memory::{
+        SetProcessWorkingSetSizeEx, SETPROCESSWORKINGSETSIZEEX_FLAGS,
+    };
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    unsafe {
+        let _ = SetProcessWorkingSetSizeEx(
+            GetCurrentProcess(),
+            usize::MAX,
+            usize::MAX,
+            SETPROCESSWORKINGSETSIZEEX_FLAGS(0),
+        );
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn trim_host_working_set() {}
+
 fn sync_chrome_ui(
     chrome_webview: &WebView,
     tabs: &HashMap<u32, Tab>,
@@ -1376,7 +1455,7 @@ fn main() -> wry::Result<()> {
     );
 
     let ipc_proxy = proxy.clone();
-    let mut chrome_builder = WebViewBuilder::new()
+    let mut chrome_builder = WebViewBuilder::new_with_web_context(&mut normal_ctx)
         .with_html(CHROME_HTML)
         .with_bounds(chrome_r)
         .with_ipc_handler(move |req| {
@@ -1386,10 +1465,22 @@ fn main() -> wry::Result<()> {
         });
     #[cfg(target_os = "windows")]
     {
-        chrome_builder = chrome_builder.with_browser_accelerator_keys(false);
+        chrome_builder = chrome_builder
+            .with_browser_accelerator_keys(false)
+            .with_additional_browser_args(WEBVIEW2_ECO_ARGS);
     }
     let chrome_webview = chrome_builder.build_as_child(&window)?;
     attach_windows_hotkeys(&chrome_webview, &proxy);
+    set_webview_low_memory(&chrome_webview);
+
+    // Lightweight background Auto Memory Saver ticker (every 30s)
+    let mem_proxy = proxy.clone();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs(30));
+        if mem_proxy.send_event(UserEvent::MemoryTick).is_err() {
+            break;
+        }
+    });
 
     let mut next_tab_id: u32 = 1;
     let mut tabs: HashMap<u32, Tab> = HashMap::new();
@@ -1843,6 +1934,50 @@ fn main() -> wry::Result<()> {
                         blocked_count,
                     );
                 }
+                UserEvent::MemoryTick => {
+                    if data.settings.eco_ram_mode {
+                        let now = storage::now_secs();
+                        let mut changed = false;
+                        for (&tid, tab) in tabs.iter_mut() {
+                            let is_visible = tid == active_tab || Some(tid) == split_tab;
+                            if is_visible {
+                                tab.last_active_at = now;
+                                set_webview_low_memory(&tab.webview);
+                            } else if !tab.sleeping
+                                && !tab.pinned
+                                && Some(tid) != extra_ui.last_media_tab_id
+                                && !tab.url.starts_with("rustbrowser://")
+                                && now.saturating_sub(tab.last_active_at) >= 180
+                            {
+                                tab.sleeping = true;
+                                tab.loading = false;
+                                let _ = tab.webview.load_url("about:blank");
+                                suspend_webview(&tab.webview);
+                                changed = true;
+                            } else if !is_visible {
+                                suspend_webview(&tab.webview);
+                            }
+                        }
+                        set_webview_low_memory(&chrome_webview);
+                        trim_host_working_set();
+                        if changed {
+                            sync_chrome_ui(
+                                &chrome_webview,
+                                &tabs,
+                                &tab_order,
+                                active_tab,
+                                split_tab,
+                                &data,
+                                &downloads,
+                                &active_workspace,
+                                &dev_logs,
+                                &extra_ui,
+                                &viewport_preset,
+                                blocked_count,
+                            );
+                        }
+                    }
+                }
                 UserEvent::OpenNewTab(url, incognito) => {
                     let target = normalize_url(&url, &data.settings.search_engine);
                     let id = next_tab_id;
@@ -2077,6 +2212,8 @@ fn main() -> wry::Result<()> {
                             }
                             active_tab = id;
                             if let Some(tab) = tabs.get_mut(&active_tab) {
+                                tab.last_active_at = storage::now_secs();
+                                resume_webview(&tab.webview, data.settings.eco_ram_mode);
                                 if tab.sleeping {
                                     tab.sleeping = false;
                                     let _ = tab.webview.load_url(&tab.url);
@@ -2114,6 +2251,8 @@ fn main() -> wry::Result<()> {
                                 let next_id = tab_order[(idx + 1) % tab_order.len()];
                                 active_tab = next_id;
                                 if let Some(tab) = tabs.get_mut(&active_tab) {
+                                    tab.last_active_at = storage::now_secs();
+                                    resume_webview(&tab.webview, data.settings.eco_ram_mode);
                                     if tab.sleeping {
                                         tab.sleeping = false;
                                         let _ = tab.webview.load_url(&tab.url);
@@ -3853,6 +3992,7 @@ fn main() -> wry::Result<()> {
                                     tab.sleeping = true;
                                     tab.loading = false;
                                     let _ = tab.webview.load_url("about:blank");
+                                    suspend_webview(&tab.webview);
                                 }
                             }
                             sync_chrome_ui(
@@ -3874,17 +4014,20 @@ fn main() -> wry::Result<()> {
                     IpcCommand::SleepInactiveTabs => {
                         let mut count = 0u32;
                         for (&tid, tab) in tabs.iter_mut() {
-                            if tid != active_tab
-                                && Some(tid) != split_tab
-                                && !tab.sleeping
-                                && !tab.url.starts_with("rustbrowser://")
-                            {
-                                tab.sleeping = true;
-                                tab.loading = false;
-                                let _ = tab.webview.load_url("about:blank");
-                                count += 1;
+                            if tid != active_tab && Some(tid) != split_tab {
+                                if !tab.sleeping && !tab.url.starts_with("rustbrowser://") {
+                                    tab.sleeping = true;
+                                    tab.loading = false;
+                                    let _ = tab.webview.load_url("about:blank");
+                                    count += 1;
+                                }
+                                suspend_webview(&tab.webview);
+                            } else {
+                                set_webview_low_memory(&tab.webview);
                             }
                         }
+                        set_webview_low_memory(&chrome_webview);
+                        trim_host_working_set();
                         sync_chrome_ui(
                             &chrome_webview,
                             &tabs,
@@ -3899,7 +4042,7 @@ fn main() -> wry::Result<()> {
                             &viewport_preset,
                             blocked_count,
                         );
-                        let msg = format!("Hibernated {count} inactive tab(s) to free RAM");
+                        let msg = format!("Hibernated {count} tab(s) & trimmed WebView2 RAM");
                         if let Ok(msg_json) = serde_json::to_string(&msg) {
                             let _ = chrome_webview.evaluate_script(&format!(
                                 "if(window.onToast) window.onToast({msg_json});"
@@ -4373,6 +4516,37 @@ fn main() -> wry::Result<()> {
                                     &data.passkeys,
                                 );
                             }
+                        }
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
+                    }
+                    IpcCommand::ToggleEcoRamMode => {
+                        data.settings.eco_ram_mode = !data.settings.eco_ram_mode;
+                        storage::save_data(&data);
+                        apply_layout(
+                            &window,
+                            &chrome_webview,
+                            &tabs,
+                            active_tab,
+                            split_tab,
+                            &data.settings,
+                            chrome_height,
+                            &viewport_preset,
+                        );
+                        if data.settings.eco_ram_mode {
+                            trim_host_working_set();
                         }
                         sync_chrome_ui(
                             &chrome_webview,
