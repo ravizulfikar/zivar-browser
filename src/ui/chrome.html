@@ -1899,7 +1899,7 @@
           </svg>
           <div>
             <div class="drawer-brand-name">Zivar Browser</div>
-            <div class="drawer-brand-tag">v0.2.0 · Local</div>
+            <div class="drawer-brand-tag">v0.3.0 · Local</div>
           </div>
         </div>
         <select class="ws-select" id="workspace-select" title="Switch Workspace"></select>
@@ -2741,7 +2741,10 @@
         { label: "Export Page to Markdown (.md)", badge: "Clipper", run: () => sendIpc({ type: "export_markdown" }) },
         { label: "Toggle Bookmarks Bar (Ctrl+Shift+B)", badge: "View", run: () => sendIpc({ type: "toggle_bookmarks_bar" }) },
         { label: "Open Offline Dev Utils (JWT / Regex / Hash / Diff)", badge: "Dev", run: () => { currentPanel = "utils"; toggleDrawer(true); document.querySelectorAll(".drawer-tab").forEach((b) => b.classList.toggle("active", b.dataset.panel === "utils")); } },
-        { label: "Open Password Vault (AES-GCM)", badge: "Vault", run: () => { currentPanel = "vault"; toggleDrawer(true); document.querySelectorAll(".drawer-tab").forEach((b) => b.classList.toggle("active", b.dataset.panel === "vault")); } },
+        { label: "Open Password Vault & Passkeys (AES-GCM / WebAuthn)", badge: "Vault", run: () => { currentPanel = "vault"; toggleDrawer(true); document.querySelectorAll(".drawer-tab").forEach((b) => b.classList.toggle("active", b.dataset.panel === "vault")); } },
+        { label: "Import Bookmarks & History from Google Chrome", badge: "Import", run: () => sendIpc({ type: "import_browser_data", browser: "chrome" }) },
+        { label: "Import Bookmarks & History from Mozilla Firefox", badge: "Import", run: () => sendIpc({ type: "import_browser_data", browser: "firefox" }) },
+        { label: "Toggle Zivar Local Passkey Authenticator (WebAuthn)", badge: "Passkey", run: () => sendIpc({ type: "toggle_virtual_passkey" }) },
       ];
       for (const c of (appState.containers || [])) {
         items.push({ label: "New Container Tab: " + c.name, badge: "Session", run: () => sendIpc({ type: "new_container_tab", container: c.name }) });
@@ -2815,7 +2818,7 @@
       bookmarks: ["Bookmarks", "Saved pages across all workspaces"],
       history: ["Browsing History", "Recently visited pages"],
       downloads: ["Downloads", "Files saved to your Downloads folder"],
-      vault: ["Password Vault", "AES-256-GCM encrypted local credential manager"],
+      vault: ["Password Vault & Passkeys", "AES-256-GCM credentials + WebAuthn / FIDO2 Passkey manager"],
       settings: ["Settings", "Theme, search engine, AdShield & custom User-Agent"],
     };
 
@@ -3682,8 +3685,22 @@
           drawerBody.appendChild(row);
         }
       } else if (currentPanel === "vault") {
+        const vpOn = !!appState.settings.virtualPasskeyEnabled;
+        const pks = appState.passkeys || [];
+        const passkeyBlock = `
+          <div class="dev-section">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+              <div>
+                <div class="list-title">Passkeys (WebAuthn / FIDO2) (${pks.length})</div>
+                <div class="list-sub">${vpOn ? "Zivar Local Software Authenticator active (ES256 P-256 keys stored locally)" : "Using Native OS Passkeys (Windows Hello / Touch ID / Security Keys)"}</div>
+              </div>
+              <button class="pill-btn ${vpOn ? "primary" : ""}" id="pk-mode-btn">${vpOn ? "Local Passkey: ON" : "Native OS Mode"}</button>
+            </div>
+            <div id="pk-list" style="display:flex;flex-direction:column;gap:5px;"></div>
+          </div>
+        `;
         if (!appState.vaultUnlocked) {
-          drawerBody.innerHTML = `
+          drawerBody.innerHTML = passkeyBlock + `
             <div class="dev-section">
               <div>
                 <div class="list-title">${appState.vaultExists ? "Unlock Encrypted Vault" : "Create Local Vault (AES-256-GCM)"}</div>
@@ -3702,7 +3719,7 @@
         } else {
           let activeHost = "";
           try { if (activeTab) activeHost = new URL(activeTab.url).hostname; } catch (_) {}
-          drawerBody.innerHTML = `
+          drawerBody.innerHTML = passkeyBlock + `
             <div class="dev-section">
               <div style="display:flex;justify-content:space-between;align-items:center;">
                 <div><div class="list-title">Add Credential</div><div class="list-sub">Encrypted locally with AES-256-GCM</div></div>
@@ -3744,6 +3761,21 @@
             }
           }
         }
+        document.getElementById("pk-mode-btn").addEventListener("click", () => sendIpc({ type: "toggle_virtual_passkey" }));
+        const pkList = document.getElementById("pk-list");
+        if (pks.length === 0) {
+          pkList.innerHTML = `<span class="list-sub">No local passkeys yet. Enable <b>Local Passkey: ON</b> to save software WebAuthn keys here, or keep <b>Native OS Mode</b> for Windows Hello / Touch ID.</span>`;
+        } else {
+          for (const pk of pks) {
+            const row = document.createElement("div");
+            row.className = "list-row";
+            row.innerHTML = `<div class="list-main"><div class="list-title"></div><div class="list-sub"></div></div><button class="pill-btn">Delete</button>`;
+            row.querySelector(".list-title").textContent = `${pk.rpId} — ${pk.userName}`;
+            row.querySelector(".list-sub").textContent = `ID: ${pk.credentialId.slice(0, 22)}... · Uses: ${pk.signCount}`;
+            row.querySelector("button").addEventListener("click", () => sendIpc({ type: "delete_passkey", id: pk.id }));
+            pkList.appendChild(row);
+          }
+        }
       } else if (currentPanel === "settings") {
         const s = appState.settings;
         drawerBody.innerHTML = `
@@ -3777,6 +3809,18 @@
             <div><div class="list-title">Web Notifications</div><div class="list-sub">Allow websites to send desktop &amp; push notifications</div></div>
             <button class="pill-btn ${s.notificationsEnabled !== false ? "primary" : ""}" id="notif-toggle">${s.notificationsEnabled !== false ? "Allowed" : "Blocked"}</button>
           </div>
+          <div class="dev-section">
+            <div>
+              <div class="list-title">Import Bookmarks &amp; History from Browser</div>
+              <div class="list-sub">One-click local import from installed Chrome, Firefox, Edge, or Brave profiles</div>
+            </div>
+            <div class="dev-chip-row">
+              <button class="pill-btn primary" data-imp="chrome">Import Chrome</button>
+              <button class="pill-btn primary" data-imp="firefox">Import Firefox</button>
+              <button class="pill-btn" data-imp="edge">Import Edge</button>
+              <button class="pill-btn" data-imp="brave">Import Brave</button>
+            </div>
+          </div>
           <div class="setting-card">
             <div><div class="list-title">Custom User-Agent</div><div class="list-sub">Applies to newly opened tabs (empty = default)</div></div>
             <div style="display:flex;gap:6px;">
@@ -3794,6 +3838,9 @@
         document.getElementById("bmbar-toggle").addEventListener("click", () => sendIpc({ type: "toggle_bookmarks_bar" }));
         document.getElementById("adblock-toggle").addEventListener("click", () => sendIpc({ type: "toggle_adblock" }));
         document.getElementById("notif-toggle").addEventListener("click", () => sendIpc({ type: "toggle_notifications" }));
+        drawerBody.querySelectorAll("[data-imp]").forEach((btn) => {
+          btn.addEventListener("click", () => sendIpc({ type: "import_browser_data", browser: btn.dataset.imp }));
+        });
         const uaInput = document.getElementById("ua-input");
         uaInput.value = s.userAgent || "";
         document.getElementById("ua-save-btn").addEventListener("click", () => {
@@ -3969,50 +4016,59 @@
     };
 
     window.addEventListener("keydown", (e) => {
-      if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "n") {
+      const mod = e.ctrlKey || e.metaKey;
+      const code = e.code || "";
+      const k = (e.key || "").toLowerCase();
+      if (mod && e.shiftKey && (code === "KeyN" || k === "n")) {
         e.preventDefault();
         sendIpc({ type: "new_tab", incognito: true });
-      } else if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "t") {
+      } else if (mod && e.shiftKey && (code === "KeyT" || k === "t")) {
         e.preventDefault();
         sendIpc({ type: "reopen_closed_tab" });
-      } else if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "b") {
+      } else if (mod && e.shiftKey && (code === "KeyB" || k === "b")) {
         e.preventDefault();
         sendIpc({ type: "toggle_bookmarks_bar" });
-      } else if (e.ctrlKey && e.key.toLowerCase() === "k") {
+      } else if (mod && !e.altKey && (code === "KeyK" || k === "k")) {
         e.preventDefault();
         toggleCmdPalette();
-      } else if (e.ctrlKey && e.key.toLowerCase() === "t") {
+      } else if (mod && !e.shiftKey && !e.altKey && (code === "KeyT" || k === "t")) {
         e.preventDefault();
         sendIpc({ type: "new_tab", incognito: false });
-      } else if (e.ctrlKey && e.key.toLowerCase() === "w") {
+      } else if (mod && !e.shiftKey && !e.altKey && (code === "KeyW" || k === "w")) {
         e.preventDefault();
         if (appState) sendIpc({ type: "close_tab", id: appState.activeTabId });
-      } else if (e.ctrlKey && e.key.toLowerCase() === "l") {
+      } else if (mod && !e.shiftKey && !e.altKey && (code === "KeyL" || k === "l")) {
         e.preventDefault();
         window.focusUrlBar();
-      } else if (e.ctrlKey && e.key.toLowerCase() === "r") {
+      } else if ((mod && !e.altKey && (code === "KeyR" || k === "r")) || e.key === "F5") {
         e.preventDefault();
         sendIpc({ type: "reload" });
-      } else if (e.ctrlKey && e.key.toLowerCase() === "f") {
+      } else if (mod && !e.altKey && (code === "KeyF" || k === "f")) {
         e.preventDefault();
         toggleFindBar(true);
       } else if (e.ctrlKey && e.key === "Tab") {
         e.preventDefault();
         sendIpc({ type: "next_tab" });
-      } else if (e.ctrlKey && (e.key === "=" || e.key === "+")) {
+      } else if (mod && (k === "=" || k === "+" || code === "Equal" || code === "NumpadAdd")) {
         e.preventDefault();
         sendIpc({ type: "zoom", delta: 0.1 });
-      } else if (e.ctrlKey && e.key === "-") {
+      } else if (mod && (k === "-" || code === "Minus" || code === "NumpadSubtract")) {
         e.preventDefault();
         sendIpc({ type: "zoom", delta: -0.1 });
-      } else if (e.ctrlKey && e.key === "0") {
+      } else if (mod && (k === "0" || code === "Digit0" || code === "Numpad0")) {
         e.preventDefault();
         sendIpc({ type: "zoom", delta: 0.0 });
+      } else if (e.altKey && e.key === "ArrowLeft") {
+        e.preventDefault();
+        sendIpc({ type: "back" });
+      } else if (e.altKey && e.key === "ArrowRight") {
+        e.preventDefault();
+        sendIpc({ type: "forward" });
       } else if (e.key === "F12") {
         e.preventDefault();
         sendIpc({ type: "toggle_devtools" });
       }
-    });
+    }, true);
 
     window.addEventListener("DOMContentLoaded", () => {
       sendIpc({ type: "ready" });
