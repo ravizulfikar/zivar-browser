@@ -54,6 +54,8 @@ pub struct AppSettings {
     pub notifications_enabled: bool,
     #[serde(default)]
     pub virtual_passkey_enabled: bool,
+    #[serde(default = "default_true")]
+    pub eco_ram_mode: bool,
     #[serde(default = "default_search_engine")]
     pub search_engine: String,
 }
@@ -70,6 +72,7 @@ impl Default for AppSettings {
             show_bookmarks_bar: false,
             notifications_enabled: true,
             virtual_passkey_enabled: false,
+            eco_ram_mode: true,
             search_engine: default_search_engine(),
         }
     }
