@@ -155,13 +155,39 @@ impl Default for PersistedData {
 }
 
 pub fn app_data_dir() -> PathBuf {
+    #[cfg(target_os = "windows")]
     if let Ok(appdata) = std::env::var("APPDATA") {
         let dir = PathBuf::from(appdata).join("RustBrowser");
         let _ = fs::create_dir_all(&dir);
         return dir;
     }
+    #[cfg(target_os = "macos")]
     if let Ok(home) = std::env::var("HOME") {
-        let dir = PathBuf::from(home).join(".rust-browser");
+        let dir = PathBuf::from(home)
+            .join("Library")
+            .join("Application Support")
+            .join("ZivarBrowser");
+        let _ = fs::create_dir_all(&dir);
+        return dir;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+            let dir = PathBuf::from(xdg).join("zivar-browser");
+            let _ = fs::create_dir_all(&dir);
+            return dir;
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            let dir = PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join("zivar-browser");
+            let _ = fs::create_dir_all(&dir);
+            return dir;
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let dir = PathBuf::from(home).join(".zivar-browser");
         let _ = fs::create_dir_all(&dir);
         return dir;
     }
