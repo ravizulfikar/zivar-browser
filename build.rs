@@ -37,4 +37,32 @@ fn main() {
             println!("cargo:rustc-link-arg-bins={}", res_obj.display());
         }
     }
+
+    // Copy WebView2Loader.dll (x64) next to the compiled executable so double-click works
+    if let Some(profile_dir) = out_dir.ancestors().nth(3) {
+        let build_dir = profile_dir.join("build");
+        if let Ok(entries) = std::fs::read_dir(&build_dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                if name.to_string_lossy().starts_with("webview2-com-sys") {
+                    let candidates = [
+                        entry.path().join("out").join("x64").join("WebView2Loader.dll"),
+                    ];
+                    for src in candidates {
+                        if src.exists() {
+                            let _ = std::fs::copy(&src, profile_dir.join("WebView2Loader.dll"));
+                        }
+                    }
+                    if let Ok(sub) = std::fs::read_dir(entry.path()) {
+                        for s in sub.flatten() {
+                            let src = s.path().join("out").join("x64").join("WebView2Loader.dll");
+                            if src.exists() {
+                                let _ = std::fs::copy(&src, profile_dir.join("WebView2Loader.dll"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
