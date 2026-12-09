@@ -84,6 +84,18 @@ pub struct Userscript {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct MockRule {
+    pub id: u32,
+    pub url_pattern: String,
+    pub header_key: String,
+    pub header_val: String,
+    pub mock_status: u16,
+    pub mock_body: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Container {
     pub name: String,
     pub color: String,
@@ -123,6 +135,8 @@ pub struct PersistedData {
     pub workspaces: Vec<String>,
     #[serde(default = "default_containers")]
     pub containers: Vec<Container>,
+    #[serde(default)]
+    pub mock_rules: Vec<MockRule>,
 }
 
 impl Default for PersistedData {
@@ -135,6 +149,7 @@ impl Default for PersistedData {
             userscripts: Vec::new(),
             workspaces: default_workspaces(),
             containers: default_containers(),
+            mock_rules: Vec::new(),
         }
     }
 }
