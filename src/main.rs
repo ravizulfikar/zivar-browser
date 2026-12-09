@@ -1300,29 +1300,47 @@ fn main() -> wry::Result<()> {
                             ));
                         }
                         std::thread::spawn(move || {
-                            let esc = |s: &str| {
-                                s.replace('&', "&amp;")
-                                    .replace('<', "&lt;")
-                                    .replace('>', "&gt;")
-                                    .replace('"', "&quot;")
-                                    .replace('\'', "&apos;")
-                            };
-                            let t = esc(&title);
-                            let b = esc(&body);
-                            let ps = format!(
-                                "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; \
-                                 [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null; \
-                                 $xml = New-Object Windows.Data.Xml.Dom.XmlDocument; \
-                                 $xml.LoadXml('<toast><visual><binding template=\"ToastGeneric\"><text>{t}</text><text>{b}</text></binding></visual></toast>'); \
-                                 $toast = [Windows.UI.Notifications.ToastNotification]::new($xml); \
-                                 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Zivar Browser').Show($toast)"
-                            );
                             #[cfg(target_os = "windows")]
                             {
                                 use std::os::windows::process::CommandExt;
+                                let esc = |s: &str| {
+                                    s.replace('&', "&amp;")
+                                        .replace('<', "&lt;")
+                                        .replace('>', "&gt;")
+                                        .replace('"', "&quot;")
+                                        .replace('\'', "&apos;")
+                                };
+                                let t = esc(&title);
+                                let b = esc(&body);
+                                let ps = format!(
+                                    "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; \
+                                     [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null; \
+                                     $xml = New-Object Windows.Data.Xml.Dom.XmlDocument; \
+                                     $xml.LoadXml('<toast><visual><binding template=\"ToastGeneric\"><text>{t}</text><text>{b}</text></binding></visual></toast>'); \
+                                     $toast = [Windows.UI.Notifications.ToastNotification]::new($xml); \
+                                     [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Zivar Browser').Show($toast)"
+                                );
                                 let _ = std::process::Command::new("powershell.exe")
                                     .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
                                     .creation_flags(0x0800_0000)
+                                    .status();
+                            }
+                            #[cfg(target_os = "macos")]
+                            {
+                                let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+                                let script = format!(
+                                    "display notification \"{}\" with title \"{}\"",
+                                    esc(&body),
+                                    esc(&title)
+                                );
+                                let _ = std::process::Command::new("osascript")
+                                    .args(["-e", &script])
+                                    .status();
+                            }
+                            #[cfg(target_os = "linux")]
+                            {
+                                let _ = std::process::Command::new("notify-send")
+                                    .args([title.as_str(), body.as_str()])
                                     .status();
                             }
                         });
@@ -2802,20 +2820,51 @@ fn main() -> wry::Result<()> {
                         let out_str = out_path.to_string_lossy().to_string();
                         let shot_proxy = proxy.clone();
                         std::thread::spawn(move || {
-                            let ps = format!(
-                                "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $bmp = New-Object System.Drawing.Bitmap({}, {}); $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen({}, {}, 0, 0, $bmp.Size); $bmp.Save('{}', [System.Drawing.Imaging.ImageFormat]::Png); $g.Dispose(); $bmp.Dispose()",
-                                sz.width.max(1),
-                                sz.height.max(1),
-                                pos.x,
-                                pos.y,
-                                out_str.replace('\'', "''")
-                            );
-                            let res = std::process::Command::new("powershell")
-                                .args(["-NoProfile", "-Command", &ps])
-                                .status();
-                            let msg = match res {
-                                Ok(s) if s.success() => format!("Saved screenshot: {out_str}"),
-                                _ => "Screenshot capture failed".to_string(),
+                            #[cfg(target_os = "windows")]
+                            let ok = {
+                                use std::os::windows::process::CommandExt;
+                                let ps = format!(
+                                    "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $bmp = New-Object System.Drawing.Bitmap({}, {}); $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen({}, {}, 0, 0, $bmp.Size); $bmp.Save('{}', [System.Drawing.Imaging.ImageFormat]::Png); $g.Dispose(); $bmp.Dispose()",
+                                    sz.width.max(1),
+                                    sz.height.max(1),
+                                    pos.x,
+                                    pos.y,
+                                    out_str.replace('\'', "''")
+                                );
+                                std::process::Command::new("powershell")
+                                    .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
+                                    .creation_flags(0x0800_0000)
+                                    .status()
+                                    .is_ok_and(|s| s.success())
+                            };
+                            #[cfg(target_os = "macos")]
+                            let ok = {
+                                let rect = format!("{},{},{},{}", pos.x, pos.y, sz.width.max(1), sz.height.max(1));
+                                std::process::Command::new("screencapture")
+                                    .args(["-x", "-R", &rect, &out_str])
+                                    .status()
+                                    .is_ok_and(|s| s.success())
+                            };
+                            #[cfg(target_os = "linux")]
+                            let ok = {
+                                let _ = (pos, sz);
+                                std::process::Command::new("scrot")
+                                    .args(["-u", &out_str])
+                                    .status()
+                                    .is_ok_and(|s| s.success())
+                                    || std::process::Command::new("grim")
+                                        .arg(&out_str)
+                                        .status()
+                                        .is_ok_and(|s| s.success())
+                                    || std::process::Command::new("gnome-screenshot")
+                                        .args(["-w", "-f", &out_str])
+                                        .status()
+                                        .is_ok_and(|s| s.success())
+                            };
+                            let msg = if ok {
+                                format!("Saved screenshot: {out_str}")
+                            } else {
+                                "Screenshot capture failed".to_string()
                             };
                             let _ = shot_proxy.send_event(UserEvent::ScreenshotDone(msg));
                         });
