@@ -347,7 +347,7 @@ fn start_install(hwnd: HWND) {
             finish_error(hwnd_raw, &format!("Failed to write WebView2Loader.dll: {e}"));
             return;
         }
-        let ico_path = install_dir.join("icon.ico");
+        let ico_path = install_dir.join("icon_v2.ico");
         let _ = fs::write(&ico_path, APP_ICON_ICO);
 
         // Write clean uninstaller script
@@ -383,7 +383,7 @@ fn start_install(hwnd: HWND) {
         }
 
         set_progress(hwnd_raw, 94, "Registering Zivar Browser in Windows...");
-        register_uninstaller(&install_dir, &exe_path, &uninstall_cmd);
+        register_uninstaller(&install_dir, &ico_path, &uninstall_cmd);
         let _ = Command::new("ie4uinit.exe")
             .args(["-show"])
             .creation_flags(CREATE_NO_WINDOW)
