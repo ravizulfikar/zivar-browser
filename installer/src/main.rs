@@ -384,6 +384,10 @@ fn start_install(hwnd: HWND) {
 
         set_progress(hwnd_raw, 94, "Registering Zivar Browser in Windows...");
         register_uninstaller(&install_dir, &exe_path, &uninstall_cmd);
+        let _ = Command::new("ie4uinit.exe")
+            .args(["-show"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
         thread::sleep(Duration::from_millis(160));
 
         if let Ok(mut guard) = STATE.lock() {
