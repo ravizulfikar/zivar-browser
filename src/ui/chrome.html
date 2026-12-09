@@ -792,6 +792,209 @@
       display: inline-flex;
     }
 
+    .audio-slider-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+      color: var(--text-muted);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .audio-slider-wrap input[type="range"] {
+      width: 68px;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+
+    .audio-val {
+      min-width: 34px;
+      color: var(--accent);
+      font-family: Consolas, monospace;
+      font-size: 10.5px;
+    }
+
+    .audio-dock {
+      display: none;
+      flex-direction: column;
+      height: 82px;
+      background: var(--bg-panel);
+      border-top: 1px solid var(--border);
+    }
+
+    .audio-dock.open {
+      display: flex;
+    }
+
+    .audio-row {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      height: 40px;
+      padding: 0 12px;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+
+    .audio-row::-webkit-scrollbar {
+      display: none;
+    }
+
+    .audio-row + .audio-row {
+      border-top: 1px solid var(--border);
+    }
+
+    #audio-viz {
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      flex-shrink: 0;
+    }
+
+    /* Postman-Style API Studio */
+    .pm-shell {
+      display: flex;
+      gap: 12px;
+      min-height: 460px;
+      flex: 1;
+    }
+
+    .pm-sidebar {
+      width: 196px;
+      flex-shrink: 0;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .pm-side-hdr {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+    }
+
+    .pm-col-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .pm-col-item {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 7px;
+      border-radius: 7px;
+      border: 1px solid transparent;
+      cursor: pointer;
+      font-size: 11.5px;
+    }
+
+    .pm-col-item:hover {
+      background: var(--hover);
+      border-color: var(--border);
+    }
+
+    .pm-method-tag {
+      font-size: 9.5px;
+      font-weight: 700;
+      padding: 1px 5px;
+      border-radius: 4px;
+      font-family: Consolas, monospace;
+      flex-shrink: 0;
+    }
+
+    .pm-m-GET { background: rgba(34,197,94,0.16); color: #4ade80; }
+    .pm-m-POST { background: rgba(245,158,11,0.16); color: #fbbf24; }
+    .pm-m-PUT { background: rgba(51,181,229,0.16); color: #33b5e5; }
+    .pm-m-PATCH { background: rgba(168,85,247,0.16); color: #c084fc; }
+    .pm-m-DELETE { background: rgba(239,68,68,0.16); color: #f87171; }
+
+    .pm-main {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .pm-url-bar {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 6px;
+    }
+
+    .pm-tabs {
+      display: flex;
+      gap: 4px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 6px;
+    }
+
+    .pm-tab {
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-muted);
+      padding: 5px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    .pm-tab:hover {
+      background: var(--hover);
+      color: var(--text);
+    }
+
+    .pm-tab.active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--text);
+    }
+
+    .pm-kv-row {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+    }
+
+    .pm-kv-row input {
+      flex: 1;
+      min-width: 0;
+      height: 28px;
+      padding: 0 8px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg-input);
+      color: var(--text);
+      font-family: Consolas, monospace;
+      font-size: 11.5px;
+      user-select: text;
+    }
+
+    .pm-status-ok { color: #4ade80; border-color: rgba(74,222,128,0.45); }
+    .pm-status-warn { color: #fbbf24; border-color: rgba(251,191,36,0.45); }
+    .pm-status-err { color: #f87171; border-color: rgba(248,113,113,0.45); }
+
     /* Command Palette */
     .cmd-palette {
       display: none;
@@ -1533,6 +1736,10 @@
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 7 4 4 20 4 20 7"/><line x1="9" y1="20" x2="15" y2="20"/><line x1="12" y1="4" x2="12" y2="20"/></svg>
           <span>Font</span>
         </button>
+        <button class="qt-btn" id="qt-dom" title="DOM Box-Model Inspector (Click: Selector · Shift+Click: XPath · Alt+Click: CSS)">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><rect x="7" y="7" width="10" height="10" rx="1"/></svg>
+          <span>DOM</span>
+        </button>
         <button class="qt-btn" id="qt-devtools" title="Toggle DevTools (F12)">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
           <span>DevTools</span>
@@ -1567,6 +1774,10 @@
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><rect x="12" y="11" width="8" height="7" rx="1" fill="currentColor" fill-opacity="0.25"/></svg>
           <span>PiP</span>
         </button>
+        <button class="qt-btn" id="qt-audio" title="Zivar Audio Experience (EQ, Bass Boost, Spatial & 300% Volume)">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+          <span>Audio FX</span>
+        </button>
         <button class="qt-btn" id="qt-md" title="Export Active Page to Markdown (.md) & Copy">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
           <span>Clip .MD</span>
@@ -1586,6 +1797,52 @@
       <div class="session-bar" id="bookmark-bar" style="height:32px;gap:5px;">
         <span class="session-bar-label">Bookmarks:</span>
         <div id="bookmark-bar-items" style="display:flex;align-items:center;gap:5px;overflow-x:auto;"></div>
+      </div>
+
+      <div class="audio-dock" id="audio-bar">
+        <div class="audio-row">
+          <span class="session-bar-label" style="color:var(--accent);">Audio FX:</span>
+          <canvas id="audio-viz" width="96" height="22" title="Live Audio Spectrum"></canvas>
+          <button class="qt-btn active" data-audio-preset="flat">Flat</button>
+          <button class="qt-btn" data-audio-preset="bass">Bass</button>
+          <button class="qt-btn" data-audio-preset="cinema">Cinema</button>
+          <button class="qt-btn" data-audio-preset="vocal">Vocal</button>
+          <button class="qt-btn" data-audio-preset="lofi">Lo-Fi</button>
+          <button class="qt-btn" data-audio-preset="night">Night</button>
+          <span class="qt-sep"></span>
+          <label class="audio-slider-wrap">Vol<input type="range" id="af-vol" min="0" max="300" value="100" /><span class="audio-val" id="af-vol-v">100%</span></label>
+          <label class="audio-slider-wrap">Bass<input type="range" id="af-bass" min="-12" max="12" value="0" /><span class="audio-val" id="af-bass-v">0dB</span></label>
+          <label class="audio-slider-wrap">Mid<input type="range" id="af-mid" min="-12" max="12" value="0" /><span class="audio-val" id="af-mid-v">0dB</span></label>
+          <label class="audio-slider-wrap">High<input type="range" id="af-treble" min="-12" max="12" value="0" /><span class="audio-val" id="af-treble-v">0dB</span></label>
+          <button class="icon-btn" id="audio-close-btn" title="Close Audio & Media Studio" style="margin-left:auto;">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+        <div class="audio-row">
+          <span class="session-bar-label">Media:</span>
+          <button class="qt-btn" id="mc-back" title="Rewind 10s (Cross-Tab)">−10s</button>
+          <button class="qt-btn" id="mc-toggle" title="Play / Pause Media (Cross-Tab)">⏯</button>
+          <button class="qt-btn" id="mc-fwd" title="Forward 10s (Cross-Tab)">+10s</button>
+          <span class="qt-sep"></span>
+          <span class="session-bar-label">Speed:</span>
+          <button class="qt-btn" data-vspeed="0.5">0.5x</button>
+          <button class="qt-btn active" data-vspeed="1">1x</button>
+          <button class="qt-btn" data-vspeed="1.5">1.5x</button>
+          <button class="qt-btn" data-vspeed="2">2x</button>
+          <button class="qt-btn" data-vspeed="3">3x</button>
+          <button class="qt-btn" data-vspeed="4">4x</button>
+          <span class="qt-sep"></span>
+          <span class="session-bar-label">A-B Loop:</span>
+          <button class="qt-btn" id="ab-set-a" title="Set Loop Point A">Set A</button>
+          <button class="qt-btn" id="ab-set-b" title="Set Loop Point B & Start Loop">Set B</button>
+          <button class="qt-btn" id="ab-clear" title="Clear A-B Loop">Clear</button>
+          <span class="qt-sep"></span>
+          <span class="session-bar-label">Focus Ambience:</span>
+          <button class="qt-btn" data-amb="rain" title="Offline Rain Generator">Rain</button>
+          <button class="qt-btn" data-amb="brown" title="Offline Deep Brown Noise">Brown</button>
+          <button class="qt-btn" data-amb="lofi" title="Offline Warm Lo-Fi Drone">Hum</button>
+          <label class="audio-slider-wrap"><input type="range" id="amb-vol" min="0" max="100" value="30" style="width:54px;" /></label>
+        </div>
       </div>
 
       <div class="session-bar" id="tab-menu-bar" style="height:38px;gap:6px;">
@@ -1642,7 +1899,7 @@
           </svg>
           <div>
             <div class="drawer-brand-name">Zivar Browser</div>
-            <div class="drawer-brand-tag">v0.1 · Local</div>
+            <div class="drawer-brand-tag">v0.2.0 · Local</div>
           </div>
         </div>
         <select class="ws-select" id="workspace-select" title="Switch Workspace"></select>
@@ -1738,10 +1995,34 @@
 
     let lastApiResponse = null;
     let lastQrData = null;
-    let apiMethodState = "GET";
-    let apiUrlState = "https://httpbin.org/get";
-    let apiHeadersState = "Accept: application/json";
-    let apiBodyState = "";
+    let pmState = {
+      name: "Untitled Request",
+      method: "GET",
+      url: "https://httpbin.org/get",
+      reqTab: "params",
+      resTab: "pretty",
+      params: [{ key: "", value: "" }],
+      headers: [{ key: "Accept", value: "application/json" }],
+      authType: "none",
+      authToken: "",
+      authUser: "",
+      authPass: "",
+      authKeyName: "X-API-Key",
+      authKeyVal: "",
+      bodyMode: "json",
+      bodyText: '{\n  "hello": "zivar"\n}',
+      gqlQuery: "query {\n  viewer {\n    login\n  }\n}",
+      gqlVars: "{}",
+      codeLang: "curl",
+    };
+    let pmCollections = [];
+    try {
+      const saved = JSON.parse(localStorage.getItem("zivar_pm_collections") || "[]");
+      if (Array.isArray(saved)) pmCollections = saved;
+    } catch (_) {}
+    function savePmCollections() {
+      try { localStorage.setItem("zivar_pm_collections", JSON.stringify(pmCollections)); } catch (_) {}
+    }
 
     workspaceSelect.addEventListener("change", () => {
       sendIpc({ type: "switch_workspace", name: workspaceSelect.value });
@@ -1790,6 +2071,7 @@
     let isFindOpen = false;
     let isSessionBarOpen = false;
     let isQuickToolsOpen = false;
+    let isAudioBarOpen = false;
     let isBookmarkBarOpen = false;
     let isTabMenuOpen = false;
     let contextTabId = null;
@@ -1804,7 +2086,7 @@
 
     function syncOverlaySize() {
       const qrH = lastQrData ? 204 : 0;
-      const baseH = 92 + (isBookmarkBarOpen ? 32 : 0) + (isFindOpen ? 48 : 0) + (isSessionBarOpen ? 44 : 0) + (isQuickToolsOpen ? 44 : 0) + (isTabMenuOpen ? 38 : 0) + qrH;
+      const baseH = 92 + (isBookmarkBarOpen ? 32 : 0) + (isFindOpen ? 48 : 0) + (isSessionBarOpen ? 44 : 0) + (isQuickToolsOpen ? 44 : 0) + (isAudioBarOpen ? 82 : 0) + (isTabMenuOpen ? 38 : 0) + qrH;
       let height = baseH;
       if (isDrawerOpen) {
         height = 10000;
@@ -1970,6 +2252,7 @@
     document.getElementById("qt-reader").addEventListener("click", () => sendIpc({ type: "toggle_reader_mode" }));
     document.getElementById("qt-color").addEventListener("click", () => { showQtStatus("Eyedropper active · Click page (Esc to cancel)"); sendIpc({ type: "pick_color" }); });
     document.getElementById("qt-font").addEventListener("click", () => { showQtStatus("Font Inspector active · Hover & Click page"); sendIpc({ type: "toggle_font_inspector" }); });
+    document.getElementById("qt-dom").addEventListener("click", () => { showQtStatus("DOM Inspector active · Click: Selector · Shift: XPath"); sendIpc({ type: "toggle_dom_inspector" }); });
     document.getElementById("qt-qr").addEventListener("click", () => {
       if (lastQrData) {
         lastQrData = null;
@@ -1992,6 +2275,187 @@
     document.getElementById("qt-nanoid").addEventListener("click", () => showGeneratedId(generateNanoId()));
     document.getElementById("qt-aot").addEventListener("click", () => sendIpc({ type: "toggle_always_on_top" }));
     document.getElementById("qt-pip").addEventListener("click", () => { showQtStatus("Toggling Picture-in-Picture..."); sendIpc({ type: "toggle_pip" }); });
+    const audioBar = document.getElementById("audio-bar");
+    const afVol = document.getElementById("af-vol");
+    const afBass = document.getElementById("af-bass");
+    const afMid = document.getElementById("af-mid");
+    const afTreble = document.getElementById("af-treble");
+    let afCompressor = false;
+
+    const AUDIO_PRESETS = {
+      flat: { vol: 100, bass: 0, mid: 0, treble: 0, comp: false },
+      bass: { vol: 115, bass: 9, mid: -1, treble: 2, comp: false },
+      cinema: { vol: 125, bass: 6, mid: 3, treble: 5, comp: true },
+      vocal: { vol: 115, bass: -4, mid: 6, treble: 3, comp: true },
+      lofi: { vol: 100, bass: 4, mid: 1, treble: -5, comp: false },
+      night: { vol: 120, bass: -2, mid: 4, treble: 1, comp: true },
+    };
+
+    function applyAudioFx() {
+      const vol = Number(afVol.value);
+      const bass = Number(afBass.value);
+      const mid = Number(afMid.value);
+      const treble = Number(afTreble.value);
+      document.getElementById("af-vol-v").textContent = vol + "%";
+      document.getElementById("af-bass-v").textContent = (bass > 0 ? "+" : "") + bass + "dB";
+      document.getElementById("af-mid-v").textContent = (mid > 0 ? "+" : "") + mid + "dB";
+      document.getElementById("af-treble-v").textContent = (treble > 0 ? "+" : "") + treble + "dB";
+      const isModified = vol !== 100 || bass !== 0 || mid !== 0 || treble !== 0 || afCompressor;
+      document.getElementById("qt-audio").classList.toggle("active", isAudioBarOpen || isModified);
+      sendIpc({
+        type: "apply_audio_fx",
+        volume: vol / 100.0,
+        bass,
+        mid,
+        treble,
+        compressor: afCompressor,
+      });
+    }
+
+    function toggleAudioBar(forceState) {
+      isAudioBarOpen = typeof forceState === "boolean" ? forceState : !isAudioBarOpen;
+      audioBar.classList.toggle("open", isAudioBarOpen);
+      document.getElementById("qt-audio").classList.toggle("active", isAudioBarOpen);
+      syncOverlaySize();
+    }
+
+    document.getElementById("qt-audio").addEventListener("click", () => toggleAudioBar());
+    document.getElementById("audio-close-btn").addEventListener("click", () => toggleAudioBar(false));
+    document.querySelectorAll("[data-audio-preset]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const p = AUDIO_PRESETS[btn.dataset.audioPreset];
+        if (!p) return;
+        document.querySelectorAll("[data-audio-preset]").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        afVol.value = String(p.vol);
+        afBass.value = String(p.bass);
+        afMid.value = String(p.mid);
+        afTreble.value = String(p.treble);
+        afCompressor = p.comp;
+        applyAudioFx();
+      });
+    });
+    [afVol, afBass, afMid, afTreble].forEach((sl) => {
+      sl.addEventListener("input", () => {
+        document.querySelectorAll("[data-audio-preset]").forEach((b) => b.classList.remove("active"));
+        applyAudioFx();
+      });
+    });
+
+    // Live Holo-Blue Audio Visualizer
+    const vizCanvas = document.getElementById("audio-viz");
+    const vizCtx = vizCanvas ? vizCanvas.getContext("2d") : null;
+    let vizBins = new Array(16).fill(0);
+    function drawViz() {
+      if (!vizCtx) return;
+      vizCtx.clearRect(0, 0, vizCanvas.width, vizCanvas.height);
+      const bw = 4;
+      const gap = 2;
+      for (let i = 0; i < 16; i++) {
+        const h = Math.max(2, Math.round((vizBins[i] / 255) * (vizCanvas.height - 2)));
+        vizCtx.fillStyle = vizBins[i] > 170 ? "#73e0ff" : "#33b5e5";
+        vizCtx.fillRect(i * (bw + gap) + 1, vizCanvas.height - h - 1, bw, h);
+      }
+    }
+    drawViz();
+    window.onAudioSpectrum = function (bins) {
+      if (Array.isArray(bins) && bins.length) {
+        vizBins = bins.slice(0, 16);
+        drawViz();
+      }
+    };
+
+    // Cross-Tab Media Controls, Video Speed & A-B Loop
+    document.getElementById("mc-back").addEventListener("click", () => sendIpc({ type: "control_media", action: "back10" }));
+    document.getElementById("mc-toggle").addEventListener("click", () => sendIpc({ type: "control_media", action: "toggle" }));
+    document.getElementById("mc-fwd").addEventListener("click", () => sendIpc({ type: "control_media", action: "fwd10" }));
+    document.querySelectorAll("[data-vspeed]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("[data-vspeed]").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        sendIpc({ type: "set_video_speed", rate: Number(btn.dataset.vspeed) });
+      });
+    });
+    document.getElementById("ab-set-a").addEventListener("click", () => sendIpc({ type: "set_video_loop", action: "set_a" }));
+    document.getElementById("ab-set-b").addEventListener("click", () => sendIpc({ type: "set_video_loop", action: "set_b" }));
+    document.getElementById("ab-clear").addEventListener("click", () => sendIpc({ type: "set_video_loop", action: "clear" }));
+
+    // Offline Focus Sound Mixer (runs inside Chrome UI so it persists across tab switches)
+    let ambCtx = null;
+    let ambGain = null;
+    let ambNodes = [];
+    let activeAmb = null;
+    function stopAmbience() {
+      ambNodes.forEach((n) => { try { n.stop && n.stop(); n.disconnect && n.disconnect(); } catch (_) {} });
+      ambNodes = [];
+      activeAmb = null;
+      document.querySelectorAll("[data-amb]").forEach((b) => b.classList.remove("active"));
+    }
+    function startAmbience(kind) {
+      if (activeAmb === kind) { stopAmbience(); return; }
+      stopAmbience();
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      if (!ambCtx) {
+        ambCtx = new AC();
+        ambGain = ambCtx.createGain();
+        ambGain.connect(ambCtx.destination);
+      }
+      if (ambCtx.state === "suspended") ambCtx.resume();
+      ambGain.gain.value = (Number(document.getElementById("amb-vol").value) / 100) * 0.28;
+      if (kind === "rain" || kind === "brown") {
+        const len = ambCtx.sampleRate * 3;
+        const buf = ambCtx.createBuffer(1, len, ambCtx.sampleRate);
+        const data = buf.getChannelData(0);
+        let last = 0;
+        for (let i = 0; i < len; i++) {
+          const white = Math.random() * 2 - 1;
+          if (kind === "brown") {
+            last = (last + 0.02 * white) / 1.02;
+            data[i] = last * 3.5;
+          } else {
+            data[i] = white * 0.45;
+          }
+        }
+        const src = ambCtx.createBufferSource();
+        src.buffer = buf;
+        src.loop = true;
+        const flt = ambCtx.createBiquadFilter();
+        flt.type = kind === "rain" ? "bandpass" : "lowpass";
+        flt.frequency.value = kind === "rain" ? 1300 : 320;
+        flt.Q.value = kind === "rain" ? 0.55 : 0.8;
+        src.connect(flt);
+        flt.connect(ambGain);
+        src.start();
+        ambNodes = [src, flt];
+      } else if (kind === "lofi") {
+        const flt = ambCtx.createBiquadFilter();
+        flt.type = "lowpass";
+        flt.frequency.value = 380;
+        flt.connect(ambGain);
+        const freqs = [110, 164.81, 220.4];
+        const oscs = freqs.map((f) => {
+          const o = ambCtx.createOscillator();
+          o.type = "triangle";
+          o.frequency.value = f;
+          const g = ambCtx.createGain();
+          g.gain.value = 0.14;
+          o.connect(g);
+          g.connect(flt);
+          o.start();
+          return o;
+        });
+        ambNodes = [...oscs, flt];
+      }
+      activeAmb = kind;
+      document.querySelectorAll("[data-amb]").forEach((b) => b.classList.toggle("active", b.dataset.amb === kind));
+    }
+    document.querySelectorAll("[data-amb]").forEach((btn) => {
+      btn.addEventListener("click", () => startAmbience(btn.dataset.amb));
+    });
+    document.getElementById("amb-vol").addEventListener("input", (e) => {
+      if (ambGain) ambGain.gain.value = (Number(e.target.value) / 100) * 0.28;
+    });
     document.getElementById("qt-md").addEventListener("click", () => { showQtStatus("Exporting page to Markdown..."); sendIpc({ type: "export_markdown" }); });
     document.getElementById("qt-sleep-all").addEventListener("click", () => sendIpc({ type: "sleep_inactive_tabs" }));
     document.getElementById("qt-bmbar").addEventListener("click", () => sendIpc({ type: "toggle_bookmarks_bar" }));
@@ -2264,6 +2728,14 @@
         { label: "Generate NanoID (Copy)", badge: "ID", run: () => { toggleQuickTools(true); showGeneratedId(generateNanoId()); } },
         { label: "Toggle Always-on-Top Window", badge: "Window", run: () => sendIpc({ type: "toggle_always_on_top" }) },
         { label: "Picture-in-Picture (PiP) Video", badge: "Media", run: () => sendIpc({ type: "toggle_pip" }) },
+        { label: "Audio Experience (EQ, Visualizer, Speed, Loop & Ambience)", badge: "Media", run: () => toggleAudioBar(true) },
+        { label: "Media Play / Pause (Cross-Tab)", badge: "Media", run: () => sendIpc({ type: "control_media", action: "toggle" }) },
+        { label: "Video Speed 2.0x", badge: "Media", run: () => sendIpc({ type: "set_video_speed", rate: 2.0 }) },
+        { label: "DOM Box-Model Inspector (Copy Selector / XPath)", badge: "Dev", run: () => sendIpc({ type: "toggle_dom_inspector" }) },
+        { label: "Network Throttle: Slow 3G (1.8s)", badge: "Dev", run: () => sendIpc({ type: "set_net_throttle", mode: "slow3g" }) },
+        { label: "Network Throttle: Offline Mode", badge: "Dev", run: () => sendIpc({ type: "set_net_throttle", mode: "offline" }) },
+        { label: "Network Throttle: Online (Normal)", badge: "Dev", run: () => sendIpc({ type: "set_net_throttle", mode: "online" }) },
+        { label: "Open Postman-Style API Client", badge: "API", run: () => { currentPanel = "api"; toggleDrawer(true); document.querySelectorAll(".drawer-tab").forEach((b) => b.classList.toggle("active", b.dataset.panel === "api")); } },
         { label: "Mute / Unmute Active Tab", badge: "Media", run: () => sendIpc({ type: "toggle_mute_tab", id: appState.activeTabId }) },
         { label: "Hibernate Inactive Tabs (Save RAM)", badge: "Memory", run: () => sendIpc({ type: "sleep_inactive_tabs" }) },
         { label: "Export Page to Markdown (.md)", badge: "Clipper", run: () => sendIpc({ type: "export_markdown" }) },
@@ -2338,7 +2810,7 @@
       tools: ["Quick Tools", "One-click browser actions, zoom, QR share & capture"],
       containers: ["Multi-Session Containers", "Isolated cookie & storage sessions per tab (Firefox-style)"],
       developer: ["Developer Studio", "Viewport simulator, live logs, userscripts & workspaces"],
-      api: ["Mini API Client", "Send CORS-free HTTP requests and inspect responses"],
+      api: ["API Studio (Postman-Style)", "Collections, Params, Auth, Headers, JSON/GraphQL & Code Generator"],
       utils: ["Offline Dev Utilities", "JWT, Base64/URL, Unix Epoch, Regex Tester, SHA-256/512 & JSON Diff"],
       bookmarks: ["Bookmarks", "Saved pages across all workspaces"],
       history: ["Browsing History", "Recently visited pages"],
@@ -2421,9 +2893,35 @@
               <button class="pill-btn" id="dev-outlines">CSS Layout Outlines</button>
               <button class="pill-btn" id="dev-color">Color Picker</button>
               <button class="pill-btn" id="dev-font">Font Inspector</button>
+              <button class="pill-btn" id="dev-dom">DOM Box-Model</button>
               <button class="pill-btn" id="dev-json">Format JSON Page</button>
               <button class="pill-btn" id="dev-clear-site">Clear Site Data & Reload</button>
             </div>
+          </div>
+          <div class="dev-section">
+            <div><div class="list-title">Network Throttling Simulator</div><div class="list-sub">Simulate slow connections or offline errors for fetch() &amp; XHR</div></div>
+            <div class="dev-chip-row">
+              <button class="pill-btn ${(appState.netThrottle || "online") === "online" ? "primary" : ""}" data-th="online">Online (No Limit)</button>
+              <button class="pill-btn ${appState.netThrottle === "fast3g" ? "primary" : ""}" data-th="fast3g">Fast 3G (450ms)</button>
+              <button class="pill-btn ${appState.netThrottle === "slow3g" ? "primary" : ""}" data-th="slow3g">Slow 3G (1.8s)</button>
+              <button class="pill-btn ${appState.netThrottle === "offline" ? "primary" : ""}" data-th="offline">Offline</button>
+            </div>
+          </div>
+          <div class="dev-section">
+            <div><div class="list-title">Fetch/XHR Header Injector &amp; Response Mock</div><div class="list-sub">Auto-inject headers or return mock JSON responses by URL pattern</div></div>
+            <div class="api-row">
+              <input class="ua-input" id="mk-url" type="text" placeholder="URL pattern (e.g. /api/users or *)" style="flex:1;width:auto;" />
+              <input class="ua-input" id="mk-status" type="number" value="200" style="width:72px;" title="Mock HTTP Status" />
+            </div>
+            <div class="api-row">
+              <input class="ua-input" id="mk-hkey" type="text" placeholder="Inject Header Key (optional, e.g. Authorization)" style="flex:1;width:auto;" />
+              <input class="ua-input" id="mk-hval" type="text" placeholder="Header Value (e.g. Bearer token)" style="flex:1;width:auto;" />
+            </div>
+            <textarea class="dev-textarea" id="mk-body" style="min-height:52px;" placeholder='Optional Mock JSON Body (leave empty to only inject header)'></textarea>
+            <div class="dev-chip-row">
+              <button class="pill-btn primary" id="mk-add-btn">Save Mock / Header Rule</button>
+            </div>
+            <div id="mk-list" style="display:flex;flex-direction:column;gap:6px;"></div>
           </div>
           <div class="dev-section">
             <div><div class="list-title">Live JS / CSS Runner</div><div class="list-sub">Execute JavaScript or inject CSS into the active page</div></div>
@@ -2486,6 +2984,34 @@
         document.getElementById("dev-outlines").addEventListener("click", () => sendIpc({ type: "toggle_css_outlines" }));
         document.getElementById("dev-color").addEventListener("click", () => { toggleDrawer(false); sendIpc({ type: "pick_color" }); });
         document.getElementById("dev-font").addEventListener("click", () => { toggleDrawer(false); sendIpc({ type: "toggle_font_inspector" }); });
+        document.getElementById("dev-dom").addEventListener("click", () => { toggleDrawer(false); sendIpc({ type: "toggle_dom_inspector" }); });
+        drawerBody.querySelectorAll("[data-th]").forEach((btn) => {
+          btn.addEventListener("click", () => sendIpc({ type: "set_net_throttle", mode: btn.dataset.th }));
+        });
+        document.getElementById("mk-add-btn").addEventListener("click", () => {
+          const urlPattern = document.getElementById("mk-url").value.trim();
+          const headerKey = document.getElementById("mk-hkey").value.trim();
+          const headerVal = document.getElementById("mk-hval").value;
+          const mockStatus = Number(document.getElementById("mk-status").value) || 200;
+          const mockBody = document.getElementById("mk-body").value;
+          if (urlPattern && (headerKey || mockBody.trim())) {
+            sendIpc({ type: "add_mock_rule", url_pattern: urlPattern, header_key: headerKey, header_val: headerVal, mock_status: mockStatus, mock_body: mockBody });
+          }
+        });
+        const mkList = document.getElementById("mk-list");
+        for (const mk of (appState.mockRules || [])) {
+          const row = document.createElement("div");
+          row.className = "list-row";
+          row.innerHTML = `<div class="list-main"><div class="list-title"></div><div class="list-sub"></div></div><div style="display:flex;gap:6px;"><button class="pill-btn mk-tog"></button><button class="pill-btn mk-del">Delete</button></div>`;
+          row.querySelector(".list-title").textContent = mk.urlPattern + (mk.mockBody ? ` [MOCK ${mk.mockStatus}]` : " [HEADER]");
+          row.querySelector(".list-sub").textContent = (mk.headerKey ? `${mk.headerKey}: ${mk.headerVal} · ` : "") + (mk.mockBody || "").slice(0, 70);
+          const tb = row.querySelector(".mk-tog");
+          tb.textContent = mk.enabled ? "On" : "Off";
+          if (mk.enabled) tb.classList.add("primary");
+          tb.addEventListener("click", () => sendIpc({ type: "toggle_mock_rule", id: mk.id }));
+          row.querySelector(".mk-del").addEventListener("click", () => sendIpc({ type: "delete_mock_rule", id: mk.id }));
+          mkList.appendChild(row);
+        }
         document.getElementById("dev-json").addEventListener("click", () => sendIpc({ type: "format_json_page" }));
         document.getElementById("dev-clear-site").addEventListener("click", () => sendIpc({ type: "clear_site_data" }));
         const codeInput = document.getElementById("dev-code-input");
@@ -2568,73 +3094,355 @@
           }
         }
       } else if (currentPanel === "api") {
-        let resText = "Send a request to inspect status, latency, and response body.";
-        let badgeText = "";
+        const buildFinalHeaders = () => {
+          const out = [];
+          for (const h of pmState.headers) {
+            if (h.key && h.key.trim()) out.push([h.key.trim(), h.value || ""]);
+          }
+          if (pmState.authType === "bearer" && pmState.authToken.trim()) {
+            out.push(["Authorization", "Bearer " + pmState.authToken.trim()]);
+          } else if (pmState.authType === "basic" && pmState.authUser) {
+            out.push(["Authorization", "Basic " + btoa(pmState.authUser + ":" + (pmState.authPass || ""))]);
+          } else if (pmState.authType === "apikey" && pmState.authKeyName.trim()) {
+            out.push([pmState.authKeyName.trim(), pmState.authKeyVal || ""]);
+          }
+          if ((pmState.bodyMode === "json" || pmState.bodyMode === "graphql") && !out.some(([k]) => k.toLowerCase() === "content-type")) {
+            out.push(["Content-Type", "application/json"]);
+          }
+          return out;
+        };
+        const buildFinalBody = () => {
+          if (pmState.bodyMode === "none" || pmState.method === "GET") return "";
+          if (pmState.bodyMode === "graphql") {
+            let vars = {};
+            try { vars = JSON.parse(pmState.gqlVars || "{}"); } catch (_) {}
+            return JSON.stringify({ query: pmState.gqlQuery || "", variables: vars });
+          }
+          return pmState.bodyText || "";
+        };
+        const buildSnippet = (lang) => {
+          const hdrs = buildFinalHeaders();
+          const body = buildFinalBody();
+          const url = pmState.url || "https://api.example.com";
+          if (lang === "curl") {
+            let s = `curl -X ${pmState.method} "${url}"`;
+            for (const [k, v] of hdrs) s += ` \\\n  -H "${k}: ${v.replace(/"/g, '\\"')}"`;
+            if (body) s += ` \\\n  -d '${body.replace(/'/g, "'\\''")}'`;
+            return s;
+          }
+          const hObj = Object.fromEntries(hdrs);
+          if (lang === "fetch") {
+            const opts = { method: pmState.method, headers: hObj };
+            if (body) opts.body = body;
+            return `const res = await fetch(${JSON.stringify(url)}, ${JSON.stringify(opts, null, 2)});\nconst data = await res.json();\nconsole.log(data);`;
+          }
+          const ax = { method: pmState.method.toLowerCase(), url, headers: hObj };
+          if (body) { try { ax.data = JSON.parse(body); } catch (_) { ax.data = body; } }
+          return `import axios from "axios";\n\nconst { data } = await axios(${JSON.stringify(ax, null, 2)});\nconsole.log(data);`;
+        };
+        const syncParamsToUrl = () => {
+          try {
+            const base = pmState.url.split("?")[0];
+            const qs = new URLSearchParams();
+            for (const p of pmState.params) {
+              if (p.key && p.key.trim()) qs.append(p.key.trim(), p.value || "");
+            }
+            const qStr = qs.toString();
+            pmState.url = qStr ? `${base}?${qStr}` : base;
+            const uInput = document.getElementById("api-url");
+            if (uInput) uInput.value = pmState.url;
+          } catch (_) {}
+        };
+
+        let statusClass = "";
+        let badgeText = "Ready";
+        let sizeText = "";
+        let prettyBody = "Click Send to inspect status, headers, latency, and response body.";
+        let rawBody = "";
+        let resHeaders = "(no headers)";
         if (lastApiResponse) {
           if (lastApiResponse.error) {
+            statusClass = "pm-status-err";
             badgeText = `ERROR · ${lastApiResponse.elapsedMs}ms`;
-            resText = lastApiResponse.error;
+            prettyBody = lastApiResponse.error;
+            rawBody = lastApiResponse.error;
           } else {
-            badgeText = `HTTP ${lastApiResponse.status} · ${lastApiResponse.elapsedMs}ms`;
-            try {
-              resText = JSON.stringify(JSON.parse(lastApiResponse.body), null, 2);
-            } catch (_) {
-              resText = lastApiResponse.body || "(empty body)";
-            }
+            const st = lastApiResponse.status;
+            statusClass = st >= 200 && st < 300 ? "pm-status-ok" : (st >= 300 && st < 400 ? "pm-status-warn" : "pm-status-err");
+            badgeText = `${st} · ${lastApiResponse.elapsedMs}ms`;
+            const bytes = new Blob([lastApiResponse.body || ""]).size;
+            sizeText = bytes > 1024 ? (bytes / 1024).toFixed(1) + " KB" : bytes + " B";
+            rawBody = lastApiResponse.body || "";
+            resHeaders = lastApiResponse.headers || "(no headers)";
+            try { prettyBody = JSON.stringify(JSON.parse(rawBody), null, 2); } catch (_) { prettyBody = rawBody || "(empty body)"; }
           }
         }
+
         drawerBody.innerHTML = `
-          <div class="dev-section">
-            <div class="api-row">
-              <select id="api-method">
-                <option value="GET">GET</option>
-                <option value="POST">POST</option>
-                <option value="PUT">PUT</option>
-                <option value="PATCH">PATCH</option>
-                <option value="DELETE">DELETE</option>
-              </select>
-              <input class="ua-input" id="api-url" type="text" style="flex:1;width:auto;" placeholder="https://api.example.com/data" />
-              <button class="pill-btn primary" id="api-send-btn">Send</button>
+          <div class="pm-shell">
+            <div class="pm-sidebar">
+              <div class="pm-side-hdr">
+                <span>Collections (${pmCollections.length})</span>
+                <button class="pill-btn" id="pm-new-btn" style="padding:2px 7px;font-size:11px;">+ New</button>
+              </div>
+              <div class="pm-col-list" id="pm-col-list"></div>
             </div>
-            <div class="api-row" style="align-items:stretch;">
-              <textarea class="dev-textarea" id="api-headers" style="min-height:58px;" placeholder="Headers (Key: Value per line)"></textarea>
-              <textarea class="dev-textarea" id="api-body" style="min-height:58px;" placeholder='JSON Body (e.g. {"hello":"world"})'></textarea>
+            <div class="pm-main">
+              <div class="pm-url-bar">
+                <select id="api-method" style="font-weight:700;font-family:Consolas,monospace;">
+                  <option value="GET">GET</option>
+                  <option value="POST">POST</option>
+                  <option value="PUT">PUT</option>
+                  <option value="PATCH">PATCH</option>
+                  <option value="DELETE">DELETE</option>
+                </select>
+                <input class="ua-input" id="api-url" type="text" style="flex:1;width:auto;font-family:Consolas,monospace;" placeholder="https://api.example.com/v1/resource" />
+                <button class="pill-btn" id="pm-save-btn" title="Save to Collections">Save</button>
+                <button class="pill-btn primary" id="api-send-btn">Send</button>
+              </div>
+              <div class="dev-section" style="gap:10px;">
+                <div class="pm-tabs" id="pm-req-tabs">
+                  <button class="pm-tab ${pmState.reqTab === "params" ? "active" : ""}" data-rtab="params">Params</button>
+                  <button class="pm-tab ${pmState.reqTab === "auth" ? "active" : ""}" data-rtab="auth">Auth</button>
+                  <button class="pm-tab ${pmState.reqTab === "headers" ? "active" : ""}" data-rtab="headers">Headers (${pmState.headers.filter(h => h.key).length})</button>
+                  <button class="pm-tab ${pmState.reqTab === "body" ? "active" : ""}" data-rtab="body">Body</button>
+                  <button class="pm-tab ${pmState.reqTab === "code" ? "active" : ""}" data-rtab="code">Code</button>
+                </div>
+                <div id="pm-req-pane" style="display:flex;flex-direction:column;gap:8px;"></div>
+              </div>
+              <div class="dev-section" style="flex:1;min-height:180px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                  <div class="pm-tabs" style="border:none;padding:0;">
+                    <button class="pm-tab ${pmState.resTab === "pretty" ? "active" : ""}" data-restab="pretty">Pretty</button>
+                    <button class="pm-tab ${pmState.resTab === "raw" ? "active" : ""}" data-restab="raw">Raw</button>
+                    <button class="pm-tab ${pmState.resTab === "headers" ? "active" : ""}" data-restab="headers">Headers</button>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:6px;">
+                    <span class="cmd-badge ${statusClass}" id="api-badge">${badgeText}</span>
+                    ${sizeText ? `<span class="cmd-badge">${sizeText}</span>` : ""}
+                    <button class="pill-btn" id="pm-copy-res" style="padding:3px 9px;font-size:11px;">Copy</button>
+                  </div>
+                </div>
+                <pre class="api-res" id="api-res" style="flex:1;max-height:280px;"></pre>
+              </div>
             </div>
-          </div>
-          <div class="dev-section">
-            <div style="display:flex;justify-content:space-between;align-items:center;">
-              <div class="list-title">Response</div>
-              <span class="cmd-badge" id="api-badge">${badgeText}</span>
-            </div>
-            <pre class="api-res" id="api-res"></pre>
           </div>
         `;
+
+        // Render saved collections
+        const colList = document.getElementById("pm-col-list");
+        if (pmCollections.length === 0) {
+          colList.innerHTML = `<div class="list-sub" style="padding:8px;">Click <b>Save</b> to bookmark API requests here.</div>`;
+        } else {
+          pmCollections.forEach((item, idx) => {
+            const row = document.createElement("div");
+            row.className = "pm-col-item";
+            row.innerHTML = `<span class="pm-method-tag pm-m-${item.method}">${item.method}</span><span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span><button class="tab-close" style="opacity:1;" title="Delete">×</button>`;
+            row.children[1].textContent = item.name || item.url;
+            row.addEventListener("click", () => {
+              pmState = Object.assign({}, pmState, JSON.parse(JSON.stringify(item)));
+              renderDrawer();
+            });
+            row.querySelector("button").addEventListener("click", (e) => {
+              e.stopPropagation();
+              pmCollections.splice(idx, 1);
+              savePmCollections();
+              renderDrawer();
+            });
+            colList.appendChild(row);
+          });
+        }
+
+        // Render active request sub-tab
+        const reqPane = document.getElementById("pm-req-pane");
+        if (pmState.reqTab === "params") {
+          pmState.params.forEach((p, idx) => {
+            const r = document.createElement("div");
+            r.className = "pm-kv-row";
+            r.innerHTML = `<input placeholder="Query key" value="" /><input placeholder="Value" value="" /><button class="pill-btn" style="padding:3px 8px;">×</button>`;
+            r.children[0].value = p.key || "";
+            r.children[1].value = p.value || "";
+            r.children[0].addEventListener("input", (e) => { p.key = e.target.value; syncParamsToUrl(); });
+            r.children[1].addEventListener("input", (e) => { p.value = e.target.value; syncParamsToUrl(); });
+            r.children[2].addEventListener("click", () => { pmState.params.splice(idx, 1); if (!pmState.params.length) pmState.params.push({ key: "", value: "" }); syncParamsToUrl(); renderDrawer(); });
+            reqPane.appendChild(r);
+          });
+          const addBtn = document.createElement("button");
+          addBtn.className = "pill-btn";
+          addBtn.style.alignSelf = "flex-start";
+          addBtn.textContent = "+ Add Param";
+          addBtn.addEventListener("click", () => { pmState.params.push({ key: "", value: "" }); renderDrawer(); });
+          reqPane.appendChild(addBtn);
+        } else if (pmState.reqTab === "auth") {
+          reqPane.innerHTML = `
+            <div class="api-row">
+              <span class="list-sub" style="min-width:76px;">Auth Type</span>
+              <select id="pm-auth-type">
+                <option value="none">No Auth</option>
+                <option value="bearer">Bearer Token</option>
+                <option value="basic">Basic Auth</option>
+                <option value="apikey">API Key Header</option>
+              </select>
+            </div>
+            <div id="pm-auth-fields" class="api-row"></div>
+          `;
+          const at = document.getElementById("pm-auth-type");
+          at.value = pmState.authType;
+          const af = document.getElementById("pm-auth-fields");
+          if (pmState.authType === "bearer") {
+            af.innerHTML = `<input class="ua-input" id="pm-at-tok" type="text" placeholder="Paste JWT / Bearer token..." style="flex:1;width:auto;font-family:Consolas,monospace;" />`;
+            document.getElementById("pm-at-tok").value = pmState.authToken;
+            document.getElementById("pm-at-tok").addEventListener("input", (e) => { pmState.authToken = e.target.value; });
+          } else if (pmState.authType === "basic") {
+            af.innerHTML = `<input class="ua-input" id="pm-at-u" type="text" placeholder="Username" style="flex:1;width:auto;" /><input class="ua-input" id="pm-at-p" type="password" placeholder="Password" style="flex:1;width:auto;" />`;
+            document.getElementById("pm-at-u").value = pmState.authUser;
+            document.getElementById("pm-at-p").value = pmState.authPass;
+            document.getElementById("pm-at-u").addEventListener("input", (e) => { pmState.authUser = e.target.value; });
+            document.getElementById("pm-at-p").addEventListener("input", (e) => { pmState.authPass = e.target.value; });
+          } else if (pmState.authType === "apikey") {
+            af.innerHTML = `<input class="ua-input" id="pm-at-kn" type="text" placeholder="Header name (e.g. X-API-Key)" style="flex:1;width:auto;" /><input class="ua-input" id="pm-at-kv" type="text" placeholder="API Key value" style="flex:1;width:auto;" />`;
+            document.getElementById("pm-at-kn").value = pmState.authKeyName;
+            document.getElementById("pm-at-kv").value = pmState.authKeyVal;
+            document.getElementById("pm-at-kn").addEventListener("input", (e) => { pmState.authKeyName = e.target.value; });
+            document.getElementById("pm-at-kv").addEventListener("input", (e) => { pmState.authKeyVal = e.target.value; });
+          }
+          at.addEventListener("change", () => { pmState.authType = at.value; renderDrawer(); });
+        } else if (pmState.reqTab === "headers") {
+          pmState.headers.forEach((h, idx) => {
+            const r = document.createElement("div");
+            r.className = "pm-kv-row";
+            r.innerHTML = `<input placeholder="Header name" /><input placeholder="Value" /><button class="pill-btn" style="padding:3px 8px;">×</button>`;
+            r.children[0].value = h.key || "";
+            r.children[1].value = h.value || "";
+            r.children[0].addEventListener("input", (e) => { h.key = e.target.value; });
+            r.children[1].addEventListener("input", (e) => { h.value = e.target.value; });
+            r.children[2].addEventListener("click", () => { pmState.headers.splice(idx, 1); if (!pmState.headers.length) pmState.headers.push({ key: "", value: "" }); renderDrawer(); });
+            reqPane.appendChild(r);
+          });
+          const addBtn = document.createElement("button");
+          addBtn.className = "pill-btn";
+          addBtn.style.alignSelf = "flex-start";
+          addBtn.textContent = "+ Add Header";
+          addBtn.addEventListener("click", () => { pmState.headers.push({ key: "", value: "" }); renderDrawer(); });
+          reqPane.appendChild(addBtn);
+        } else if (pmState.reqTab === "body") {
+          reqPane.innerHTML = `
+            <div class="dev-chip-row" style="align-items:center;">
+              <button class="pill-btn ${pmState.bodyMode === "none" ? "primary" : ""}" data-bmode="none">None</button>
+              <button class="pill-btn ${pmState.bodyMode === "json" ? "primary" : ""}" data-bmode="json">JSON</button>
+              <button class="pill-btn ${pmState.bodyMode === "graphql" ? "primary" : ""}" data-bmode="graphql">GraphQL</button>
+              <button class="pill-btn ${pmState.bodyMode === "raw" ? "primary" : ""}" data-bmode="raw">Raw</button>
+              ${pmState.bodyMode === "json" ? `<button class="pill-btn" id="pm-beautify-btn" style="margin-left:auto;">Beautify JSON</button>` : ""}
+            </div>
+            <div id="pm-body-editor"></div>
+          `;
+          reqPane.querySelectorAll("[data-bmode]").forEach((b) => {
+            b.addEventListener("click", () => { pmState.bodyMode = b.dataset.bmode; renderDrawer(); });
+          });
+          const ed = document.getElementById("pm-body-editor");
+          if (pmState.bodyMode === "json" || pmState.bodyMode === "raw") {
+            ed.innerHTML = `<textarea class="dev-textarea" id="pm-body-ta" style="min-height:92px;"></textarea>`;
+            const ta = document.getElementById("pm-body-ta");
+            ta.value = pmState.bodyText;
+            ta.addEventListener("input", () => { pmState.bodyText = ta.value; });
+            const beau = document.getElementById("pm-beautify-btn");
+            if (beau) {
+              beau.addEventListener("click", () => {
+                try { pmState.bodyText = JSON.stringify(JSON.parse(ta.value), null, 2); ta.value = pmState.bodyText; } catch (e) { window.onToast("Invalid JSON: " + e.message); }
+              });
+            }
+          } else if (pmState.bodyMode === "graphql") {
+            ed.innerHTML = `
+              <div class="api-row" style="align-items:stretch;">
+                <textarea class="dev-textarea" id="pm-gql-q" style="min-height:92px;" placeholder="GraphQL Query"></textarea>
+                <textarea class="dev-textarea" id="pm-gql-v" style="min-height:92px;" placeholder='Variables JSON (e.g. {"id":1})'></textarea>
+              </div>
+            `;
+            const qEl = document.getElementById("pm-gql-q");
+            const vEl = document.getElementById("pm-gql-v");
+            qEl.value = pmState.gqlQuery;
+            vEl.value = pmState.gqlVars;
+            qEl.addEventListener("input", () => { pmState.gqlQuery = qEl.value; });
+            vEl.addEventListener("input", () => { pmState.gqlVars = vEl.value; });
+          } else {
+            ed.innerHTML = `<div class="list-sub">This request does not send a body.</div>`;
+          }
+        } else if (pmState.reqTab === "code") {
+          reqPane.innerHTML = `
+            <div class="dev-chip-row">
+              <button class="pill-btn ${pmState.codeLang === "curl" ? "primary" : ""}" data-clang="curl">cURL</button>
+              <button class="pill-btn ${pmState.codeLang === "fetch" ? "primary" : ""}" data-clang="fetch">JavaScript fetch()</button>
+              <button class="pill-btn ${pmState.codeLang === "axios" ? "primary" : ""}" data-clang="axios">Axios</button>
+              <button class="pill-btn primary" id="pm-copy-code" style="margin-left:auto;">Copy Snippet</button>
+            </div>
+            <pre class="api-res" id="pm-code-out" style="max-height:130px;"></pre>
+          `;
+          const out = document.getElementById("pm-code-out");
+          out.textContent = buildSnippet(pmState.codeLang);
+          reqPane.querySelectorAll("[data-clang]").forEach((b) => {
+            b.addEventListener("click", () => { pmState.codeLang = b.dataset.clang; renderDrawer(); });
+          });
+          document.getElementById("pm-copy-code").addEventListener("click", () => {
+            navigator.clipboard.writeText(out.textContent);
+            window.onToast("Copied " + pmState.codeLang.toUpperCase() + " snippet");
+          });
+        }
+
         const mEl = document.getElementById("api-method");
         const uEl = document.getElementById("api-url");
-        const hEl = document.getElementById("api-headers");
-        const bEl = document.getElementById("api-body");
-        mEl.value = apiMethodState;
-        uEl.value = apiUrlState;
-        hEl.value = apiHeadersState;
-        bEl.value = apiBodyState;
-        document.getElementById("api-res").textContent = resText;
-        mEl.addEventListener("change", () => { apiMethodState = mEl.value; });
-        uEl.addEventListener("input", () => { apiUrlState = uEl.value; });
-        hEl.addEventListener("input", () => { apiHeadersState = hEl.value; });
-        bEl.addEventListener("input", () => { apiBodyState = bEl.value; });
+        mEl.value = pmState.method;
+        uEl.value = pmState.url;
+        mEl.addEventListener("change", () => { pmState.method = mEl.value; });
+        uEl.addEventListener("input", () => { pmState.url = uEl.value; });
+
+        const resEl = document.getElementById("api-res");
+        resEl.textContent = pmState.resTab === "pretty" ? prettyBody : (pmState.resTab === "raw" ? rawBody : resHeaders);
+
+        drawerBody.querySelectorAll("[data-rtab]").forEach((b) => {
+          b.addEventListener("click", () => { pmState.reqTab = b.dataset.rtab; renderDrawer(); });
+        });
+        drawerBody.querySelectorAll("[data-restab]").forEach((b) => {
+          b.addEventListener("click", () => { pmState.resTab = b.dataset.restab; renderDrawer(); });
+        });
+        document.getElementById("pm-copy-res").addEventListener("click", () => {
+          navigator.clipboard.writeText(resEl.textContent);
+          window.onToast("Response copied");
+        });
+        document.getElementById("pm-new-btn").addEventListener("click", () => {
+          pmState.name = "Untitled Request";
+          pmState.method = "GET";
+          pmState.url = "https://httpbin.org/get";
+          pmState.params = [{ key: "", value: "" }];
+          pmState.headers = [{ key: "Accept", value: "application/json" }];
+          pmState.authType = "none";
+          pmState.bodyMode = "json";
+          lastApiResponse = null;
+          renderDrawer();
+        });
+        document.getElementById("pm-save-btn").addEventListener("click", () => {
+          let label = pmState.url;
+          try { const u = new URL(pmState.url); label = u.pathname === "/" ? u.hostname : u.hostname + u.pathname; } catch (_) {}
+          const snapshot = JSON.parse(JSON.stringify(pmState));
+          snapshot.name = label.slice(0, 32);
+          pmCollections.unshift(snapshot);
+          pmCollections = pmCollections.slice(0, 30);
+          savePmCollections();
+          window.onToast("Saved to Collections");
+          renderDrawer();
+        });
         document.getElementById("api-send-btn").addEventListener("click", () => {
-          apiMethodState = mEl.value;
-          apiUrlState = uEl.value.trim();
-          apiHeadersState = hEl.value;
-          apiBodyState = bEl.value;
-          if (!apiUrlState) return;
+          pmState.method = mEl.value;
+          pmState.url = uEl.value.trim();
+          if (!pmState.url) return;
+          const headersStr = buildFinalHeaders().map(([k, v]) => `${k}: ${v}`).join("\n");
+          const bodyStr = buildFinalBody();
           document.getElementById("api-badge").textContent = "Sending...";
           sendIpc({
             type: "send_api_request",
-            method: apiMethodState,
-            url: apiUrlState,
-            headers: apiHeadersState,
-            body: apiBodyState,
+            method: pmState.method,
+            url: pmState.url,
+            headers: headersStr,
+            body: bodyStr,
           });
         });
       } else if (currentPanel === "utils") {
@@ -3071,6 +3879,15 @@
         titleEl.textContent = (tab.pinned ? "• " : "") + (tab.title || "New Tab");
 
         tabEl.addEventListener("click", () => sendIpc({ type: "switch_tab", id: tab.id }));
+        tabEl.addEventListener("mousedown", (e) => {
+          if (e.button === 1) e.preventDefault();
+        });
+        tabEl.addEventListener("auxclick", (e) => {
+          if (e.button === 1) {
+            e.preventDefault();
+            sendIpc({ type: "close_tab", id: tab.id });
+          }
+        });
         tabEl.addEventListener("contextmenu", (e) => {
           e.preventDefault();
           openTabMenu(tab);
