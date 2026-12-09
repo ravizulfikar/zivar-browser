@@ -5,13 +5,13 @@
 <h1 align="center">ZIVAR Browser</h1>
 
 <p align="center">
-  Web browser desktop yang ringan dan fokus untuk developer, dibangun dengan Rust &amp; WebView2.<br>
-  Dilengkapi Multi-Session Container, Audio FX Studio, API Client ala Postman, dan Password Vault AES-256-GCM lokal. Untuk Windows x64.
+  Web browser desktop yang ringan dan fokus untuk developer, dibangun dengan Rust &amp; WebView native.<br>
+  Dilengkapi Multi-Session Container, Audio FX Studio, API Client ala Postman, dan Password Vault AES-256-GCM lokal. Untuk Windows, macOS, dan Linux.
 </p>
 
 <p align="center">
   <a href="https://github.com/ravizulfikar/zivar-browser/releases/latest"><img alt="release" src="https://img.shields.io/github/v/release/ravizulfikar/zivar-browser?label=release"></a>
-  <img alt="platform" src="https://img.shields.io/badge/platform-Windows%20x64-33b5e5">
+  <img alt="platform" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-33b5e5">
   <img alt="rust" src="https://img.shields.io/badge/built%20with-Rust-0099cc">
 </p>
 
@@ -62,11 +62,13 @@ Semua data berjalan lokal tanpa telemetri — bookmark, sesi container, password
 
 ## Instalasi
 
-1. Download **`ZivarBrowserSetup.exe`** dari [halaman release terbaru](https://github.com/ravizulfikar/zivar-browser/releases/latest).
-2. Jalankan `ZivarBrowserSetup.exe` lalu klik **Install** (tanpa perlu izin Administrator — terpasang di `%LOCALAPPDATA%\Zivar Browser`).
-3. Shortcut Desktop & Start Menu dibuat otomatis, dan ZIVAR Browser dapat di-uninstall bersih kapan saja lewat **Windows Settings → Installed Apps**.
+Download dari [halaman release terbaru](https://github.com/ravizulfikar/zivar-browser/releases/latest):
 
-> **Kebutuhan Sistem:** Windows 10 / 11 (x64) dengan Microsoft Edge WebView2 Runtime (sudah terpasang bawaan di Windows 11 & Windows 10 terbaru).
+- **Windows (x64):** Jalankan **`ZivarBrowserSetup.exe`** lalu klik **Install** (terpasang per-user di `%LOCALAPPDATA%\Zivar Browser` lengkap dengan shortcut Desktop/Start Menu & uninstaller di Windows Apps).
+- **macOS (Apple Silicon & Intel):** Buka **`ZIVAR-Browser-macos-arm64.dmg`** (atau `x64.dmg`) lalu geser **ZIVAR Browser.app** ke folder **Applications**.
+- **Linux (x64):**
+  - Debian / Ubuntu: `sudo apt install ./zivar-browser_0.2.0_amd64.deb`
+  - Portable (Arch / Fedora / distro lain): ekstrak **`ZIVAR-Browser-linux-x64.tar.gz`** lalu jalankan `./zivar-browser` (butuh `webkit2gtk-4.1` & `gtk3`).
 
 ## Pintasan Keyboard
 
