@@ -52,6 +52,8 @@ pub struct AppSettings {
     pub show_bookmarks_bar: bool,
     #[serde(default = "default_true")]
     pub notifications_enabled: bool,
+    #[serde(default)]
+    pub virtual_passkey_enabled: bool,
     #[serde(default = "default_search_engine")]
     pub search_engine: String,
 }
@@ -67,6 +69,7 @@ impl Default for AppSettings {
             force_dark_mode: false,
             show_bookmarks_bar: false,
             notifications_enabled: true,
+            virtual_passkey_enabled: false,
             search_engine: default_search_engine(),
         }
     }
@@ -92,6 +95,20 @@ pub struct MockRule {
     pub mock_status: u16,
     pub mock_body: String,
     pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PasskeyRecord {
+    pub id: u32,
+    pub rp_id: String,
+    pub rp_name: String,
+    pub user_name: String,
+    pub credential_id: String,
+    pub public_key_jwk: String,
+    pub private_key_jwk: String,
+    pub sign_count: u32,
+    pub created_at: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -137,6 +154,8 @@ pub struct PersistedData {
     pub containers: Vec<Container>,
     #[serde(default)]
     pub mock_rules: Vec<MockRule>,
+    #[serde(default)]
+    pub passkeys: Vec<PasskeyRecord>,
 }
 
 impl Default for PersistedData {
@@ -150,6 +169,7 @@ impl Default for PersistedData {
             workspaces: default_workspaces(),
             containers: default_containers(),
             mock_rules: Vec::new(),
+            passkeys: Vec::new(),
         }
     }
 }
