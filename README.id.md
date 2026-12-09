@@ -1,0 +1,99 @@
+<p align="center">
+  <img src="assets/logo.png" width="128" alt="Logo ZIVAR Browser">
+</p>
+
+<h1 align="center">ZIVAR Browser</h1>
+
+<p align="center">
+  Web browser desktop yang ringan dan fokus untuk developer, dibangun dengan Rust &amp; WebView2.<br>
+  Dilengkapi Multi-Session Container, Audio FX Studio, API Client ala Postman, dan Password Vault AES-256-GCM lokal. Untuk Windows x64.
+</p>
+
+<p align="center">
+  <a href="https://github.com/ravizulfikar/zivar-browser/releases/latest"><img alt="release" src="https://img.shields.io/github/v/release/ravizulfikar/zivar-browser?label=release"></a>
+  <img alt="platform" src="https://img.shields.io/badge/platform-Windows%20x64-33b5e5">
+  <img alt="rust" src="https://img.shields.io/badge/built%20with-Rust-0099cc">
+</p>
+
+<p align="center">
+  <a href="README.md">English</a> · <b>Bahasa Indonesia</b>
+</p>
+
+<p align="center">
+  <a href="https://github.com/ravizulfikar/zivar-browser/releases/latest">Download</a> ·
+  <a href="#fitur">Fitur</a> ·
+  <a href="#instalasi">Instalasi</a> ·
+  <a href="#pintasan-keyboard">Pintasan</a> ·
+  <a href="#build-dari-source">Pengembangan</a>
+</p>
+
+---
+
+## Apa itu ZIVAR Browser?
+
+Browser desktop native yang cepat dan hemat RAM, dibuat dengan Rust (`wry` + `tao` + Microsoft Edge WebView2) untuk kebutuhan browsing harian, multimedia, dan pengembangan web tanpa beban Electron.
+
+Semua data berjalan lokal tanpa telemetri — bookmark, sesi container, password terenkripsi, dan koleksi API tersimpan sepenuhnya di perangkat Anda.
+
+## Fitur
+
+**Browsing & Multi-Session**
+- **Multi-Session Container**: sesi cookie & storage terisolasi per tab ala Firefox (`Personal`, `Work`, `Shopping`, `Banking`, plus container kustom) serta mode Incognito.
+- **Workspace & Split View**: kelompokkan tab per workspace, buka 2 halaman berdampingan (Split View 50/50), atau ganti mode Top Bar minimalis dan Vertical Sidebar.
+- **Manajemen Tab**: klik tengah (scroll-click) untuk menutup tab, klik kanan tab (Pin, Mute, Sleep/Hibernasi untuk hemat RAM, Duplicate, Close Others, Pindah Workspace), dan buka ulang tab tertutup (`Ctrl+Shift+T`).
+- **QuickTools & Produktivitas**: Command Palette (`Ctrl+K`), Bookmarks Bar (`Ctrl+Shift+B`), Reader Mode, Force Dark Mode, Always-on-Top, QR Code Share offline, Screenshot Window, Page-to-Markdown Clipper, serta generator UUID v4 & NanoID.
+
+**Multimedia & Audio Experience**
+- **Audio FX Studio Bawaan**: 6 preset DSP 1-klik (`Flat`, `Bass Boost`, `Cinema`, `Vocal`, `Lo-Fi`, `Night`), **Volume Booster 0–300%**, Live EQ 3-Band (`Bass`, `Mid`, `High`), dan limiter anti-clipping.
+- **Live Audio Visualizer**: bar spektrum frekuensi 16-band Holo Blue real-time (`AnalyserNode`).
+- **Kontrol Video**: atur kecepatan playback (`0.5x` – `4x`), **A-B Loop**, Picture-in-Picture (PiP), dan kontrol Play/Pause/Seek lintas tab.
+- **Offline Focus Sound Mixer**: generator suara ambient offline (`Rain`, `Brown Noise`, `Lo-Fi Hum`) yang tetap menyala meski berpindah tab.
+
+**Developer & API Studio**
+- **API Studio ala Postman**: HTTP client bebas CORS dengan sidebar **Collections**, **Params** (otomatis sinkron ke URL), **Auth** (`Bearer`, `Basic`, `API Key`), **Headers**, **Body** (`JSON` + Beautify, **GraphQL** Query + Variables, `Raw`), **Code Generator** (`cURL`, `fetch()`, `Axios`), serta panel response ber-tab (`Pretty`, `Raw`, `Headers`).
+- **Inspector & Desain**: DOM Box-Model Inspector (copy CSS Selector / XPath / Computed CSS), Color Eyedropper crosshair interaktif, Font Inspector, CSS Layout Outlines, dan Responsive Viewport Simulator (`Mobile`, `Tablet`, `Laptop`, `Desktop`).
+- **Debugging Network & Storage**: Live Console & `fetch()` Inspector, Fetch/XHR Header Injector & JSON Response Mock, Simulator Throttling (`Fast 3G`, `Slow 3G`, `Offline`), Userscript/Custom CSS per domain, serta Cookie & `localStorage` Editor.
+- **Offline Dev Utils**: JWT Decoder, Base64/URL Codec, Unix Timestamp Converter, Regex Tester, Hash Generator (`SHA-256` / `SHA-512`), dan JSON Diff.
+
+**Privasi & Keamanan**
+- **AdShield**: pemblokir iklan domain & kosmetik bawaan lengkap dengan penghitung.
+- **Password Vault Lokal**: penyimpanan kredensial terenkripsi AES-256-GCM (`vault.enc`) dengan autofill 1-klik.
+- **Bridge Notifikasi Windows**: meneruskan notifikasi website langsung ke Windows Toast Notification.
+
+## Instalasi
+
+1. Download **`ZivarBrowserSetup.exe`** dari [halaman release terbaru](https://github.com/ravizulfikar/zivar-browser/releases/latest).
+2. Jalankan `ZivarBrowserSetup.exe` lalu klik **Install** (tanpa perlu izin Administrator — terpasang di `%LOCALAPPDATA%\Zivar Browser`).
+3. Shortcut Desktop & Start Menu dibuat otomatis, dan ZIVAR Browser dapat di-uninstall bersih kapan saja lewat **Windows Settings → Installed Apps**.
+
+> **Kebutuhan Sistem:** Windows 10 / 11 (x64) dengan Microsoft Edge WebView2 Runtime (sudah terpasang bawaan di Windows 11 & Windows 10 terbaru).
+
+## Pintasan Keyboard
+
+| Pintasan | Fungsi |
+|---|---|
+| `Ctrl+T` | Tab Baru |
+| `Ctrl+Shift+N` | Tab Incognito Baru |
+| `Ctrl+W` / Klik Tengah | Tutup Tab |
+| `Ctrl+Shift+T` | Buka Ulang Tab Tertutup |
+| `Ctrl+L` | Fokus Address Bar (dukung panah `↑`/`↓`/`Tab`/`Enter`) |
+| `Ctrl+K` | Buka Command Palette |
+| `Ctrl+F` | Cari di Halaman |
+| `Ctrl+Shift+B` | Tampilkan / Sembunyikan Bookmarks Bar |
+| `Ctrl+Tab` | Pindah ke Tab Berikutnya |
+| `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Zoom In / Out / Reset |
+| `F12` | Buka / Tutup Developer Tools |
+
+## Build dari Source
+
+Membutuhkan Rust toolchain (`cargo`) di Windows x64:
+
+```powershell
+# Build ZIVAR Browser (release)
+cargo build --release
+
+# Build standalone installer (menghasilkan dist/ZivarBrowserSetup.exe)
+Copy-Item target\release\rust-browser.exe target\release\zivar-browser.exe -Force
+cd installer
+cargo build --release
+```
