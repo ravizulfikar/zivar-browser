@@ -77,9 +77,12 @@ pub fn unlock_or_create(master: &str) -> Result<Vec<VaultEntry>, String> {
     let (nonce_bytes, ciphertext) = raw.split_at(12);
     let key = derive_key(master);
     let cipher = Aes256Gcm::new_from_slice(&key).map_err(|e| e.to_string())?;
-    let nonce = Nonce::from_slice(nonce_bytes);
+    let nonce_arr: [u8; 12] = nonce_bytes
+        .try_into()
+        .map_err(|_| "Invalid nonce".to_string())?;
+    let nonce = Nonce::from(nonce_arr);
     let plaintext = cipher
-        .decrypt(nonce, ciphertext)
+        .decrypt(&nonce, ciphertext)
         .map_err(|_| "Wrong master password".to_string())?;
 
     let entries: Vec<VaultEntry> =
@@ -92,9 +95,9 @@ pub fn save_vault(master: &str, entries: &[VaultEntry]) -> Result<(), String> {
     let key = derive_key(master);
     let cipher = Aes256Gcm::new_from_slice(&key).map_err(|e| e.to_string())?;
     let nonce_bytes = next_nonce();
-    let nonce = Nonce::from_slice(&nonce_bytes);
+    let nonce = Nonce::from(nonce_bytes);
     let ciphertext = cipher
-        .encrypt(nonce, json.as_ref())
+        .encrypt(&nonce, json.as_ref())
         .map_err(|_| "Encryption failed".to_string())?;
 
     let mut payload = Vec::with_capacity(12 + ciphertext.len());
