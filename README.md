@@ -5,13 +5,13 @@
 <h1 align="center">ZIVAR Browser</h1>
 
 <p align="center">
-  A lightweight, developer-focused desktop web browser built with Rust &amp; WebView2.<br>
-  Multi-session containers, Audio FX studio, Postman-style API client, and local AES-256-GCM vault. For Windows x64.
+  A lightweight, developer-focused desktop web browser built with Rust &amp; native WebView.<br>
+  Multi-session containers, Audio FX studio, Postman-style API client, and local AES-256-GCM vault. For Windows, macOS, and Linux.
 </p>
 
 <p align="center">
   <a href="https://github.com/ravizulfikar/zivar-browser/releases/latest"><img alt="release" src="https://img.shields.io/github/v/release/ravizulfikar/zivar-browser?label=release"></a>
-  <img alt="platform" src="https://img.shields.io/badge/platform-Windows%20x64-33b5e5">
+  <img alt="platform" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-33b5e5">
   <img alt="rust" src="https://img.shields.io/badge/built%20with-Rust-0099cc">
 </p>
 
@@ -62,11 +62,13 @@ Everything runs locally with zero telemetry — your bookmarks, containers, encr
 
 ## Installation
 
-1. Download **`ZivarBrowserSetup.exe`** from the [latest release](https://github.com/ravizulfikar/zivar-browser/releases/latest).
-2. Run `ZivarBrowserSetup.exe` and click **Install** (no administrator prompt required — installs per-user to `%LOCALAPPDATA%\Zivar Browser`).
-3. Desktop and Start Menu shortcuts are created automatically, and ZIVAR Browser can be uninstalled anytime from **Windows Settings → Installed Apps**.
+Download from the [latest release](https://github.com/ravizulfikar/zivar-browser/releases/latest):
 
-> **Requirement:** Windows 10 / 11 (x64) with Microsoft Edge WebView2 Runtime (pre-installed on Windows 11 and modern Windows 10).
+- **Windows (x64):** Run **`ZivarBrowserSetup.exe`** and click **Install** (installs per-user to `%LOCALAPPDATA%\Zivar Browser` with Desktop & Start Menu shortcuts and clean Windows Apps uninstaller).
+- **macOS (Apple Silicon & Intel):** Open **`ZIVAR-Browser-macos-arm64.dmg`** (or `x64.dmg`) and drag **ZIVAR Browser.app** into **Applications**.
+- **Linux (x64):**
+  - Debian / Ubuntu: `sudo apt install ./zivar-browser_0.2.0_amd64.deb`
+  - Portable (Arch / Fedora / others): extract **`ZIVAR-Browser-linux-x64.tar.gz`** and run `./zivar-browser` (requires `webkit2gtk-4.1` and `gtk3`).
 
 ## Keyboard Shortcuts
 
