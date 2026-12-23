@@ -161,6 +161,7 @@ mod tracker {
         tab_id: u32,
         proxy: &EventLoopProxy<UserEvent>,
         next_id: &Arc<AtomicU32>,
+        may_be_only_download: bool,
     ) {
         let Ok(core) = webview.webview().cast::<ICoreWebView2_4>() else { return };
         let proxy = proxy.clone();
@@ -168,7 +169,9 @@ mod tracker {
         let controller = webview.controller();
         let handler = DownloadStartingEventHandler::create(Box::new(move |core, args| {
             let (Some(core), Some(args)) = (core, args) else { return Ok(()) };
-            let _ = unsafe { outlive_empty_tab(&core, &controller) };
+            if may_be_only_download {
+                let _ = unsafe { outlive_empty_tab(&core, &controller) };
+            }
             unsafe { start(&args, tab_id, &proxy, next_id.fetch_add(1, Ordering::Relaxed)) }
         }));
         let _ = unsafe { core.add_DownloadStarting(&handler, &mut 0) };

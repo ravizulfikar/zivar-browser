@@ -1279,13 +1279,18 @@ fn create_tab(
         builder = report_downloads(builder, id, proxy, next_download_id);
     }
 
+    // A page can open an empty window and fill it by script. Any other tab that a page opens
+    // is empty only when its address turns out to be a download.
+    let filled_by_opener = opener.is_some() && initial_url == "about:blank";
+
     let webview = builder.build_as_child(window)?;
     attach_windows_hotkeys(&webview, proxy);
     attach_request_blocker(&webview, adblock_flag);
     #[cfg(target_os = "windows")]
     {
         tab_events::attach(&webview, id, proxy);
-        downloads::attach(&webview, id, proxy, next_download_id);
+        let may_be_only_download = opener.is_some() && !filled_by_opener;
+        downloads::attach(&webview, id, proxy, next_download_id, may_be_only_download);
     }
 
     Ok(Tab {
@@ -1311,7 +1316,7 @@ fn create_tab(
         can_go_forward: false,
         audible: false,
         opener: opener.map(|t| t.id),
-        has_page: false,
+        has_page: filled_by_opener,
         webview,
     })
 }
@@ -1428,10 +1433,14 @@ fn inject_matching_userscripts(tab: &Tab, userscripts: &[storage::Userscript]) {
     }
 }
 
+/// Mutes the whole tab, including frames from other sites.
+#[cfg(target_os = "windows")]
 fn apply_tab_mute(webview: &WebView, muted: bool) {
-    // Also silences frames from other sites, which the script below cannot reach.
-    #[cfg(target_os = "windows")]
     tab_events::set_muted(webview, muted);
+}
+
+#[cfg(not(target_os = "windows"))]
+fn apply_tab_mute(webview: &WebView, muted: bool) {
     let script = format!(
         r#"(function(){{
   const m = {muted};
