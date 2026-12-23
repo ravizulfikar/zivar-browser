@@ -45,8 +45,10 @@ const SIDEBAR_COLLAPSED_WIDTH: f64 = 56.0;
 const NEWTAB_URL: &str = "rustbrowser://newtab";
 const MAX_DOWNLOADS: usize = 100;
 const DEFAULT_HOME_URL: &str = "https://www.google.com/";
+// Low-end mode alone stores textures in 16 bits, which shows flat dark backgrounds as patches of
+// two colors. Full color costs about 4 MB of GPU memory with one tab and 10 MB with four.
 #[cfg(target_os = "windows")]
-const WEBVIEW2_ECO_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --enable-low-end-device-mode --js-flags=--max-old-space-size=192 --renderer-process-limit=3 --disk-cache-size=20971520 --media-cache-size=20971520 --disable-gpu-shader-disk-cache";
+const WEBVIEW2_ECO_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --enable-low-end-device-mode --disable-rgba-4444-textures --js-flags=--max-old-space-size=192 --renderer-process-limit=3 --disk-cache-size=20971520 --media-cache-size=20971520 --disable-gpu-shader-disk-cache";
 const NEWTAB_HTML: &str = include_str!("ui/newtab.html");
 const NEWTAB_DEFAULT_ATTRS: &str = r#"data-theme="dark" data-search="google""#;
 /// `<html>` attributes that give the new tab page the browser's theme and search engine.
