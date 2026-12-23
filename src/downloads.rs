@@ -150,6 +150,7 @@ mod tracker {
     use crate::{UserEvent, storage};
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
+    use std::rc::Rc;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::{Duration, Instant};
@@ -166,10 +167,22 @@ mod tracker {
 
     const PROGRESS_INTERVAL: Duration = Duration::from_millis(400);
 
+    struct Running {
+        operation: ICoreWebView2DownloadOperation,
+        /// Whether `operation` has reported any progress yet.
+        progressed: Rc<Cell<bool>>,
+        /// Operations that lost their connection. WebView2 stops reporting on the current one
+        /// when these are released.
+        replaced: Vec<ICoreWebView2DownloadOperation>,
+        /// Where the download will be saved.
+        path: PathBuf,
+        tab_id: u32,
+        /// The person chose to keep a file that can harm the computer.
+        keep: bool,
+    }
+
     thread_local! {
-        /// Running downloads and the paths they will be saved to.
-        static RUNNING: RefCell<HashMap<u32, (ICoreWebView2DownloadOperation, PathBuf)>> =
-            RefCell::new(HashMap::new());
+        static RUNNING: RefCell<HashMap<u32, Running>> = RefCell::new(HashMap::new());
         /// Downloads that wait for the person to keep or discard them.
         static WAITING: RefCell<HashMap<u32, Waiting>> = RefCell::new(HashMap::new());
     }
@@ -178,6 +191,13 @@ mod tracker {
 
     /// Keeps or discards a download that waits for the person.
     pub fn answer(id: u32, keep: bool) {
+        if keep {
+            RUNNING.with_borrow_mut(|running| {
+                if let Some(download) = running.get_mut(&id) {
+                    download.keep = true;
+                }
+            });
+        }
         let Some((args, deferral)) = WAITING.with_borrow_mut(|waiting| waiting.remove(&id)) else {
             return;
         };
@@ -195,7 +215,7 @@ mod tracker {
             return answer(id, false);
         }
         // Cancelling reports the new state at once, so the map must not stay borrowed.
-        let operation = RUNNING.with_borrow(|running| running.get(&id).map(|(op, _)| op.clone()));
+        let operation = RUNNING.with_borrow(|running| running.get(&id).map(|d| d.operation.clone()));
         if let Some(operation) = operation {
             let _ = unsafe { operation.Cancel() };
         }
@@ -241,12 +261,12 @@ mod tracker {
             let mut path = PWSTR::null();
             args.FilePath(&mut path)?;
             let path = PathBuf::from(take_pwstr(path));
-            let id = RUNNING.with_borrow(|running| {
-                running.iter().find(|(_, (_, p))| *p == path).map(|(&id, _)| id)
+            let download = RUNNING.with_borrow(|running| {
+                running.iter().find(|(_, d)| d.path == path).map(|(&id, d)| (id, d.keep))
             });
             // Files that a page saves in another way keep WebView2's own check.
-            let Some(id) = id else { return Ok(()) };
-            if !can_harm(&path) {
+            let Some((id, keep)) = download else { return Ok(()) };
+            if keep || !can_harm(&path) {
                 return args.SetSuppressDefaultPolicy(true);
             }
             let deferral = args.GetDeferral()?;
@@ -275,16 +295,114 @@ mod tracker {
         }
     }
 
+    unsafe fn uri(operation: &ICoreWebView2DownloadOperation) -> windows::core::Result<String> {
+        let mut uri = PWSTR::null();
+        unsafe { operation.Uri(&mut uri)? };
+        Ok(take_pwstr(uri))
+    }
+
+    unsafe fn received(operation: &ICoreWebView2DownloadOperation) -> windows::core::Result<i64> {
+        let mut received = 0i64;
+        unsafe { operation.BytesReceived(&mut received)? };
+        Ok(received)
+    }
+
+    /// Whether the connection dropped at least once. A canceled download does not count.
+    unsafe fn was_interrupted(
+        operation: &ICoreWebView2DownloadOperation,
+    ) -> windows::core::Result<bool> {
+        let mut reason = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON::default();
+        unsafe { operation.InterruptReason(&mut reason)? };
+        Ok(reason != COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NONE
+            && reason != COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED)
+    }
+
+    /// When a connection drops, WebView2 tries again by itself. It then starts the download anew
+    /// with another operation, and the first one never reports again. Only such an operation has
+    /// an interrupt reason from the start, so a second click on a link is not mistaken for it.
+    unsafe fn retried_download(
+        operation: &ICoreWebView2DownloadOperation,
+        tab_id: u32,
+    ) -> windows::core::Result<Option<u32>> {
+        unsafe {
+            if !was_interrupted(operation)? {
+                return Ok(None);
+            }
+            let (url, bytes) = (uri(operation)?, received(operation)?);
+            // The same address can be downloading more than once, so the best match wins.
+            let rank = |d: &Running| {
+                let interrupted = was_interrupted(&d.operation).ok()?;
+                let stopped_here = received(&d.operation).ok()? == bytes;
+                Some(match (d.replaced.is_empty(), interrupted) {
+                    // Lost its connection since it started.
+                    (true, true) => 0,
+                    // Was tried again before, went on, and stopped where the new one starts.
+                    (false, _) if d.progressed.get() && stopped_here => 1,
+                    // WebView2 can report the lost connection late.
+                    (true, false) => 2,
+                    // Was tried again before and is most likely still running.
+                    (false, _) => 3,
+                })
+            };
+            Ok(RUNNING.with_borrow(|running| {
+                running
+                    .iter()
+                    .filter(|(_, d)| d.tab_id == tab_id)
+                    .filter(|(_, d)| uri(&d.operation).is_ok_and(|old| old == url))
+                    .filter_map(|(&id, d)| Some((rank(d)?, id)))
+                    .min()
+                    .map(|(_, id)| id)
+            }))
+        }
+    }
+
+    /// Reports a download that is over. Does nothing while it is running, or the second time.
+    unsafe fn report_end(
+        operation: &ICoreWebView2DownloadOperation,
+        id: u32,
+        proxy: &EventLoopProxy<UserEvent>,
+    ) -> windows::core::Result<()> {
+        unsafe {
+            let mut state = COREWEBVIEW2_DOWNLOAD_STATE::default();
+            operation.State(&mut state)?;
+            let state = match state {
+                COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS => return Ok(()),
+                COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED => DONE,
+                _ => {
+                    let mut reason = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON::default();
+                    operation.InterruptReason(&mut reason)?;
+                    if reason == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED {
+                        CANCELED
+                    } else {
+                        FAILED
+                    }
+                }
+            };
+            let Some(download) = RUNNING.with_borrow_mut(|running| running.remove(&id)) else {
+                return Ok(());
+            };
+            // The connection can fail before the person answers.
+            WAITING.with_borrow_mut(|waiting| waiting.remove(&id));
+            if state == FAILED {
+                // WebView2 can leave a part under the file's real name, to resume it later. Zivar
+                // cannot resume, so the part must not look like a whole file.
+                let _ = std::fs::remove_file(&download.path);
+            }
+            let _ = proxy.send_event(UserEvent::Download(DownloadEvent::Finished { id, state }));
+            Ok(())
+        }
+    }
+
     unsafe fn start(
         args: &ICoreWebView2DownloadStartingEventArgs,
         tab_id: u32,
         proxy: &EventLoopProxy<UserEvent>,
-        id: u32,
+        new_id: u32,
     ) -> windows::core::Result<()> {
         unsafe {
             let operation = args.DownloadOperation()?;
-            let mut url = PWSTR::null();
-            operation.Uri(&mut url)?;
+            let retried = retried_download(&operation, tab_id)?;
+            let id = retried.unwrap_or(new_id);
             let mut suggested = PWSTR::null();
             args.ResultFilePath(&mut suggested)?;
             let suggested = PathBuf::from(take_pwstr(suggested));
@@ -292,23 +410,42 @@ mod tracker {
             let mut total = 0i64;
             operation.TotalBytesToReceive(&mut total)?;
 
+            let progressed = Rc::new(Cell::new(false));
             let path = RUNNING.with_borrow_mut(|running| {
-                let reserved = running.values().map(|(_, path)| path.clone()).collect();
+                if let Some(download) = running.get_mut(&id) {
+                    let old = std::mem::replace(&mut download.operation, operation.clone());
+                    download.replaced.push(old);
+                    download.progressed = Rc::clone(&progressed);
+                    return download.path.clone();
+                }
+                let reserved = running.values().map(|d| d.path.clone()).collect();
                 let path = unique_path(&storage::downloads_dir(), &name, &reserved);
-                running.insert(id, (operation.clone(), path.clone()));
+                let download = Running {
+                    operation: operation.clone(),
+                    progressed: Rc::clone(&progressed),
+                    replaced: Vec::new(),
+                    path: path.clone(),
+                    tab_id,
+                    keep: false,
+                };
+                running.insert(id, download);
                 path
             });
             args.SetResultFilePath(&HSTRING::from(path.as_path()))?;
             // Zivar lists downloads itself, so WebView2 must not open its own popup.
             args.SetHandled(true)?;
 
-            let _ = proxy.send_event(UserEvent::Download(DownloadEvent::Started {
-                id,
-                tab_id,
-                filename: path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-                url: take_pwstr(url),
-                path: path.to_string_lossy().into_owned(),
-                total: u64::try_from(total).ok().filter(|&t| t > 0),
+            let _ = proxy.send_event(UserEvent::Download(if retried.is_some() {
+                DownloadEvent::Progress { id, received: received(&operation)?.max(0) as u64 }
+            } else {
+                DownloadEvent::Started {
+                    id,
+                    tab_id,
+                    filename: path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+                    url: uri(&operation)?,
+                    path: path.to_string_lossy().into_owned(),
+                    total: u64::try_from(total).ok().filter(|&t| t > 0),
+                }
             }));
 
             let progress_proxy = proxy.clone();
@@ -316,15 +453,14 @@ mod tracker {
             operation.add_BytesReceivedChanged(
                 &BytesReceivedChangedEventHandler::create(Box::new(move |operation, _| {
                     let Some(operation) = operation else { return Ok(()) };
+                    progressed.set(true);
                     if last_report.get().elapsed() < PROGRESS_INTERVAL {
                         return Ok(());
                     }
                     last_report.set(Instant::now());
-                    let mut received = 0i64;
-                    operation.BytesReceived(&mut received)?;
-                    let _ = progress_proxy.send_event(UserEvent::Download(
-                        DownloadEvent::Progress { id, received: received.max(0) as u64 },
-                    ));
+                    let received = received(&operation)?.max(0) as u64;
+                    let _ = progress_proxy
+                        .send_event(UserEvent::Download(DownloadEvent::Progress { id, received }));
                     Ok(())
                 })),
                 &mut 0,
@@ -334,30 +470,12 @@ mod tracker {
             operation.add_StateChanged(
                 &StateChangedEventHandler::create(Box::new(move |operation, _| {
                     let Some(operation) = operation else { return Ok(()) };
-                    let mut state = COREWEBVIEW2_DOWNLOAD_STATE::default();
-                    operation.State(&mut state)?;
-                    let state = match state {
-                        COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS => return Ok(()),
-                        COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED => DONE,
-                        _ => {
-                            let mut reason = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON::default();
-                            operation.InterruptReason(&mut reason)?;
-                            if reason == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED {
-                                CANCELED
-                            } else {
-                                FAILED
-                            }
-                        }
-                    };
-                    RUNNING.with_borrow_mut(|running| running.remove(&id));
-                    // The connection can fail before the person answers.
-                    WAITING.with_borrow_mut(|waiting| waiting.remove(&id));
-                    let _ = state_proxy
-                        .send_event(UserEvent::Download(DownloadEvent::Finished { id, state }));
-                    Ok(())
+                    report_end(&operation, id, &state_proxy)
                 })),
                 &mut 0,
-            )
+            )?;
+            // WebView2 sometimes cancels a download before it reports that it started.
+            report_end(&operation, id, proxy)
         }
     }
 }
