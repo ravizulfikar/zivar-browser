@@ -2717,21 +2717,22 @@
     document.getElementById("win-max-btn").addEventListener("click", () => sendIpc({ type: "toggle_maximize" }));
     document.getElementById("win-close-btn").addEventListener("click", () => sendIpc({ type: "close_window" }));
 
+    const isWindowHandle = (el) => el === tabBar || el === tabActions || el.classList.contains("win-controls");
     tabBar.addEventListener("mousedown", (e) => {
-      if (e.button === 0 && (e.target === tabBar || e.target === tabActions)) {
+      if (e.button === 0 && isWindowHandle(e.target)) {
         // The window's own frame handles the other edges; the toolbar covers the top one.
         const atTop = e.clientY < 5 && !document.body.classList.contains("maximized");
         sendIpc({ type: atTop ? "resize_top" : "drag_window" });
       }
     });
     tabBar.addEventListener("dblclick", (e) => {
-      if (e.target === tabBar || e.target === tabActions) {
+      if (isWindowHandle(e.target)) {
         sendIpc({ type: "toggle_maximize" });
       }
     });
 
     tabBar.addEventListener("mousemove", (e) => {
-      tabBar.style.cursor = e.target === tabBar && e.clientY < 5 && !document.body.classList.contains("maximized") ? "ns-resize" : "";
+      tabBar.style.cursor = isWindowHandle(e.target) && e.clientY < 5 && !document.body.classList.contains("maximized") ? "ns-resize" : "";
     });
 
     // Find bar
@@ -2860,7 +2861,8 @@
     function showAddress(reset) {
       const tab = appState && appState.tabs.find((t) => t.id === appState.activeTabId);
       if (!tab) return;
-      const focused = document.activeElement === urlInput;
+      // The field stays the active element when focus moves to the page, so ask the document too.
+      const focused = document.hasFocus() && document.activeElement === urlInput;
       const isInternal = siteInfo(tab.url).kind === "internal" && !/^(data|about|file):/.test(tab.url);
       if (!focused || reset) urlInput.value = isInternal ? "" : tab.url;
       urlDisplay.innerHTML = "<b></b><span></span>";
