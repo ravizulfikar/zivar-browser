@@ -37,6 +37,8 @@ pub struct ImportOffer {
     pub browser: String,
     pub label: &'static str,
     pub profiles: Vec<ProfileOffer>,
+    /// How many pages still fit in Zivar's history.
+    pub history_room: usize,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -126,13 +128,18 @@ fn chromium_profiles(root: &Path) -> Vec<ProfileOffer> {
         .collect()
 }
 
+fn history_room(data: &PersistedData) -> usize {
+    storage::MAX_HISTORY.saturating_sub(data.history.len())
+}
+
 /// What can be imported from a Chromium browser, or nothing when it is not on this computer.
-pub fn offer(browser: &str) -> Option<ImportOffer> {
+pub fn offer(browser: &str, data: &PersistedData) -> Option<ImportOffer> {
     let profiles = chromium_profiles(&chromium_user_data(browser)?);
     (!profiles.is_empty()).then(|| ImportOffer {
         browser: browser.to_string(),
         label: chromium_label(browser),
         profiles,
+        history_room: history_room(data),
     })
 }
 
@@ -463,7 +470,7 @@ pub fn merge(data: &mut PersistedData, found: Imported) -> ImportReport {
 
     let mut known: HashSet<String> = data.history.iter().map(|h| h.url.clone()).collect();
     let before = data.history.len();
-    let room = storage::MAX_HISTORY.saturating_sub(before);
+    let room = history_room(data);
     data.history
         .extend(found.history.into_iter().filter(|h| known.insert(h.url.clone())).take(room));
     data.history.sort_by_key(|h| std::cmp::Reverse(h.timestamp));
@@ -626,10 +633,12 @@ mod tests {
         for i in 0..storage::MAX_HISTORY as u64 - 1 {
             data.history.push(page(&format!("https://zivar.id/{i}"), 1));
         }
+        assert_eq!(history_room(&data), 1);
         let history = vec![page("https://b.id/", 90), page("https://c.id/", 80)];
         let report = merge(&mut data, Imported { history, ..Imported::default() });
         assert_eq!(report.history_added, 1);
         assert_eq!(data.history.len(), storage::MAX_HISTORY);
+        assert_eq!(history_room(&data), 0);
         assert_eq!(data.history[0].url, "https://b.id/");
     }
 }

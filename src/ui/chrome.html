@@ -2064,7 +2064,7 @@
         <div class="import-choices">
           <label id="import-profile-row">Profile <select id="import-profile"></select></label>
           <label><input type="checkbox" id="import-bookmarks" /> Bookmarks <span id="import-bookmark-count"></span></label>
-          <label><input type="checkbox" id="import-history" /> History <span>Latest 500 pages</span></label>
+          <label><input type="checkbox" id="import-history" /> History <span id="import-history-room"></span></label>
         </div>
         <p>Saved passwords and website sign-ins are locked by the browser and cannot be copied. You can bring passwords over with an exported file, and sign in to websites again.</p>
       </div>
@@ -2251,7 +2251,10 @@
       importEl("profile").replaceChildren(...offer.profiles.map((p) => new Option(p.name, p.dir)));
       importEl("profile-row").hidden = offer.profiles.length < 2;
       importEl("bookmarks").checked = true;
-      importEl("history").checked = true;
+      const room = offer.historyRoom;
+      importEl("history").checked = room > 0;
+      importEl("history").disabled = room === 0;
+      importEl("history-room").textContent = room ? `Up to ${room} recent pages` : "Zivar's history is full";
       closePop(true);
       showImportCard("ask", `Import from ${offer.label}?`, `Copies your data into Zivar. Nothing changes in ${offer.label}.`);
       updateImportChoices();

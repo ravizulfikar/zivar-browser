@@ -2955,7 +2955,7 @@ fn main() -> wry::Result<()> {
                         sync_window_state(&window, &chrome_webview);
                         if !data.import_offered {
                             // Asked once, on the first start. It stays available in the settings.
-                            match import::offer("chrome") {
+                            match import::offer("chrome", &data) {
                                 Some(offer) => show_import_offer(&chrome_webview, &offer),
                                 None => {
                                     data.import_offered = true;
@@ -5446,7 +5446,7 @@ fn main() -> wry::Result<()> {
                         );
                     }
                     IpcCommand::OfferImport { browser } => {
-                        match import::offer(&browser) {
+                        match import::offer(&browser, &data) {
                             Some(offer) => show_import_offer(&chrome_webview, &offer),
                             None => toast(&chrome_webview, "That browser has no data on this computer"),
                         }
