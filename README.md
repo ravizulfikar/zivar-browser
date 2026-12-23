@@ -58,7 +58,7 @@ Everything runs locally with zero telemetry — your bookmarks, containers, encr
 **Privacy & Security**
 - **AdShield**: built-in domain & cosmetic adblocker with live blocked counter.
 - **Local Password Vault & Passkeys**: AES-256-GCM encrypted credential store (`vault.enc`) with one-click autofill, plus WebAuthn / FIDO2 Passkey support (Native OS Windows Hello / Touch ID or Zivar Local ES256 Software Authenticator).
-- **Browser Data Import**: one-click bookmark & history import from Google Chrome, Mozilla Firefox, Microsoft Edge, and Brave.
+- **Browser Data Import**: Zivar offers to import bookmarks & history from Google Chrome on the first start, with a choice of profile. Edge, Brave and Firefox are in Settings. Passwords come over with a file exported from Chrome (Passwords panel).
 - **Web Notifications Bridge**: routes web notifications directly to Windows native toast notifications.
 
 ## Installation

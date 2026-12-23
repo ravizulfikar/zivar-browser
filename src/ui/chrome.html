@@ -833,6 +833,69 @@
       overflow-wrap: anywhere;
     }
 
+    /* Question about importing from another browser */
+    .import-card {
+      width: 420px;
+      max-width: calc(100vw - 12px);
+      padding: 24px;
+      line-height: 1.5;
+    }
+
+    .import-card h2 {
+      margin-bottom: 4px;
+      font-size: 18px;
+      font-weight: 600;
+    }
+
+    .import-card p {
+      color: var(--text-muted);
+    }
+
+    .import-choices {
+      display: grid;
+      gap: 2px;
+      margin: 16px 0;
+    }
+
+    .import-choices label {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-height: 36px;
+    }
+
+    .import-choices span {
+      margin-left: auto;
+      color: var(--text-muted);
+    }
+
+    .import-choices select {
+      min-width: 0;
+      max-width: 260px;
+      margin-left: auto;
+    }
+
+    .import-choices input {
+      width: 16px;
+      height: 16px;
+      accent-color: var(--accent);
+    }
+
+    .import-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+      margin-top: 20px;
+    }
+
+    .import-card [hidden] {
+      display: none;
+    }
+
+    .pill-btn:disabled {
+      opacity: 0.5;
+    }
+
     #qr-strip {
       width: 252px;
       padding: 16px;
@@ -1994,6 +2057,24 @@
       <div class="cmd-list" id="cmd-list"></div>
     </div>
 
+    <div class="pop import-card" id="import-card" role="dialog" aria-labelledby="import-title">
+      <h2 id="import-title"></h2>
+      <p id="import-text" role="status"></p>
+      <div id="import-ask">
+        <div class="import-choices">
+          <label id="import-profile-row">Profile <select id="import-profile"></select></label>
+          <label><input type="checkbox" id="import-bookmarks" /> Bookmarks <span id="import-bookmark-count"></span></label>
+          <label><input type="checkbox" id="import-history" /> History <span id="import-history-room"></span></label>
+        </div>
+        <p>Saved passwords and website sign-ins are locked by the browser and cannot be copied. You can bring passwords over with an exported file, and sign in to websites again.</p>
+      </div>
+      <div class="import-actions">
+        <button class="pill-btn" id="import-passwords-btn">Bring passwords</button>
+        <button class="pill-btn" id="import-close-btn"></button>
+        <button class="pill-btn primary" id="import-start-btn">Import</button>
+      </div>
+    </div>
+
     <div class="pop toast" id="toast" role="status"></div>
 
     <div class="drawer" id="drawer">
@@ -2133,6 +2214,90 @@
       }, 4000);
     };
 
+    // ---- Import from another browser ----
+    // Stays open until it is answered, unlike menus.
+    const importCard = document.getElementById("import-card");
+    const importEl = (name) => document.getElementById("import-" + name);
+    let importOffer = null;
+
+    function showImportCard(step, title, text) {
+      importEl("title").textContent = title;
+      importEl("text").textContent = text;
+      importEl("ask").hidden = step !== "ask";
+      importEl("start-btn").hidden = step !== "ask";
+      importEl("close-btn").hidden = step === "busy";
+      importEl("close-btn").textContent = step === "ask" ? "Not now" : "Done";
+      importEl("passwords-btn").hidden = step !== "done";
+      importCard.classList.add("open");
+      placeFixedPops();
+      syncOverlaySize();
+    }
+
+    function closeImportCard() {
+      importCard.classList.remove("open");
+      importOffer = null;
+      sendIpc({ type: "dismiss_import" });
+      syncOverlaySize();
+    }
+
+    function updateImportChoices() {
+      const profile = importOffer.profiles[importEl("profile").selectedIndex];
+      importEl("bookmark-count").textContent = profile.bookmarks.toLocaleString();
+      importEl("start-btn").disabled = !importEl("bookmarks").checked && !importEl("history").checked;
+    }
+
+    window.onImportOffer = function (offer) {
+      importOffer = offer;
+      importEl("profile").replaceChildren(...offer.profiles.map((p) => new Option(p.name, p.dir)));
+      importEl("profile-row").hidden = offer.profiles.length < 2;
+      importEl("bookmarks").checked = true;
+      const room = offer.historyRoom;
+      importEl("history").checked = room > 0;
+      importEl("history").disabled = room === 0;
+      importEl("history-room").textContent = room ? `Up to ${room} recent pages` : "Zivar's history is full";
+      closePop(true);
+      showImportCard("ask", `Import from ${offer.label}?`, `Copies your data into Zivar. Nothing changes in ${offer.label}.`);
+      updateImportChoices();
+      importEl("start-btn").focus();
+    };
+
+    window.onImportDone = function (result) {
+      const count = (n, one, many) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
+      let text = result.error;
+      if (!text) {
+        const added = [];
+        if (!importOffer || importEl("bookmarks").checked) added.push(count(result.bookmarksAdded, "new bookmark", "new bookmarks"));
+        if (!result.historyFailed && (!importOffer || importEl("history").checked)) added.push(count(result.historyAdded, "page", "pages") + " of history");
+        text = added.length ? `Added ${added.join(" and ")}.` : "";
+        if (result.bookmarksAdded) text += " Find your bookmarks in the menu.";
+        if (result.historyFailed) text += " The history could not be read. Close the other browser, then import again from Settings.";
+      }
+      if (importOffer) showImportCard("done", result.error ? "Nothing was imported" : "Import finished", text.trim());
+      else window.onToast(text.trim());
+    };
+
+    for (const name of ["profile", "bookmarks", "history"]) importEl(name).addEventListener("change", updateImportChoices);
+    importEl("close-btn").addEventListener("click", closeImportCard);
+    importEl("passwords-btn").addEventListener("click", () => {
+      closeImportCard();
+      window.openPanel("vault");
+    });
+    importEl("start-btn").addEventListener("click", () => {
+      sendIpc({
+        type: "import_browser_data",
+        browser: importOffer.browser,
+        profile: importEl("profile").value,
+        bookmarks: importEl("bookmarks").checked,
+        history: importEl("history").checked,
+      });
+      showImportCard("busy", `Importing from ${importOffer.label}`, "This takes a moment.");
+    });
+    importCard.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape" || importEl("close-btn").hidden) return;
+      e.stopPropagation();
+      closeImportCard();
+    });
+
     let appState = null;
     let lastActiveTabId = null;
     let currentPanel = "settings";
@@ -2234,6 +2399,7 @@
 
     function placeFixedPops() {
       if (isFindOpen) placePop(findBar, { right: 20, top: popTop() });
+      if (importCard.classList.contains("open")) placePop(importCard, { left: (win.width - importCard.offsetWidth) / 2, top: (win.height - importCard.offsetHeight) / 2 });
       if (toastEl.classList.contains("open")) placePop(toastEl, { right: 20, top: popTop() + (isFindOpen ? 54 : 0) });
     }
 
@@ -2996,7 +3162,7 @@
         { label: "Toggle Bookmarks Bar (Ctrl+Shift+B)", badge: "View", run: () => sendIpc({ type: "toggle_bookmarks_bar" }) },
         { label: "Open Offline Dev Utils (JWT / Regex / Hash / Diff)", badge: "Dev", run: () => window.openPanel("utils") },
         { label: "Open Password Vault & Passkeys (AES-GCM / WebAuthn)", badge: "Vault", run: () => window.openPanel("vault") },
-        { label: "Import Bookmarks & History from Google Chrome", badge: "Import", run: () => sendIpc({ type: "import_browser_data", browser: "chrome" }) },
+        { label: "Import Bookmarks & History from Google Chrome", badge: "Import", run: () => sendIpc({ type: "offer_import", browser: "chrome" }) },
         { label: "Import Bookmarks & History from Mozilla Firefox", badge: "Import", run: () => sendIpc({ type: "import_browser_data", browser: "firefox" }) },
         { label: "Toggle Zivar Local Passkey Authenticator (WebAuthn)", badge: "Passkey", run: () => sendIpc({ type: "toggle_virtual_passkey" }) },
       ];
@@ -4055,6 +4221,17 @@
             <div id="pk-list" style="display:flex;flex-direction:column;gap:5px;"></div>
           </div>
         `;
+        const csvBlock = `
+          <div class="dev-section">
+            <div>
+              <div class="list-title">Import passwords from Chrome</div>
+              <div class="list-sub">In Chrome, open chrome://password-manager/settings, choose Export passwords and download the file. Then choose that file here. It is not encrypted, so delete it afterwards.${appState.vaultUnlocked ? "" : " Create or unlock the vault above first."}</div>
+            </div>
+            <div class="dev-chip-row">
+              <button class="pill-btn" id="vault-csv-btn" ${appState.vaultUnlocked ? "" : "disabled"}>Choose file</button>
+            </div>
+          </div>
+        `;
         if (!appState.vaultUnlocked) {
           drawerBody.innerHTML = passkeyBlock + `
             <div class="dev-section">
@@ -4067,7 +4244,7 @@
                 <button class="pill-btn primary" id="vault-unlock-btn">${appState.vaultExists ? "Unlock" : "Create & Unlock"}</button>
               </div>
             </div>
-          `;
+          ` + csvBlock;
           const mInput = document.getElementById("vault-master-input");
           const unlock = () => { if (mInput.value) sendIpc({ type: "unlock_vault", master: mInput.value }); };
           document.getElementById("vault-unlock-btn").addEventListener("click", unlock);
@@ -4089,7 +4266,7 @@
               </div>
             </div>
             <div id="vault-list" style="display:flex;flex-direction:column;gap:6px;"></div>
-          `;
+          ` + csvBlock;
           document.getElementById("v-domain").value = activeHost;
           document.getElementById("vault-lock-btn").addEventListener("click", () => sendIpc({ type: "lock_vault" }));
           document.getElementById("v-save-btn").addEventListener("click", () => {
@@ -4117,6 +4294,18 @@
             }
           }
         }
+        document.getElementById("vault-csv-btn").addEventListener("click", () => {
+          const input = document.createElement("input");
+          input.type = "file";
+          input.accept = ".csv";
+          input.addEventListener("change", async () => {
+            const file = input.files[0];
+            if (!file) return;
+            if (file.size > 5000000) window.onToast("That file is too large to be a password export");
+            else sendIpc({ type: "import_passwords", csv: await file.text() });
+          });
+          input.click();
+        });
         document.getElementById("pk-mode-btn").addEventListener("click", () => sendIpc({ type: "toggle_virtual_passkey" }));
         const pkList = document.getElementById("pk-list");
         if (pks.length === 0) {
@@ -4252,7 +4441,8 @@
         document.getElementById("notif-toggle").addEventListener("click", () => sendIpc({ type: "toggle_notifications" }));
         document.getElementById("eco-ram-toggle").addEventListener("click", () => sendIpc({ type: "toggle_eco_ram_mode" }));
         drawerBody.querySelectorAll("[data-imp]").forEach((btn) => {
-          btn.addEventListener("click", () => sendIpc({ type: "import_browser_data", browser: btn.dataset.imp }));
+          const browser = btn.dataset.imp;
+          btn.addEventListener("click", () => sendIpc({ type: browser === "firefox" ? "import_browser_data" : "offer_import", browser }));
         });
         const uaInput = document.getElementById("ua-input");
         uaInput.value = s.userAgent || "";
