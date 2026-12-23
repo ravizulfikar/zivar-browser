@@ -135,6 +135,8 @@ mod tracker {
         BytesReceivedChangedEventHandler, DownloadStartingEventHandler, StateChangedEventHandler,
         take_pwstr,
     };
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor};
     use windows::core::{HSTRING, Interface, PWSTR};
     use wry::{WebView, WebViewExtWindows};
 
@@ -163,11 +165,32 @@ mod tracker {
         let Ok(core) = webview.webview().cast::<ICoreWebView2_4>() else { return };
         let proxy = proxy.clone();
         let next_id = Arc::clone(next_id);
-        let handler = DownloadStartingEventHandler::create(Box::new(move |_, args| {
-            let Some(args) = args else { return Ok(()) };
+        let controller = webview.controller();
+        let handler = DownloadStartingEventHandler::create(Box::new(move |core, args| {
+            let (Some(core), Some(args)) = (core, args) else { return Ok(()) };
+            let _ = unsafe { outlive_empty_tab(&core, &controller) };
             unsafe { start(&args, tab_id, &proxy, next_id.fetch_add(1, Ordering::Relaxed)) }
         }));
         let _ = unsafe { core.add_DownloadStarting(&handler, &mut 0) };
+    }
+
+    /// A tab opened only for this download asks to be closed at once, and wry then destroys the
+    /// tab's window. Moving WebView2 to the main window first keeps the download reporting.
+    unsafe fn outlive_empty_tab(
+        core: &ICoreWebView2,
+        controller: &ICoreWebView2Controller,
+    ) -> windows::core::Result<()> {
+        unsafe {
+            let mut page = PWSTR::null();
+            core.Source(&mut page)?;
+            if !matches!(take_pwstr(page).as_str(), "" | "about:blank") {
+                return Ok(());
+            }
+            let mut tab_window = HWND::default();
+            controller.ParentWindow(&mut tab_window)?;
+            controller.SetIsVisible(false)?;
+            controller.SetParentWindow(GetAncestor(tab_window, GA_ROOT))
+        }
     }
 
     unsafe fn start(
