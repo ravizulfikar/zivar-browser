@@ -22,7 +22,7 @@ use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
-    window::{Fullscreen, Icon, Window, WindowBuilder},
+    window::{Fullscreen, Icon, ResizeDirection, Window, WindowBuilder},
 };
 #[cfg(target_os = "windows")]
 use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
@@ -39,15 +39,20 @@ use wry::{WebViewBuilderExtWindows, WebViewExtWindows};
 static FULLSCREEN: AtomicBool = AtomicBool::new(false);
 static NOTIFICATIONS_ENABLED: AtomicBool = AtomicBool::new(true);
 
-const TOPBAR_HEIGHT: f64 = 92.0;
+const TOPBAR_HEIGHT: f64 = 84.0;
 const SIDEBAR_WIDTH: f64 = 260.0;
 const SIDEBAR_COLLAPSED_WIDTH: f64 = 56.0;
 const NEWTAB_URL: &str = "rustbrowser://newtab";
 const MAX_DOWNLOADS: usize = 100;
 const DEFAULT_HOME_URL: &str = "https://www.google.com/";
+// Low-end mode alone stores textures in 16 bits, which shows flat dark backgrounds as patches of
+// two colors. Full color costs about 4 MB of GPU memory with one tab and 10 MB with four.
 #[cfg(target_os = "windows")]
-const WEBVIEW2_ECO_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --enable-low-end-device-mode --js-flags=--max-old-space-size=192 --renderer-process-limit=3 --disk-cache-size=20971520 --media-cache-size=20971520 --disable-gpu-shader-disk-cache";
+const WEBVIEW2_ECO_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --enable-low-end-device-mode --disable-rgba-4444-textures --js-flags=--max-old-space-size=192 --renderer-process-limit=3 --disk-cache-size=20971520 --media-cache-size=20971520 --disable-gpu-shader-disk-cache";
 const NEWTAB_HTML: &str = include_str!("ui/newtab.html");
+const NEWTAB_DEFAULT_ATTRS: &str = r#"data-theme="dark" data-search="google""#;
+/// `<html>` attributes that give the new tab page the browser's theme and search engine.
+static NEWTAB_ATTRS: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
 const CHROME_HTML: &str = include_str!("ui/chrome.html");
 const APP_ICON_RGBA: &[u8] = include_bytes!("../assets/icon_64.rgba");
 
@@ -656,8 +661,11 @@ enum IpcCommand {
     ToggleVirtualPasskey,
     ToggleEcoRamMode,
     DeletePasskey { id: u32 },
-    SetChromeHeight { height: f64 },
+    SetChromeLayout { height: f64, full: bool, overlays: Vec<[f64; 4]> },
+    MoveTab { id: u32, before: Option<u32> },
+    Stop,
     DragWindow,
+    ResizeTop,
     MinimizeWindow,
     ToggleMaximize,
     CloseWindow,
@@ -964,6 +972,77 @@ fn normalize_url(input: &str, search_engine: &str) -> String {
     search.to_string()
 }
 
+const MAX_OVERLAYS: usize = 4;
+const OVERLAY_RADIUS: f64 = 10.0;
+
+/// How much of the window the browser UI covers, as reported by chrome.html (logical pixels).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ChromeLayout {
+    /// Height of the docked toolbar. The page starts below it.
+    height: f64,
+    /// A full-page panel (settings, history, ...) covers the page.
+    full: bool,
+    /// Open popups as `[x, y, width, height]`, drawn over the page without moving it.
+    overlays: [Option<[f64; 4]>; MAX_OVERLAYS],
+}
+
+impl ChromeLayout {
+    fn docked(height: f64) -> Self {
+        Self {
+            height,
+            full: false,
+            overlays: [None; MAX_OVERLAYS],
+        }
+    }
+
+    fn with_overlays(mut self, boxes: &[[f64; 4]]) -> Self {
+        for (slot, b) in self.overlays.iter_mut().zip(boxes) {
+            *slot = Some(*b);
+        }
+        self
+    }
+
+    /// Space the page gives up at the top. Only Windows can clip the UI webview to its popups,
+    /// so on other systems an open popup or panel still pushes the page down.
+    fn docked_height(&self, win_h: f64) -> f64 {
+        let mut height = self.height;
+        if !cfg!(target_os = "windows") {
+            if self.full {
+                return win_h.max(TOPBAR_HEIGHT);
+            }
+            for [_, y, _, h] in self.overlays.iter().flatten() {
+                height = height.max(y + h);
+            }
+        }
+        height.clamp(TOPBAR_HEIGHT, (win_h * 0.72).max(TOPBAR_HEIGHT))
+    }
+
+    /// Size the UI webview needs so that it holds the docked part and every popup.
+    fn chrome_size(&self, docked: (f64, f64), win: (f64, f64)) -> (f64, f64) {
+        if self.full {
+            return win;
+        }
+        self.overlays
+            .iter()
+            .flatten()
+            .fold(docked, |(w, h), [x, y, bw, bh]| {
+                (w.max(x + bw).min(win.0), h.max(y + bh).min(win.1))
+            })
+    }
+}
+
+/// Moves a tab in front of `before`, or to the end when there is none.
+fn move_tab(order: &mut Vec<u32>, id: u32, before: Option<u32>) {
+    if before == Some(id) || !order.contains(&id) {
+        return;
+    }
+    order.retain(|t| *t != id);
+    let at = before
+        .and_then(|b| order.iter().position(|t| *t == b))
+        .unwrap_or(order.len());
+    order.insert(at, id);
+}
+
 fn viewport_dimensions(preset: &str) -> Option<(f64, f64)> {
     match preset {
         "mobile" => Some((390.0, 844.0)),
@@ -988,15 +1067,13 @@ fn compute_rects(
     win_w: f64,
     win_h: f64,
     settings: &storage::AppSettings,
-    chrome_height: f64,
+    chrome: ChromeLayout,
     has_split: bool,
     viewport_preset: &str,
 ) -> (Rect, Rect, Option<Rect>) {
     if settings.sidebar_mode {
         let sb_w = if settings.sidebar_collapsed {
             SIDEBAR_COLLAPSED_WIDTH
-        } else if chrome_height > TOPBAR_HEIGHT + 60.0 {
-            360.0_f64.min(win_w * 0.45)
         } else {
             SIDEBAR_WIDTH
         };
@@ -1013,11 +1090,7 @@ fn compute_rects(
             (chrome_r, clamp_viewport(sb_w, 0.0, content_w, win_h, viewport_preset), None)
         }
     } else {
-        let chrome_h = if chrome_height >= 9999.0 {
-            win_h.max(TOPBAR_HEIGHT)
-        } else {
-            chrome_height.clamp(TOPBAR_HEIGHT, (win_h * 0.72).max(TOPBAR_HEIGHT))
-        };
+        let chrome_h = chrome.docked_height(win_h);
         let chrome_r = rect(0.0, 0.0, win_w, chrome_h);
         let content_h = (win_h - chrome_h).max(1.0);
         if has_split {
@@ -1033,6 +1106,109 @@ fn compute_rects(
     }
 }
 
+/// Sizes the UI webview, keeps it above the page and shows only its docked part and popups.
+fn place_chrome(window: &Window, webview: &WebView, docked: Rect, chrome: ChromeLayout) {
+    let scale = window.scale_factor();
+    let win = window.inner_size().to_logical::<f64>(scale);
+    let docked = docked.size.to_logical::<f64>(scale);
+    let docked = (docked.width, docked.height);
+    let (w, h) = chrome.chrome_size(docked, (win.width, win.height));
+    let clip = !chrome.full && (w, h) != docked;
+    // Clip before growing and unclip after shrinking, so the page is never covered for a frame.
+    if clip {
+        clip_chrome(webview, scale, Some((docked, &chrome.overlays)));
+    }
+    let _ = webview.set_bounds(rect(0.0, 0.0, w, h));
+    if !clip {
+        clip_chrome(webview, scale, None);
+    }
+}
+
+type ChromeClip<'a> = ((f64, f64), &'a [Option<[f64; 4]>]);
+
+#[cfg(target_os = "windows")]
+fn clip_chrome(webview: &WebView, scale: f64, clip: Option<ChromeClip>) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Gdi::{
+        CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, RGN_OR, SetWindowRgn,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+    };
+
+    let px = |v: f64| (v * scale).round() as i32;
+    let mut hwnd = HWND::default();
+    unsafe {
+        if webview.controller().ParentWindow(&mut hwnd).is_err() {
+            return;
+        }
+        let region = clip.map(|((w, h), overlays)| {
+            let region = CreateRectRgn(0, 0, px(w), px(h));
+            for [x, y, bw, bh] in overlays.iter().flatten() {
+                let d = px(OVERLAY_RADIUS * 2.0);
+                // The right and bottom edges of a region are exclusive.
+                let popup =
+                    CreateRoundRectRgn(px(*x), px(*y), px(x + bw) + 1, px(y + bh) + 1, d, d);
+                CombineRgn(Some(region), Some(region), Some(popup), RGN_OR);
+                let _ = DeleteObject(popup.into());
+            }
+            region
+        });
+        // The window owns the region from here on.
+        SetWindowRgn(hwnd, region, true);
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOP),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn clip_chrome(_webview: &WebView, _scale: f64, _clip: Option<ChromeClip>) {}
+
+/// Tells the UI the window size, which it cannot see from its own smaller webview.
+fn sync_window_state(window: &Window, chrome_webview: &WebView) {
+    let size = window.inner_size().to_logical::<f64>(window.scale_factor());
+    let _ = chrome_webview.evaluate_script(&format!(
+        "if(window.onWindowState) window.onWindowState({{width:{},height:{},maximized:{}}});",
+        size.width,
+        size.height,
+        window.is_maximized()
+    ));
+}
+
+/// Applies theme and search engine to the new tab page, including the ones already open.
+fn sync_newtab_settings(settings: &storage::AppSettings, tabs: &HashMap<u32, Tab>) {
+    let clean = |s: &str| -> String { s.chars().filter(char::is_ascii_alphanumeric).collect() };
+    let (theme, search) = (clean(&settings.theme), clean(&settings.search_engine));
+    if let Ok(mut attrs) = NEWTAB_ATTRS.write() {
+        *attrs = format!("data-theme=\"{theme}\" data-search=\"{search}\"");
+    }
+    let script = format!(
+        "Object.assign(document.documentElement.dataset, {{theme:'{theme}',search:'{search}'}});"
+    );
+    for tab in tabs.values().filter(|t| t.url == NEWTAB_URL) {
+        let _ = tab.webview.evaluate_script(&script);
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn stop_loading(webview: &WebView) {
+    unsafe {
+        let _ = webview.webview().Stop();
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn stop_loading(webview: &WebView) {
+    let _ = webview.evaluate_script("window.stop()");
+}
+
 fn apply_layout(
     window: &Window,
     chrome_webview: &WebView,
@@ -1040,7 +1216,7 @@ fn apply_layout(
     active_tab: u32,
     split_tab: Option<u32>,
     settings: &storage::AppSettings,
-    chrome_height: f64,
+    chrome: ChromeLayout,
     viewport_preset: &str,
 ) {
     let size = window.inner_size().to_logical::<f64>(window.scale_factor());
@@ -1048,7 +1224,7 @@ fn apply_layout(
         size.width,
         size.height,
         settings,
-        chrome_height,
+        chrome,
         split_tab.is_some(),
         viewport_preset,
     );
@@ -1056,7 +1232,7 @@ fn apply_layout(
     let left_r = if fullscreen { rect(0.0, 0.0, size.width, size.height) } else { left_r };
     let split_tab = split_tab.filter(|_| !fullscreen);
     let _ = chrome_webview.set_visible(!fullscreen);
-    let _ = chrome_webview.set_bounds(chrome_r);
+    place_chrome(window, chrome_webview, chrome_r, chrome);
 
     let opener = tabs.get(&active_tab).and_then(|t| t.opener);
     for (&id, tab) in tabs {
@@ -1152,10 +1328,12 @@ fn create_tab(
 
     let mut builder = WebViewBuilder::new_with_web_context(web_context)
         .with_custom_protocol("rustbrowser".into(), |_webview_id, _req| {
+            let attrs = NEWTAB_ATTRS.read().map(|a| a.clone()).unwrap_or_default();
+            let html = NEWTAB_HTML.replacen(NEWTAB_DEFAULT_ATTRS, &attrs, 1);
             Response::builder()
                 .status(StatusCode::OK)
                 .header("Content-Type", "text/html; charset=utf-8")
-                .body(NEWTAB_HTML.as_bytes().to_vec().into())
+                .body(html.into_bytes().into())
                 .unwrap()
         })
         .with_bounds(bounds)
@@ -1813,10 +1991,14 @@ fn main() -> wry::Result<()> {
         .with_title("Zivar Browser")
         .with_decorations(false)
         .with_window_icon(app_icon.clone())
-        .with_inner_size(LogicalSize::new(1280.0, 820.0));
+        .with_inner_size(LogicalSize::new(1280.0, 820.0))
+        .with_min_inner_size(LogicalSize::new(500.0, 360.0));
     #[cfg(target_os = "windows")]
     {
-        win_builder = win_builder.with_taskbar_icon(app_icon);
+        // The shadow frame also gives the window its resizable edges and rounded corners.
+        win_builder = win_builder
+            .with_taskbar_icon(app_icon)
+            .with_undecorated_shadow(true);
     }
     let window = win_builder
         .build(&event_loop)
@@ -1827,7 +2009,7 @@ fn main() -> wry::Result<()> {
     let mut container_contexts: HashMap<String, WebContext> = HashMap::new();
 
     let size = window.inner_size().to_logical::<f64>(window.scale_factor());
-    let mut chrome_height = TOPBAR_HEIGHT;
+    let mut chrome_height = ChromeLayout::docked(TOPBAR_HEIGHT);
     let mut split_tab: Option<u32> = None;
     let mut viewport_preset = String::from("desktop");
     let (chrome_r, content_r, _) = compute_rects(
@@ -1869,6 +2051,7 @@ fn main() -> wry::Result<()> {
 
     let mut next_tab_id: u32 = 1;
     let mut tabs: HashMap<u32, Tab> = HashMap::new();
+    sync_newtab_settings(&data.settings, &tabs);
     let mut tab_order: Vec<u32> = Vec::new();
     // Lets Ctrl+Shift+T bring back the last session, also when it is not restored by itself.
     let restore_session = data.settings.startup == "restore" && !data.session.is_empty();
@@ -2073,6 +2256,7 @@ fn main() -> wry::Result<()> {
                     chrome_height,
                     &viewport_preset,
                 );
+                sync_window_state(&window, &chrome_webview);
             }
             Event::UserEvent(user_event) => match user_event {
                 UserEvent::TitleChanged(id, title) => {
@@ -2734,6 +2918,7 @@ fn main() -> wry::Result<()> {
                 },
                 UserEvent::IpcMessage(cmd) => match cmd {
                     IpcCommand::Ready => {
+                        sync_window_state(&window, &chrome_webview);
                         sync_chrome_ui(
                             &chrome_webview,
                             &tabs,
@@ -3436,6 +3621,7 @@ fn main() -> wry::Result<()> {
                     }
                     IpcCommand::SetTheme { theme } => {
                         data.settings.theme = theme;
+                        sync_newtab_settings(&data.settings, &tabs);
                         storage::save_data(&data);
                         sync_chrome_ui(
                             &chrome_webview,
@@ -3454,6 +3640,7 @@ fn main() -> wry::Result<()> {
                     }
                     IpcCommand::SetSearchEngine { engine } => {
                         data.settings.search_engine = engine;
+                        sync_newtab_settings(&data.settings, &tabs);
                         storage::save_data(&data);
                         sync_chrome_ui(
                             &chrome_webview,
@@ -5328,10 +5515,20 @@ fn main() -> wry::Result<()> {
                             blocked_count,
                         );
                     }
-                    IpcCommand::SetChromeHeight { height } => {
-                        let clamped = height.max(TOPBAR_HEIGHT);
-                        if (chrome_height - clamped).abs() > 0.5 {
-                            chrome_height = clamped;
+                    IpcCommand::SetChromeLayout {
+                        height,
+                        full,
+                        overlays,
+                    } => {
+                        let next = ChromeLayout {
+                            full,
+                            ..ChromeLayout::docked(height)
+                        }
+                        .with_overlays(&overlays);
+                        let page_moves = next.docked_height(f64::MAX)
+                            != chrome_height.docked_height(f64::MAX);
+                        chrome_height = next;
+                        if page_moves {
                             apply_layout(
                                 &window,
                                 &chrome_webview,
@@ -5342,7 +5539,60 @@ fn main() -> wry::Result<()> {
                                 chrome_height,
                                 &viewport_preset,
                             );
+                        } else {
+                            // Popups open and close often; leave the tabs alone.
+                            let sz = window.inner_size().to_logical::<f64>(window.scale_factor());
+                            let (chrome_r, _, _) = compute_rects(
+                                sz.width,
+                                sz.height,
+                                &data.settings,
+                                chrome_height,
+                                split_tab.is_some(),
+                                &viewport_preset,
+                            );
+                            place_chrome(&window, &chrome_webview, chrome_r, chrome_height);
                         }
+                    }
+                    IpcCommand::MoveTab { id, before } => {
+                        move_tab(&mut tab_order, id, before);
+                        tab_order.sort_by_key(|tid| !tabs.get(tid).is_some_and(|t| t.pinned));
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
+                    }
+                    IpcCommand::Stop => {
+                        if let Some(tab) = tabs.get_mut(&active_tab) {
+                            stop_loading(&tab.webview);
+                            tab.loading = false;
+                        }
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
+                    }
+                    IpcCommand::ResizeTop => {
+                        let _ = window.drag_resize_window(ResizeDirection::North);
                     }
                     IpcCommand::DragWindow => {
                         let _ = window.drag_window();
@@ -5366,6 +5616,44 @@ fn main() -> wry::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn move_tab_reorders() {
+        let mut order = vec![1, 2, 3, 4];
+        move_tab(&mut order, 4, Some(2));
+        assert_eq!(order, [1, 4, 2, 3]);
+        move_tab(&mut order, 1, None);
+        assert_eq!(order, [4, 2, 3, 1]);
+        move_tab(&mut order, 9, Some(2));
+        move_tab(&mut order, 2, Some(2));
+        assert_eq!(order, [4, 2, 3, 1]);
+    }
+
+    #[test]
+    fn chrome_grows_to_hold_popups_but_stays_in_the_window() {
+        let docked = (1000.0, 84.0);
+        let win = (1000.0, 600.0);
+        let base = ChromeLayout::docked(84.0);
+        assert_eq!(base.chrome_size(docked, win), docked);
+        let menu = base.with_overlays(&[[700.0, 80.0, 292.0, 400.0], [10.0, 80.0, 50.0, 20.0]]);
+        assert_eq!(menu.chrome_size(docked, win), (1000.0, 480.0));
+        let tall = base.with_overlays(&[[700.0, 80.0, 292.0, 900.0]]);
+        assert_eq!(tall.chrome_size(docked, win), win);
+        let panel = ChromeLayout { full: true, ..base };
+        assert_eq!(panel.chrome_size(docked, win), win);
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn popups_do_not_move_the_page() {
+        let menu = ChromeLayout::docked(84.0).with_overlays(&[[700.0, 80.0, 292.0, 400.0]]);
+        assert_eq!(menu.docked_height(600.0), 84.0);
+    }
+
+    #[test]
+    fn newtab_page_has_the_attributes_that_get_replaced() {
+        assert!(NEWTAB_HTML.contains(NEWTAB_DEFAULT_ATTRS));
+    }
 
     #[test]
     fn local_servers_open_without_https() {
