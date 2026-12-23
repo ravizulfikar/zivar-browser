@@ -1,1024 +1,611 @@
 #![windows_subsystem = "windows"]
 
-use std::ffi::OsStr;
-use std::fs;
-use std::os::windows::ffi::OsStrExt;
-use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
-use std::process::Command;
-use std::ptr::{null, null_mut};
-use std::sync::Mutex;
-use std::thread;
-use std::time::Duration;
+mod paint;
+mod setup;
+mod text;
 
-use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE};
+use std::cell::RefCell;
+use std::process::{Command, exit};
+use std::ptr::{null, null_mut};
+use std::thread;
+
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Dwm::{
+    DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
+};
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
-    CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, InvalidateRect,
-    LineTo, MoveToEx, RoundRect, SelectObject, SetBkMode, SetTextColor, CLEARTYPE_QUALITY,
-    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_LEFT, DT_SINGLELINE,
-    DT_VCENTER, DT_WORDBREAK, FF_DONTCARE, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, HDC, OUT_DEFAULT_PRECIS,
-    PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
+    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
+    EndPaint, InvalidateRect, PAINTSTRUCT, SRCCOPY, ScreenToClient, SelectObject,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, DrawIconEx, GetMessageW,
-    GetSystemMetrics, LoadCursorW, LoadImageW, PostMessageW, PostQuitMessage, RegisterClassW,
-    SendMessageW, TranslateMessage, CS_HREDRAW, CS_VREDRAW, DI_NORMAL, HTCAPTION, IDC_ARROW,
-    IDC_HAND, IMAGE_ICON, LR_DEFAULTSIZE, LR_SHARED, MSG, SM_CXSCREEN, SM_CYSCREEN, WM_APP,
-    WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_NCLBUTTONDOWN, WM_PAINT,
-    WM_SETCURSOR, WNDCLASSW, WS_POPUP, WS_VISIBLE,
+use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    VK_ESCAPE, VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB,
 };
+use windows_sys::Win32::UI::Shell::ShellExecuteW;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-const BROWSER_EXE: &[u8] = include_bytes!("../../target/release/zivar-browser.exe");
-const WEBVIEW2_DLL: &[u8] = include_bytes!("../../target/release/WebView2Loader.dll");
-const APP_ICON_ICO: &[u8] = include_bytes!("../../assets/icon.ico");
+use paint::*;
+use setup::to_wide;
+use text::Text;
 
-const WIN_W: i32 = 520;
-const WIN_H: i32 = 348;
+const WIDTH: f32 = 680.0;
+const HEIGHT: f32 = 400.0;
+const PANEL_WIDTH: f32 = 264.0;
+const LEFT: f32 = PANEL_WIDTH + 40.0;
+const COLUMN: f32 = WIDTH - LEFT - 40.0;
+const BUTTON_TOP: f32 = 322.0;
 
-const WM_APP_UPDATE: u32 = WM_APP + 1;
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// Sent by the worker: how far it is, and a boxed `Outcome` when it ends.
+const WM_PROGRESS: u32 = WM_APP + 1;
+const WM_FINISHED: u32 = WM_APP + 2;
+const ANIMATION_TIMER: usize = 1;
 
-// Colors (COLORREF is 0x00BBGGRR)
-const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
-    (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
+const NORMAL: i32 = 400;
+const SEMIBOLD: i32 = 600;
+
+type Outcome = Result<bool, String>;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Task {
+    Install,
+    Update,
+    Remove,
 }
 
-const COL_BG: COLORREF = rgb(12, 16, 23); // #0c1017
-const COL_HEADER: COLORREF = rgb(19, 25, 34); // #131922
-const COL_CARD: COLORREF = rgb(22, 31, 43); // #161f2b
-const COL_BORDER: COLORREF = rgb(35, 50, 70); // #233246
-const COL_TEXT: COLORREF = rgb(237, 244, 250); // #edf4fa
-const COL_MUTED: COLORREF = rgb(130, 149, 171); // #8295ab
-const COL_ACCENT: COLORREF = rgb(51, 181, 229); // Android Holo Blue #33b5e5
-const COL_ACCENT_HOV: COLORREF = rgb(86, 200, 242); // #56c8f2
-const COL_HOVER: COLORREF = rgb(29, 41, 58); // #1d293a
-const COL_DANGER: COLORREF = rgb(229, 72, 77); // #e5484d
-const COL_SUCCESS: COLORREF = rgb(51, 181, 229); // Holo Blue accent
-
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum Stage {
     Ready,
-    Installing,
-    Done,
-    Error,
+    Working,
+    /// Holds whether the shortcuts were created.
+    Done(bool),
+    Failed(String),
 }
 
-struct InstallerState {
+#[derive(Clone, Copy, PartialEq)]
+enum Control {
+    Close,
+    Website,
+    Desktop,
+    Primary,
+    Secondary,
+}
+
+struct App {
+    text: &'static Text,
+    task: Task,
     stage: Stage,
-    progress: i32,
-    status: String,
-    install_dir: PathBuf,
-    create_desktop: bool,
-    launch_after: bool,
-    hover_close: bool,
-    hover_primary: bool,
-    hover_cancel: bool,
-    hover_cb1: bool,
-    hover_cb2: bool,
+    desktop: bool,
+    /// Where the worker is, and how much of that the mark already shows. Both 0 to 1.
+    reached: f32,
+    shown: f32,
+    outcome: Option<Outcome>,
+    hover: Option<Control>,
+    pressed: Option<Control>,
+    focus: Control,
+    /// The focus ring appears once the person uses Tab.
+    keyboard: bool,
+    controls: Vec<(Control, Rect)>,
 }
 
-static STATE: Mutex<Option<InstallerState>> = Mutex::new(None);
-
-fn to_wide(s: &str) -> Vec<u16> {
-    OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
 }
 
-fn default_install_dir() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Users\Public"));
-    base.join("Zivar Browser")
+fn with_app<T>(f: impl FnOnce(&mut App) -> T) -> T {
+    APP.with_borrow_mut(|app| f(app.as_mut().expect("the app is set before the window")))
 }
 
-fn rect_contains(r: RECT, x: i32, y: i32) -> bool {
-    x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
-}
-
-const RECT_CLOSE: RECT = RECT {
-    left: WIN_W - 44,
-    top: 8,
-    right: WIN_W - 10,
-    bottom: 36,
-};
-const RECT_CB1: RECT = RECT {
-    left: 28,
-    top: 196,
-    right: 320,
-    bottom: 222,
-};
-const RECT_CB2: RECT = RECT {
-    left: 28,
-    top: 228,
-    right: 360,
-    bottom: 254,
-};
-const RECT_CANCEL: RECT = RECT {
-    left: WIN_W - 224,
-    top: WIN_H - 56,
-    right: WIN_W - 134,
-    bottom: WIN_H - 22,
-};
-const RECT_PRIMARY: RECT = RECT {
-    left: WIN_W - 124,
-    top: WIN_H - 56,
-    right: WIN_W - 24,
-    bottom: WIN_H - 22,
-};
-
-fn create_font(height: i32, weight: i32) -> *mut core::ffi::c_void {
-    let face = to_wide("Segoe UI");
-    unsafe {
-        CreateFontW(
-            -height,
-            0,
-            0,
-            0,
-            weight,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET as u32,
-            OUT_DEFAULT_PRECIS as u32,
-            CLIP_DEFAULT_PRECIS as u32,
-            CLEARTYPE_QUALITY as u32,
-            (DEFAULT_PITCH | FF_DONTCARE) as u32,
-            face.as_ptr(),
-        )
-    }
-}
-
-unsafe fn draw_rounded_box(
-    hdc: HDC,
-    r: RECT,
-    fill: COLORREF,
-    border: COLORREF,
-    radius: i32,
-) {
-    unsafe {
-        let brush = CreateSolidBrush(fill);
-        let pen = CreatePen(PS_SOLID, 1, border);
-        let old_b = SelectObject(hdc, brush);
-        let old_p = SelectObject(hdc, pen);
-        RoundRect(hdc, r.left, r.top, r.right, r.bottom, radius, radius);
-        SelectObject(hdc, old_b);
-        SelectObject(hdc, old_p);
-        DeleteObject(brush);
-        DeleteObject(pen);
-    }
-}
-
-unsafe fn draw_text(
-    hdc: HDC,
-    text: &str,
-    mut r: RECT,
-    color: COLORREF,
-    font: *mut core::ffi::c_void,
-    flags: u32,
-) {
-    unsafe {
-        let old_f = SelectObject(hdc, font);
-        SetTextColor(hdc, color);
-        SetBkMode(hdc, TRANSPARENT as i32);
-        let wide = to_wide(text);
-        DrawTextW(hdc, wide.as_ptr(), (wide.len() - 1) as i32, &mut r, flags);
-        SelectObject(hdc, old_f);
-    }
-}
-
-unsafe fn draw_checkbox(
-    hdc: HDC,
-    r: RECT,
-    checked: bool,
-    hovered: bool,
-    label: &str,
-    font: *mut core::ffi::c_void,
-) {
-    unsafe {
-        let box_r = RECT {
-            left: r.left,
-            top: r.top + 4,
-            right: r.left + 17,
-            bottom: r.top + 21,
-        };
-        let fill = if checked { COL_ACCENT } else { COL_CARD };
-        let border = if checked {
-            COL_ACCENT
-        } else if hovered {
-            COL_TEXT
-        } else {
-            COL_BORDER
-        };
-        draw_rounded_box(hdc, box_r, fill, border, 5);
-
-        if checked {
-            let pen = CreatePen(PS_SOLID, 2, rgb(20, 20, 22));
-            let old_p = SelectObject(hdc, pen);
-            MoveToEx(hdc, box_r.left + 4, box_r.top + 8, null_mut());
-            LineTo(hdc, box_r.left + 7, box_r.top + 12);
-            LineTo(hdc, box_r.left + 13, box_r.top + 5);
-            SelectObject(hdc, old_p);
-            DeleteObject(pen);
-        }
-
-        let txt_r = RECT {
-            left: r.left + 26,
-            top: r.top,
-            right: r.right,
-            bottom: r.bottom,
-        };
-        draw_text(
-            hdc,
-            label,
-            txt_r,
-            if hovered { COL_TEXT } else { rgb(215, 215, 222) },
-            font,
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-        );
-    }
-}
-
-fn set_progress(hwnd_raw: isize, progress: i32, status: &str) {
-    if let Ok(mut guard) = STATE.lock() {
-        if let Some(st) = guard.as_mut() {
-            st.progress = progress;
-            st.status = status.to_string();
+impl App {
+    fn new(task: Task) -> Self {
+        Self {
+            text: text::current(),
+            task,
+            stage: Stage::Ready,
+            desktop: task == Task::Install || setup::desktop_shortcut_exists(),
+            reached: 0.0,
+            shown: 0.0,
+            outcome: None,
+            hover: None,
+            pressed: None,
+            focus: Control::Primary,
+            keyboard: false,
+            controls: Vec::new(),
         }
     }
-    unsafe {
-        PostMessageW(hwnd_raw as HWND, WM_APP_UPDATE, 0, 0);
+
+    fn at(&self, x: f32, y: f32) -> Option<Control> {
+        self.controls.iter().find(|(_, r)| r.contains(x, y)).map(|(c, _)| *c)
     }
-}
 
-fn create_shortcut(lnk_path: &PathBuf, target_exe: &PathBuf, icon_path: &PathBuf) {
-    let lnk = lnk_path.to_string_lossy().replace('\'', "''");
-    let exe = target_exe.to_string_lossy().replace('\'', "''");
-    let dir = target_exe
-        .parent()
-        .map(|p| p.to_string_lossy().replace('\'', "''"))
-        .unwrap_or_default();
-    let ico = icon_path.to_string_lossy().replace('\'', "''");
-    let ps = format!(
-        "$ws = New-Object -ComObject WScript.Shell; \
-         $s = $ws.CreateShortcut('{lnk}'); \
-         $s.TargetPath = '{exe}'; \
-         $s.WorkingDirectory = '{dir}'; \
-         $s.IconLocation = '{ico},0'; \
-         $s.Description = 'Zivar Browser'; \
-         $s.Save()"
-    );
-    let _ = Command::new("powershell.exe")
-        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
-        .creation_flags(CREATE_NO_WINDOW)
-        .status();
-}
-
-fn register_uninstaller(install_dir: &PathBuf, exe_path: &PathBuf, uninstall_cmd: &PathBuf) {
-    let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\ZivarBrowser";
-    let dir_s = install_dir.to_string_lossy().to_string();
-    let exe_s = exe_path.to_string_lossy().to_string();
-    let uninst_s = format!("cmd.exe /c \"{}\"", uninstall_cmd.to_string_lossy());
-    let size_kb = ((BROWSER_EXE.len() + WEBVIEW2_DLL.len() + APP_ICON_ICO.len()) / 1024).to_string();
-
-    let entries = [
-        ("DisplayName", "REG_SZ", "Zivar Browser"),
-        ("Publisher", "REG_SZ", "Zivar"),
-        ("DisplayVersion", "REG_SZ", "0.3.1"),
-        ("InstallLocation", "REG_SZ", &dir_s),
-        ("DisplayIcon", "REG_SZ", &exe_s),
-        ("UninstallString", "REG_SZ", &uninst_s),
-        ("EstimatedSize", "REG_DWORD", &size_kb),
-        ("NoModify", "REG_DWORD", "1"),
-        ("NoRepair", "REG_DWORD", "1"),
-    ];
-
-    for (name, kind, val) in entries {
-        let _ = Command::new("reg.exe")
-            .args(["add", key, "/v", name, "/t", kind, "/d", val, "/f"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .status();
+    /// The labels of the main and the second button.
+    fn buttons(&self) -> (Option<&'static str>, Option<&'static str>) {
+        let t = self.text;
+        match (&self.stage, self.task) {
+            (Stage::Ready, Task::Install) => (Some(t.install), None),
+            (Stage::Ready, Task::Update) => (Some(t.update), None),
+            (Stage::Ready, Task::Remove) => (Some(t.remove), Some(t.cancel)),
+            (Stage::Working, _) => (None, None),
+            (Stage::Done(_), Task::Remove) => (Some(t.close), None),
+            (Stage::Done(_), _) => (Some(t.open), Some(t.close)),
+            (Stage::Failed(_), _) => (Some(t.retry), Some(t.close)),
+        }
     }
-}
 
-fn start_install(hwnd: HWND) {
-    let (install_dir, create_desktop, launch_after) = {
-        let mut guard = STATE.lock().unwrap();
-        let st = guard.as_mut().unwrap();
-        if st.stage != Stage::Ready {
+    fn title(&self) -> &'static str {
+        let t = self.text;
+        match (&self.stage, self.task) {
+            (Stage::Ready, Task::Install) => t.install_title,
+            (Stage::Ready, Task::Update) => t.update_title,
+            (Stage::Ready, Task::Remove) => t.remove_title,
+            (Stage::Working, Task::Install) => t.installing,
+            (Stage::Working, Task::Update) => t.updating,
+            (Stage::Working, Task::Remove) => t.removing,
+            (Stage::Done(_), Task::Remove) => t.removed_title,
+            (Stage::Done(_), _) => t.ready_title,
+            (Stage::Failed(_), Task::Remove) => t.remove_failed_title,
+            (Stage::Failed(_), _) => t.failed_title,
+        }
+    }
+
+    fn body(&self) -> &str {
+        let t = self.text;
+        match (&self.stage, self.task) {
+            (Stage::Ready, Task::Install) => t.install_body,
+            (Stage::Ready, Task::Update) => t.update_body,
+            (Stage::Ready, Task::Remove) => t.remove_body,
+            (Stage::Working, _) => t.working_body,
+            (Stage::Done(_), Task::Remove) => t.removed_body,
+            (Stage::Done(true), _) => t.ready_body,
+            (Stage::Done(false), _) => t.no_shortcut,
+            (Stage::Failed(message), _) => message,
+        }
+    }
+
+    /// How much of the mark is lit: it fills while installing and empties while removing.
+    fn lit(&self) -> f32 {
+        match (&self.stage, self.task) {
+            (Stage::Ready, _) => 1.0,
+            (Stage::Done(_), Task::Remove) => 0.0,
+            (Stage::Done(_), _) => 1.0,
+            (_, Task::Remove) => 1.0 - self.shown,
+            _ => self.shown,
+        }
+    }
+
+    fn draw(&mut self, p: &Painter) {
+        self.controls.clear();
+        p.fill(rect(0.0, 0.0, WIDTH, HEIGHT), 0.0, SURFACE);
+        p.fill(rect(0.0, 0.0, PANEL_WIDTH, HEIGHT), 0.0, PANEL);
+        p.mark((PANEL_WIDTH - 124.0 * 1.15) / 2.0, 124.0, 1.15, self.lit());
+
+        self.draw_website(p);
+        if !matches!(self.stage, Stage::Working) {
+            self.draw_close(p);
+        }
+
+        p.text(self.title(), rect(LEFT, 72.0, COLUMN, 40.0), 26.0, SEMIBOLD, TEXT, Align::Line);
+        let body_height = p.text(self.body(), rect(LEFT, 120.0, COLUMN, 180.0), 14.0, NORMAL, MUTED, Align::Wrap);
+
+        match self.stage {
+            Stage::Ready => self.draw_details(p, 120.0 + body_height + 24.0),
+            Stage::Working => {
+                let percent = format!("{}%", (self.shown * 100.0).round());
+                p.text(&percent, rect(LEFT, BUTTON_TOP, COLUMN, 38.0), 26.0, SEMIBOLD, ACCENT, Align::Line);
+            }
+            _ => {}
+        }
+        self.draw_buttons(p);
+    }
+
+    fn draw_website(&mut self, p: &Painter) {
+        const LABEL: &str = "zivar.my.id";
+        let width = p.text_width(LABEL, 14.0, SEMIBOLD) + 24.0;
+        let area = rect((PANEL_WIDTH - width) / 2.0, 324.0, width, 32.0);
+        let hover = self.hover == Some(Control::Website);
+        if hover {
+            p.fill(area, 6.0, RAISED);
+        }
+        let color = if hover { ACCENT_HOVER } else { ACCENT };
+        p.text(LABEL, area, 14.0, SEMIBOLD, color, Align::Center);
+        self.place(p, Control::Website, area, 6.0);
+    }
+
+    fn draw_close(&mut self, p: &Painter) {
+        let area = rect(WIDTH - 46.0, 0.0, 46.0, 32.0);
+        let hover = self.hover == Some(Control::Close);
+        if hover {
+            p.fill(area, 0.0, 0xc42b1c);
+        }
+        let (x, y) = (area.x + 23.0, 16.0);
+        let color = if hover { 0xffffff } else { MUTED };
+        p.lines(&[(x - 4.5, y - 4.5), (x + 4.5, y + 4.5)], 1.2, color);
+        p.lines(&[(x + 4.5, y - 4.5), (x - 4.5, y + 4.5)], 1.2, color);
+        self.place(p, Control::Close, area, 0.0);
+    }
+
+    /// The shortcut choice, the version and the folder.
+    fn draw_details(&mut self, p: &Painter, top: f32) {
+        let mut y = top;
+        if self.task != Task::Remove {
+            let area = rect(LEFT, y, 28.0 + p.text_width(self.text.desktop, 14.0, NORMAL), 24.0);
+            let tick = rect(area.x, y + 3.0, 18.0, 18.0);
+            if self.desktop {
+                p.fill(tick, 4.0, ACCENT);
+                p.lines(&[(area.x + 4.5, y + 12.5), (area.x + 7.8, y + 15.8), (area.x + 13.5, y + 8.7)], 2.0, ON_ACCENT);
+            } else {
+                let hover = self.hover == Some(Control::Desktop);
+                p.stroke(tick, 4.0, 1.5, if hover { TEXT } else { MUTED });
+            }
+            p.text(self.text.desktop, rect(area.x + 28.0, y, COLUMN - 28.0, 24.0), 14.0, NORMAL, TEXT, Align::Line);
+            self.place(p, Control::Desktop, area, 4.0);
+            y += 40.0;
+        }
+        let version = format!("{} {}", self.text.version, setup::VERSION);
+        p.text(&version, rect(LEFT, y, COLUMN, 18.0), 12.0, NORMAL, MUTED, Align::Line);
+        let folder = setup::install_dir().display().to_string();
+        p.text(&folder, rect(LEFT, y + 18.0, COLUMN, 18.0), 12.0, NORMAL, MUTED, Align::Path);
+    }
+
+    fn draw_buttons(&mut self, p: &Painter) {
+        let mut x = LEFT;
+        let (primary, secondary) = self.buttons();
+        for (control, label) in [(Control::Primary, primary), (Control::Secondary, secondary)] {
+            let Some(label) = label else { continue };
+            let width = (p.text_width(label, 14.0, SEMIBOLD) + 44.0).max(104.0);
+            let area = rect(x, BUTTON_TOP, width, 38.0);
+            let hover = self.hover == Some(control);
+            let (fill, color) = match (control, hover) {
+                (Control::Primary, false) => (ACCENT, ON_ACCENT),
+                (Control::Primary, true) => (ACCENT_HOVER, ON_ACCENT),
+                (_, false) => (RAISED, TEXT),
+                (_, true) => (RAISED_HOVER, TEXT),
+            };
+            p.fill(area, 8.0, fill);
+            p.text(label, area, 14.0, SEMIBOLD, color, Align::Center);
+            self.place(p, control, area, 8.0);
+            x += width + 12.0;
+        }
+    }
+
+    /// Makes an area clickable, and marks it when the keyboard is on it.
+    fn place(&mut self, p: &Painter, control: Control, area: Rect, radius: f32) {
+        self.controls.push((control, area));
+        if self.keyboard && self.focus == control {
+            if control == Control::Close {
+                p.stroke(area, radius, 2.0, TEXT);
+            } else {
+                p.focus_ring(area, radius);
+            }
+        }
+    }
+
+    /// Moves the keyboard focus in reading order, with the window's close button last.
+    fn move_focus(&mut self, back: bool) {
+        use Control::*;
+        let order: Vec<_> = [Desktop, Primary, Secondary, Website, Close]
+            .into_iter()
+            .filter(|c| self.controls.iter().any(|(placed, _)| placed == c))
+            .collect();
+        if order.is_empty() {
             return;
         }
-        st.stage = Stage::Installing;
-        st.progress = 8;
-        st.status = "Preparing installation folder...".to_string();
-        (st.install_dir.clone(), st.create_desktop, st.launch_after)
-    };
-    unsafe {
-        InvalidateRect(hwnd, null(), 0);
+        if self.keyboard {
+            let step = if back { order.len() - 1 } else { 1 };
+            let now = order.iter().position(|c| *c == self.focus).unwrap_or(0);
+            self.focus = order[(now + step) % order.len()];
+        }
+        self.keyboard = true;
     }
 
-    let hwnd_raw = hwnd as isize;
+    fn settle(&mut self) {
+        if let Some(outcome) = self.outcome.take() {
+            self.stage = match outcome {
+                Ok(shortcuts) => Stage::Done(shortcuts),
+                Err(message) => Stage::Failed(message),
+            };
+            self.focus = Control::Primary;
+        }
+    }
+}
+
+fn scale(hwnd: HWND) -> f32 {
+    unsafe { GetDpiForWindow(hwnd) }.max(96) as f32 / 96.0
+}
+
+fn redraw(hwnd: HWND) {
+    unsafe { InvalidateRect(hwnd, null(), 0) };
+}
+
+fn animations_enabled() -> bool {
+    let mut enabled: i32 = 1;
+    unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut enabled).cast(), 0) };
+    enabled != 0
+}
+
+fn activate(hwnd: HWND, control: Control) {
+    let (ready, done, task) =
+        with_app(|app| (matches!(app.stage, Stage::Ready), matches!(app.stage, Stage::Done(_)), app.task));
+    match control {
+        Control::Close | Control::Secondary => close(hwnd),
+        Control::Website => unsafe {
+            ShellExecuteW(hwnd, null(), to_wide(setup::WEBSITE).as_ptr(), null(), null(), SW_SHOWNORMAL);
+        },
+        Control::Desktop => {
+            if ready {
+                with_app(|app| app.desktop = !app.desktop);
+            }
+            redraw(hwnd);
+        }
+        Control::Primary if done => {
+            if task != Task::Remove {
+                let _ = Command::new(setup::browser_path()).current_dir(setup::install_dir()).spawn();
+            }
+            close(hwnd);
+        }
+        Control::Primary => start(hwnd),
+    }
+}
+
+fn start(hwnd: HWND) {
+    let (task, desktop, text) = with_app(|app| {
+        app.stage = Stage::Working;
+        app.reached = 0.0;
+        app.shown = 0.0;
+        app.hover = None;
+        (app.task, app.desktop, app.text)
+    });
+    unsafe { SetTimer(hwnd, ANIMATION_TIMER, 16, None) };
+    redraw(hwnd);
+
+    let window = hwnd as isize;
     thread::spawn(move || {
-        // Stop any running instance so exe can be overwritten cleanly
-        let _ = Command::new("taskkill.exe")
-            .args(["/F", "/IM", "zivar-browser.exe"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .status();
-
-        set_progress(hwnd_raw, 18, "Creating install directory...");
-        if let Err(e) = fs::create_dir_all(&install_dir) {
-            finish_error(hwnd_raw, &format!("Failed to create folder: {e}"));
-            return;
-        }
-        thread::sleep(Duration::from_millis(160));
-
-        set_progress(hwnd_raw, 45, "Installing Zivar Browser engine...");
-        let exe_path = install_dir.join("zivar-browser.exe");
-        if let Err(e) = fs::write(&exe_path, BROWSER_EXE) {
-            finish_error(hwnd_raw, &format!("Failed to write zivar-browser.exe: {e}"));
-            return;
-        }
-
-        set_progress(hwnd_raw, 65, "Installing WebView2 runtime loader & icon...");
-        let dll_path = install_dir.join("WebView2Loader.dll");
-        if let Err(e) = fs::write(&dll_path, WEBVIEW2_DLL) {
-            finish_error(hwnd_raw, &format!("Failed to write WebView2Loader.dll: {e}"));
-            return;
-        }
-        let ico_path = install_dir.join("icon_v2.ico");
-        let _ = fs::write(&ico_path, APP_ICON_ICO);
-
-        // Write clean uninstaller script
-        let uninstall_cmd = install_dir.join("uninstall.cmd");
-        let script = format!(
-            "@echo off\r\n\
-             taskkill /F /IM zivar-browser.exe >nul 2>&1\r\n\
-             del /F /Q \"%USERPROFILE%\\Desktop\\Zivar Browser.lnk\" >nul 2>&1\r\n\
-             del /F /Q \"%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Zivar Browser.lnk\" >nul 2>&1\r\n\
-             reg delete \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\ZivarBrowser\" /f >nul 2>&1\r\n\
-             start \"\" /b cmd /c \"timeout /t 1 /nobreak >nul & rmdir /S /Q \\\"{}\\\"\"\r\n",
-            install_dir.to_string_lossy()
-        );
-        let _ = fs::write(&uninstall_cmd, script);
-
-        set_progress(hwnd_raw, 82, "Creating Start Menu & Desktop shortcuts...");
-        if let Some(appdata) = std::env::var_os("APPDATA") {
-            let start_lnk = PathBuf::from(appdata)
-                .join("Microsoft")
-                .join("Windows")
-                .join("Start Menu")
-                .join("Programs")
-                .join("Zivar Browser.lnk");
-            create_shortcut(&start_lnk, &exe_path, &ico_path);
-        }
-        if create_desktop {
-            if let Some(profile) = std::env::var_os("USERPROFILE") {
-                let desk_lnk = PathBuf::from(profile)
-                    .join("Desktop")
-                    .join("Zivar Browser.lnk");
-                create_shortcut(&desk_lnk, &exe_path, &ico_path);
-            }
-        }
-
-        set_progress(hwnd_raw, 94, "Registering Zivar Browser in Windows...");
-        register_uninstaller(&install_dir, &ico_path, &uninstall_cmd);
-        let _ = Command::new("ie4uinit.exe")
-            .args(["-show"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .status();
-        thread::sleep(Duration::from_millis(160));
-
-        if let Ok(mut guard) = STATE.lock() {
-            if let Some(st) = guard.as_mut() {
-                st.stage = Stage::Done;
-                st.progress = 100;
-                st.status = "Zivar Browser is ready to use.".to_string();
-            }
-        }
-        unsafe {
-            PostMessageW(hwnd_raw as HWND, WM_APP_UPDATE, 0, 0);
-        }
-
-        if launch_after {
-            let _ = Command::new(&exe_path).current_dir(&install_dir).spawn();
-            thread::sleep(Duration::from_millis(350));
-            unsafe {
-                PostMessageW(hwnd_raw as HWND, WM_CLOSE, 0, 0);
-            }
-        }
+        let progress = |percent: u32| unsafe {
+            PostMessageW(window as HWND, WM_PROGRESS, percent as WPARAM, 0);
+        };
+        let outcome: Outcome = match task {
+            Task::Remove => setup::uninstall(text, &progress).map(|()| true),
+            _ => setup::install(desktop, text, &progress),
+        };
+        let outcome = Box::into_raw(Box::new(outcome));
+        unsafe { PostMessageW(window as HWND, WM_FINISHED, 0, outcome as LPARAM) };
     });
 }
 
-fn finish_error(hwnd_raw: isize, msg: &str) {
-    if let Ok(mut guard) = STATE.lock() {
-        if let Some(st) = guard.as_mut() {
-            st.stage = Stage::Error;
-            st.status = msg.to_string();
+/// Lets the mark catch up with the work, and shows the result once it has.
+fn animate(hwnd: HWND) {
+    let finished = with_app(|app| {
+        let failed = matches!(app.outcome, Some(Err(_)));
+        let gap = app.reached - app.shown;
+        app.shown = if animations_enabled() { app.shown + (gap * 0.12).max(0.004).min(gap) } else { app.reached };
+        let finished = app.outcome.is_some() && (failed || app.shown >= 1.0);
+        if finished {
+            app.settle();
+        }
+        finished
+    });
+    if finished {
+        unsafe { KillTimer(hwnd, ANIMATION_TIMER) };
+        // Lets the control under a resting mouse react again.
+        unsafe {
+            let mut point = POINT::default();
+            GetCursorPos(&mut point);
+            SetCursorPos(point.x, point.y);
         }
     }
-    unsafe {
-        PostMessageW(hwnd_raw as HWND, WM_APP_UPDATE, 0, 0);
+    redraw(hwnd);
+}
+
+fn close(hwnd: HWND) {
+    if !with_app(|app| matches!(app.stage, Stage::Working)) {
+        unsafe { DestroyWindow(hwnd) };
     }
 }
 
-unsafe extern "system" fn wnd_proc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
+fn paint_window(hwnd: HWND) {
+    unsafe {
+        let mut ps = PAINTSTRUCT::default();
+        let hdc = BeginPaint(hwnd, &mut ps);
+        let mut area = RECT::default();
+        GetClientRect(hwnd, &mut area);
+        let buffer = CreateCompatibleDC(hdc);
+        let bitmap = CreateCompatibleBitmap(hdc, area.right, area.bottom);
+        let old = SelectObject(buffer, bitmap);
+        with_app(|app| app.draw(&Painter::new(buffer, scale(hwnd))));
+        BitBlt(hdc, 0, 0, area.right, area.bottom, buffer, 0, 0, SRCCOPY);
+        SelectObject(buffer, old);
+        DeleteObject(bitmap);
+        DeleteDC(buffer);
+        EndPaint(hwnd, &ps);
+    }
+}
+
+fn point(lparam: LPARAM) -> POINT {
+    POINT { x: lparam as i16 as i32, y: (lparam >> 16) as i16 as i32 }
+}
+
+fn control_at(hwnd: HWND, p: POINT) -> Option<Control> {
+    let scale = scale(hwnd);
+    with_app(|app| app.at(p.x as f32 / scale, p.y as f32 / scale))
+}
+
+fn set_hover(hwnd: HWND, control: Option<Control>) {
+    if with_app(|app| std::mem::replace(&mut app.hover, control) != control) {
+        redraw(hwnd);
+    }
+}
+
+unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
-        WM_ERASEBKGND => 1,
-        WM_APP_UPDATE => {
-            unsafe { InvalidateRect(hwnd, null(), 0) };
-            0
-        }
-        WM_SETCURSOR => {
-            let is_hand = STATE
-                .lock()
-                .ok()
-                .and_then(|g| {
-                    g.as_ref().map(|s| {
-                        s.hover_close
-                            || s.hover_primary
-                            || s.hover_cancel
-                            || (s.stage == Stage::Ready && (s.hover_cb1 || s.hover_cb2))
-                    })
-                })
-                .unwrap_or(false);
-            unsafe {
-                windows_sys::Win32::UI::WindowsAndMessaging::SetCursor(LoadCursorW(
-                    null_mut(),
-                    if is_hand { IDC_HAND } else { IDC_ARROW },
-                ));
-            }
-            1
+        WM_ERASEBKGND => return 1,
+        WM_PAINT => paint_window(hwnd),
+        // Everything that is not a control moves the window.
+        WM_NCHITTEST => {
+            let mut p = point(lparam);
+            unsafe { ScreenToClient(hwnd, &mut p) };
+            return if control_at(hwnd, p).is_some() { HTCLIENT } else { HTCAPTION } as LRESULT;
         }
         WM_MOUSEMOVE => {
-            let x = (lparam & 0xFFFF) as i16 as i32;
-            let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
-            let mut changed = false;
-            if let Ok(mut guard) = STATE.lock() {
-                if let Some(st) = guard.as_mut() {
-                    let hc = rect_contains(RECT_CLOSE, x, y);
-                    let hp = rect_contains(RECT_PRIMARY, x, y);
-                    let hx = (st.stage == Stage::Ready || st.stage == Stage::Done)
-                        && rect_contains(RECT_CANCEL, x, y);
-                    let h1 = st.stage == Stage::Ready && rect_contains(RECT_CB1, x, y);
-                    let h2 = st.stage == Stage::Ready && rect_contains(RECT_CB2, x, y);
-                    if hc != st.hover_close
-                        || hp != st.hover_primary
-                        || hx != st.hover_cancel
-                        || h1 != st.hover_cb1
-                        || h2 != st.hover_cb2
-                    {
-                        st.hover_close = hc;
-                        st.hover_primary = hp;
-                        st.hover_cancel = hx;
-                        st.hover_cb1 = h1;
-                        st.hover_cb2 = h2;
-                        changed = true;
-                    }
-                }
-            }
-            if changed {
-                unsafe { InvalidateRect(hwnd, null(), 0) };
-            }
-            0
+            set_hover(hwnd, control_at(hwnd, point(lparam)));
+            let mut track = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            };
+            unsafe { TrackMouseEvent(&mut track) };
+        }
+        WM_MOUSELEAVE => set_hover(hwnd, None),
+        WM_SETCURSOR if (lparam & 0xffff) as u32 == HTCLIENT => {
+            unsafe { SetCursor(LoadCursorW(null_mut(), IDC_HAND)) };
+            return 1;
         }
         WM_LBUTTONDOWN => {
-            let x = (lparam & 0xFFFF) as i16 as i32;
-            let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
-
-            if rect_contains(RECT_CLOSE, x, y) {
-                unsafe { DestroyWindow(hwnd) };
-                return 0;
+            let control = control_at(hwnd, point(lparam));
+            with_app(|app| {
+                app.pressed = control;
+                app.keyboard = false;
+            });
+            unsafe { SetCapture(hwnd) };
+            redraw(hwnd);
+        }
+        WM_LBUTTONUP => {
+            unsafe { ReleaseCapture() };
+            let pressed = with_app(|app| app.pressed.take());
+            if let Some(control) = pressed
+                && control_at(hwnd, point(lparam)) == pressed
+            {
+                activate(hwnd, control);
             }
-
-            let stage = STATE.lock().unwrap().as_ref().unwrap().stage;
-            match stage {
-                Stage::Ready => {
-                    if rect_contains(RECT_CB1, x, y) {
-                        if let Some(st) = STATE.lock().unwrap().as_mut() {
-                            st.create_desktop = !st.create_desktop;
-                        }
-                        unsafe { InvalidateRect(hwnd, null(), 0) };
-                        return 0;
-                    }
-                    if rect_contains(RECT_CB2, x, y) {
-                        if let Some(st) = STATE.lock().unwrap().as_mut() {
-                            st.launch_after = !st.launch_after;
-                        }
-                        unsafe { InvalidateRect(hwnd, null(), 0) };
-                        return 0;
-                    }
-                    if rect_contains(RECT_CANCEL, x, y) {
-                        unsafe { DestroyWindow(hwnd) };
-                        return 0;
-                    }
-                    if rect_contains(RECT_PRIMARY, x, y) {
-                        start_install(hwnd);
-                        return 0;
-                    }
-                }
-                Stage::Done => {
-                    if rect_contains(RECT_CANCEL, x, y) {
-                        unsafe { DestroyWindow(hwnd) };
-                        return 0;
-                    }
-                    if rect_contains(RECT_PRIMARY, x, y) {
-                        let dir = STATE.lock().unwrap().as_ref().unwrap().install_dir.clone();
-                        let exe = dir.join("zivar-browser.exe");
-                        let _ = Command::new(&exe).current_dir(&dir).spawn();
-                        unsafe { DestroyWindow(hwnd) };
-                        return 0;
-                    }
-                }
-                Stage::Error => {
-                    if rect_contains(RECT_PRIMARY, x, y) {
-                        unsafe { DestroyWindow(hwnd) };
-                        return 0;
-                    }
-                }
-                Stage::Installing => {}
+        }
+        WM_KEYDOWN => match wparam as u16 {
+            VK_ESCAPE => close(hwnd),
+            VK_TAB => {
+                let back = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
+                with_app(|app| app.move_focus(back));
+                redraw(hwnd);
             }
-
-            if y <= 46 {
-                unsafe {
-                    ReleaseCapture();
-                    SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as WPARAM, 0);
+            VK_RETURN | VK_SPACE => {
+                let control = with_app(|app| {
+                    let control = if app.keyboard { app.focus } else { Control::Primary };
+                    app.controls.iter().any(|(c, _)| *c == control).then_some(control)
+                });
+                // Holding the key down must not press the next screen's button too.
+                if let Some(control) = control
+                    && lparam & (1 << 30) == 0
+                {
+                    activate(hwnd, control);
                 }
             }
-            0
+            _ => {}
+        },
+        WM_PROGRESS => with_app(|app| app.reached = wparam as f32 / 100.0),
+        WM_FINISHED => {
+            let outcome = unsafe { Box::from_raw(lparam as *mut Outcome) };
+            with_app(|app| app.outcome = Some(*outcome));
         }
-        WM_PAINT => {
-            unsafe {
-                let mut ps: PAINTSTRUCT = core::mem::zeroed();
-                let hdc = BeginPaint(hwnd, &mut ps);
-                let mem_dc = CreateCompatibleDC(hdc);
-                let mem_bmp = CreateCompatibleBitmap(hdc, WIN_W, WIN_H);
-                let old_bmp = SelectObject(mem_dc, mem_bmp);
-
-                // Base background
-                let full_r = RECT {
-                    left: 0,
-                    top: 0,
-                    right: WIN_W,
-                    bottom: WIN_H,
-                };
-                let bg_b = CreateSolidBrush(COL_BG);
-                FillRect(mem_dc, &full_r, bg_b);
-                DeleteObject(bg_b);
-
-                // Header bar
-                let hdr_r = RECT {
-                    left: 0,
-                    top: 0,
-                    right: WIN_W,
-                    bottom: 44,
-                };
-                let hdr_b = CreateSolidBrush(COL_HEADER);
-                FillRect(mem_dc, &hdr_r, hdr_b);
-                DeleteObject(hdr_b);
-
-                // Header separator line
-                let sep_pen = CreatePen(PS_SOLID, 1, COL_BORDER);
-                let old_sp = SelectObject(mem_dc, sep_pen);
-                MoveToEx(mem_dc, 0, 44, null_mut());
-                LineTo(mem_dc, WIN_W, 44);
-                SelectObject(mem_dc, old_sp);
-                DeleteObject(sep_pen);
-
-                let f_brand = create_font(13, FW_SEMIBOLD as i32);
-                let f_title = create_font(22, FW_BOLD as i32);
-                let f_body = create_font(13, FW_NORMAL as i32);
-                let f_small = create_font(12, FW_NORMAL as i32);
-                let f_btn = create_font(13, FW_SEMIBOLD as i32);
-
-                // Small icon in header + larger hero icon
-                let hinst = GetModuleHandleW(null());
-                let icon_sm = LoadImageW(hinst, 1 as *const u16, IMAGE_ICON, 18, 18, LR_SHARED);
-                let icon_lg = LoadImageW(hinst, 1 as *const u16, IMAGE_ICON, 48, 48, LR_SHARED);
-                if !icon_sm.is_null() {
-                    DrawIconEx(mem_dc, 16, 13, icon_sm, 18, 18, 0, null_mut(), DI_NORMAL);
-                }
-                draw_text(
-                    mem_dc,
-                    "Zivar Browser Setup",
-                    RECT {
-                        left: 42,
-                        top: 0,
-                        right: 260,
-                        bottom: 44,
-                    },
-                    COL_TEXT,
-                    f_brand,
-                    DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-                );
-
-                // Snapshot state
-                let st = STATE.lock().unwrap();
-                let st = st.as_ref().unwrap();
-
-                // Close button
-                if st.hover_close {
-                    draw_rounded_box(mem_dc, RECT_CLOSE, COL_DANGER, COL_DANGER, 8);
-                }
-                draw_text(
-                    mem_dc,
-                    "×",
-                    RECT_CLOSE,
-                    if st.hover_close { COL_TEXT } else { COL_MUTED },
-                    f_title,
-                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-                );
-
-                // Hero icon & heading
-                if !icon_lg.is_null() {
-                    DrawIconEx(mem_dc, 28, 66, icon_lg, 48, 48, 0, null_mut(), DI_NORMAL);
-                }
-
-                let heading = match st.stage {
-                    Stage::Ready => "Install Zivar Browser",
-                    Stage::Installing => "Installing Zivar Browser...",
-                    Stage::Done => "Zivar Browser Installed",
-                    Stage::Error => "Installation Failed",
-                };
-                let subtitle = match st.stage {
-                    Stage::Ready => "Fast, private multi-session desktop browser powered by Rust & WebView2.",
-                    Stage::Installing => "Please wait a moment while Zivar Browser is set up on your PC.",
-                    Stage::Done => "Shortcuts created and registered in Windows Apps.",
-                    Stage::Error => "An error occurred while writing files.",
-                };
-
-                draw_text(
-                    mem_dc,
-                    heading,
-                    RECT {
-                        left: 90,
-                        top: 64,
-                        right: WIN_W - 24,
-                        bottom: 94,
-                    },
-                    COL_TEXT,
-                    f_title,
-                    DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-                );
-                draw_text(
-                    mem_dc,
-                    subtitle,
-                    RECT {
-                        left: 90,
-                        top: 94,
-                        right: WIN_W - 24,
-                        bottom: 132,
-                    },
-                    COL_MUTED,
-                    f_body,
-                    DT_LEFT | DT_WORDBREAK,
-                );
-
-                match st.stage {
-                    Stage::Ready => {
-                        // Install path pill card
-                        let path_r = RECT {
-                            left: 28,
-                            top: 142,
-                            right: WIN_W - 28,
-                            bottom: 180,
-                        };
-                        draw_rounded_box(mem_dc, path_r, COL_CARD, COL_BORDER, 8);
-                        let path_str = format!("Folder:  {}", st.install_dir.to_string_lossy());
-                        draw_text(
-                            mem_dc,
-                            &path_str,
-                            RECT {
-                                left: 40,
-                                top: 142,
-                                right: WIN_W - 40,
-                                bottom: 180,
-                            },
-                            COL_MUTED,
-                            f_small,
-                            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-                        );
-
-                        draw_checkbox(
-                            mem_dc,
-                            RECT_CB1,
-                            st.create_desktop,
-                            st.hover_cb1,
-                            "Create Desktop shortcut",
-                            f_body,
-                        );
-                        draw_checkbox(
-                            mem_dc,
-                            RECT_CB2,
-                            st.launch_after,
-                            st.hover_cb2,
-                            "Launch Zivar Browser after install",
-                            f_body,
-                        );
-
-                        // Cancel button
-                        draw_rounded_box(
-                            mem_dc,
-                            RECT_CANCEL,
-                            if st.hover_cancel { COL_HOVER } else { COL_CARD },
-                            COL_BORDER,
-                            8,
-                        );
-                        draw_text(
-                            mem_dc,
-                            "Cancel",
-                            RECT_CANCEL,
-                            COL_TEXT,
-                            f_btn,
-                            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-                        );
-
-                        // Install button
-                        let p_col = if st.hover_primary {
-                            COL_ACCENT_HOV
-                        } else {
-                            COL_ACCENT
-                        };
-                        draw_rounded_box(mem_dc, RECT_PRIMARY, p_col, p_col, 8);
-                        draw_text(
-                            mem_dc,
-                            "Install",
-                            RECT_PRIMARY,
-                            rgb(20, 20, 22),
-                            f_btn,
-                            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-                        );
-                    }
-                    Stage::Installing => {
-                        let track_r = RECT {
-                            left: 28,
-                            top: 168,
-                            right: WIN_W - 28,
-                            bottom: 180,
-                        };
-                        draw_rounded_box(mem_dc, track_r, COL_CARD, COL_BORDER, 8);
-
-                        let fill_w = ((WIN_W - 56) * st.progress.clamp(4, 100)) / 100;
-                        let fill_r = RECT {
-                            left: 28,
-                            top: 168,
-                            right: 28 + fill_w,
-                            bottom: 180,
-                        };
-                        draw_rounded_box(mem_dc, fill_r, COL_ACCENT, COL_ACCENT, 8);
-
-                        let pct_txt = format!("{}%  —  {}", st.progress, st.status);
-                        draw_text(
-                            mem_dc,
-                            &pct_txt,
-                            RECT {
-                                left: 28,
-                                top: 192,
-                                right: WIN_W - 28,
-                                bottom: 218,
-                            },
-                            COL_MUTED,
-                            f_body,
-                            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-                        );
-                    }
-                    Stage::Done => {
-                        let done_r = RECT {
-                            left: 28,
-                            top: 150,
-                            right: WIN_W - 28,
-                            bottom: 204,
-                        };
-                        draw_rounded_box(mem_dc, done_r, COL_CARD, COL_SUCCESS, 10);
-                        draw_text(
-                            mem_dc,
-                            "✓  Installation complete! Zivar Browser is ready.",
-                            RECT {
-                                left: 44,
-                                top: 150,
-                                right: WIN_W - 44,
-                                bottom: 204,
-                            },
-                            COL_TEXT,
-                            f_brand,
-                            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-                        );
-
-                        draw_rounded_box(
-                            mem_dc,
-                            RECT_CANCEL,
-                            if st.hover_cancel { COL_HOVER } else { COL_CARD },
-                            COL_BORDER,
-                            8,
-                        );
-                        draw_text(
-                            mem_dc,
-                            "Close",
-                            RECT_CANCEL,
-                            COL_TEXT,
-                            f_btn,
-                            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-                        );
-
-                        let p_col = if st.hover_primary {
-                            COL_ACCENT_HOV
-                        } else {
-                            COL_ACCENT
-                        };
-                        draw_rounded_box(mem_dc, RECT_PRIMARY, p_col, p_col, 8);
-                        draw_text(
-                            mem_dc,
-                            "Launch",
-                            RECT_PRIMARY,
-                            rgb(10, 16, 24),
-                            f_btn,
-                            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-                        );
-                    }
-                    Stage::Error => {
-                        let err_r = RECT {
-                            left: 28,
-                            top: 150,
-                            right: WIN_W - 28,
-                            bottom: 224,
-                        };
-                        draw_rounded_box(mem_dc, err_r, COL_CARD, COL_DANGER, 10);
-                        draw_text(
-                            mem_dc,
-                            &st.status,
-                            RECT {
-                                left: 42,
-                                top: 160,
-                                right: WIN_W - 42,
-                                bottom: 214,
-                            },
-                            COL_TEXT,
-                            f_small,
-                            DT_LEFT | DT_WORDBREAK,
-                        );
-
-                        draw_rounded_box(
-                            mem_dc,
-                            RECT_PRIMARY,
-                            if st.hover_primary { COL_HOVER } else { COL_CARD },
-                            COL_BORDER,
-                            8,
-                        );
-                        draw_text(
-                            mem_dc,
-                            "Close",
-                            RECT_PRIMARY,
-                            COL_TEXT,
-                            f_btn,
-                            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-                        );
-                    }
-                }
-
-                // Footer version note
-                draw_text(
-                    mem_dc,
-                    "v0.3.1 · x64 Windows",
-                    RECT {
-                        left: 28,
-                        top: WIN_H - 48,
-                        right: 220,
-                        bottom: WIN_H - 22,
-                    },
-                    COL_MUTED,
-                    f_small,
-                    DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-                );
-
-                // Subtle 1px outer frame border
-                let frame_pen = CreatePen(PS_SOLID, 1, COL_BORDER);
-                let old_fp = SelectObject(mem_dc, frame_pen);
-                let pts = [
-                    POINT { x: 0, y: 0 },
-                    POINT { x: WIN_W - 1, y: 0 },
-                    POINT { x: WIN_W - 1, y: WIN_H - 1 },
-                    POINT { x: 0, y: WIN_H - 1 },
-                    POINT { x: 0, y: 0 },
-                ];
-                MoveToEx(mem_dc, pts[0].x, pts[0].y, null_mut());
-                for p in &pts[1..] {
-                    LineTo(mem_dc, p.x, p.y);
-                }
-                SelectObject(mem_dc, old_fp);
-                DeleteObject(frame_pen);
-
-                DeleteObject(f_brand);
-                DeleteObject(f_title);
-                DeleteObject(f_body);
-                DeleteObject(f_small);
-                DeleteObject(f_btn);
-
-                BitBlt(hdc, 0, 0, WIN_W, WIN_H, mem_dc, 0, 0, SRCCOPY);
-                SelectObject(mem_dc, old_bmp);
-                DeleteObject(mem_bmp);
-                DeleteDC(mem_dc);
-                EndPaint(hwnd, &ps);
-            }
-            0
-        }
-        WM_CLOSE => {
-            unsafe { DestroyWindow(hwnd) };
-            0
-        }
-        WM_DESTROY => {
-            unsafe { PostQuitMessage(0) };
-            0
-        }
-        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+        WM_TIMER => animate(hwnd),
+        WM_DPICHANGED => unsafe {
+            let area = &*(lparam as *const RECT);
+            SetWindowPos(
+                hwnd, null_mut(), area.left, area.top,
+                area.right - area.left, area.bottom - area.top, SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            redraw(hwnd);
+        },
+        WM_CLOSE => close(hwnd),
+        WM_DESTROY => unsafe { PostQuitMessage(0) },
+        _ => return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
+    0
 }
 
-fn main() {
-    *STATE.lock().unwrap() = Some(InstallerState {
-        stage: Stage::Ready,
-        progress: 0,
-        status: String::new(),
-        install_dir: default_install_dir(),
-        create_desktop: true,
-        launch_after: true,
-        hover_close: false,
-        hover_primary: false,
-        hover_cancel: false,
-        hover_cb1: false,
-        hover_cb2: false,
-    });
-
+fn open_window() {
     unsafe {
-        let hinst = GetModuleHandleW(null());
-        let cls_name = to_wide("ZivarBrowserSetupClass");
-        let win_title = to_wide("Zivar Browser Setup");
-
-        let icon = LoadImageW(
-            hinst,
-            1 as *const u16,
-            IMAGE_ICON,
-            0,
-            0,
-            LR_DEFAULTSIZE | LR_SHARED,
-        );
-
-        let wc = WNDCLASSW {
-            style: CS_HREDRAW | CS_VREDRAW,
-            lpfnWndProc: Some(wnd_proc),
+        let instance = GetModuleHandleW(null());
+        let class = to_wide("ZivarBrowserSetup");
+        let title = to_wide("Zivar Browser Setup");
+        let icon = LoadImageW(instance, 1 as *const u16, IMAGE_ICON, 0, 0, LR_DEFAULTSIZE | LR_SHARED);
+        RegisterClassW(&WNDCLASSW {
+            style: CS_DROPSHADOW,
+            lpfnWndProc: Some(window_proc),
             cbClsExtra: 0,
             cbWndExtra: 0,
-            hInstance: hinst,
+            hInstance: instance,
             hIcon: icon,
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
             hbrBackground: null_mut(),
             lpszMenuName: null(),
-            lpszClassName: cls_name.as_ptr(),
-        };
-        RegisterClassW(&wc);
-
-        let screen_w = GetSystemMetrics(SM_CXSCREEN);
-        let screen_h = GetSystemMetrics(SM_CYSCREEN);
-        let x = (screen_w - WIN_W) / 2;
-        let y = (screen_h - WIN_H) / 2;
-
+            lpszClassName: class.as_ptr(),
+        });
         let hwnd = CreateWindowExW(
-            0,
-            cls_name.as_ptr(),
-            win_title.as_ptr(),
-            WS_POPUP | WS_VISIBLE,
-            x,
-            y,
-            WIN_W,
-            WIN_H,
-            null_mut(),
-            null_mut(),
-            hinst,
-            null(),
+            WS_EX_APPWINDOW, class.as_ptr(), title.as_ptr(),
+            WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX,
+            0, 0, WIDTH as i32, HEIGHT as i32,
+            null_mut(), null_mut(), instance, null(),
         );
-
         if hwnd.is_null() {
             return;
         }
 
-        // Enable Windows 11 rounded corners if supported
-        let corner_pref: u32 = 2; // DWMWCP_ROUND
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
-            &corner_pref as *const u32 as *const core::ffi::c_void,
-            core::mem::size_of::<u32>() as u32,
+        let scale = scale(hwnd);
+        let (width, height) = ((WIDTH * scale).round() as i32, (HEIGHT * scale).round() as i32);
+        let mut screen = RECT::default();
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, (&raw mut screen).cast(), 0);
+        SetWindowPos(
+            hwnd, null_mut(),
+            (screen.left + screen.right - width) / 2, (screen.top + screen.bottom - height) / 2,
+            width, height, SWP_NOZORDER,
         );
 
-        let mut msg: MSG = core::mem::zeroed();
+        // Windows 11 only; older versions ignore both.
+        for (attribute, value) in [
+            (DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND as u32),
+            (DWMWA_BORDER_COLOR, 0x0042_3124),
+        ] {
+            DwmSetWindowAttribute(hwnd, attribute as u32, (&raw const value).cast(), 4);
+        }
+        ShowWindow(hwnd, SW_SHOWNORMAL);
+        SetForegroundWindow(hwnd);
+
+        let mut msg = MSG::default();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-            TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+    }
+}
+
+fn main() {
+    let task = if setup::runs_as_uninstaller() {
+        Task::Remove
+    } else if setup::browser_path().exists() {
+        Task::Update
+    } else {
+        Task::Install
+    };
+
+    let quiet = std::env::args().any(|arg| arg.eq_ignore_ascii_case("/quiet"));
+    let removed = if quiet {
+        let text = text::current();
+        let result = match task {
+            Task::Remove => setup::uninstall(text, &|_| {}),
+            Task::Install | Task::Update => {
+                let desktop = task == Task::Install || setup::desktop_shortcut_exists();
+                setup::install(desktop, text, &|_| {}).map(|_| ())
+            }
+        };
+        if result.is_err() {
+            exit(1);
+        }
+        task == Task::Remove
+    } else {
+        start_gdiplus();
+        APP.set(Some(App::new(task)));
+        open_window();
+        with_app(|app| app.task == Task::Remove && matches!(app.stage, Stage::Done(_)))
+    };
+    if removed {
+        setup::remove_self();
     }
 }

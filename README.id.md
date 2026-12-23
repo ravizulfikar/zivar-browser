@@ -103,7 +103,7 @@ Membutuhkan Rust toolchain (`cargo`) di Windows x64:
 # Build ZIVAR Browser (release)
 cargo build --release
 
-# Build standalone installer (menghasilkan dist/ZivarBrowserSetup.exe)
+# Build installer (menghasilkan installer/target/release/ZivarBrowserSetup.exe)
 Copy-Item target\release\rust-browser.exe target\release\zivar-browser.exe -Force
 cd installer
 cargo build --release
