@@ -1,4 +1,5 @@
 /target/
+/installer/target/
 .cargo/config.toml
 *.enc
 .rust-browser-data.json
