@@ -3994,6 +3994,13 @@
       urlInput.select();
     };
 
+    // Opens the drawer on one panel. Used by Ctrl+H, Ctrl+J and other shortcuts.
+    window.openPanel = function (panel) {
+      const tab = document.querySelector(`[data-panel="${panel}"]`);
+      if (!isDrawerOpen) toggleDrawer(true);
+      if (tab) tab.click();
+    };
+
     window.openFindBar = function () {
       toggleFindBar(true);
     };

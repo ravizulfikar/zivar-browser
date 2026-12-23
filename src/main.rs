@@ -2123,6 +2123,9 @@ fn main() -> wry::Result<()> {
                                     tab.url = url;
                                 }
                             }
+                            if tab.title == "Loading..." {
+                                tab.title.clone_from(&tab.url);
+                            }
                             inject_matching_userscripts(tab, &data.userscripts);
                             sync_net_config(&tab.webview, &data.mock_rules, &extra_ui.net_throttle);
                             sync_passkey_config(
@@ -2883,7 +2886,7 @@ fn main() -> wry::Result<()> {
                             tab_order.remove(idx);
                             let mut opener = None;
                             if let Some(removed) = tabs.remove(&id) {
-                                if !removed.incognito && removed.url != NEWTAB_URL {
+                                if !removed.incognito && removed.has_page && removed.url != NEWTAB_URL {
                                     closed_tabs.push(removed.session());
                                 }
                                 let _ = removed.webview.set_visible(false);
@@ -2935,6 +2938,9 @@ fn main() -> wry::Result<()> {
                                 }
                             } else if let Some(next) = next.filter(|_| active_tab == id) {
                                 active_tab = next;
+                                if split_tab == Some(next) {
+                                    split_tab = None;
+                                }
                                 // Wakes the tab if it sleeps, and shows it.
                                 send!(IpcCommand::SwitchTab { id: next });
                             }
@@ -4547,7 +4553,7 @@ fn main() -> wry::Result<()> {
                         for tid in to_close {
                             tab_order.retain(|&x| x != tid);
                             if let Some(removed) = tabs.remove(&tid) {
-                                if !removed.incognito && removed.url != NEWTAB_URL {
+                                if !removed.incognito && removed.has_page && removed.url != NEWTAB_URL {
                                     closed_tabs.push(removed.session());
                                 }
                                 let _ = removed.webview.set_visible(false);
