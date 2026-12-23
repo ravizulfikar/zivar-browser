@@ -944,6 +944,37 @@ fn apply_layout(
     set_webview_low_memory(chrome_webview);
 }
 
+/// Whether containers can share the normal tabs' WebView2 processes, each in its own profile.
+/// On a runtime without profile support wry ignores the profile name, which would mix the
+/// container's cookies with those of normal tabs, so containers keep their own data folder there.
+#[cfg(target_os = "windows")]
+fn container_profiles_supported() -> bool {
+    static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SUPPORTED.get_or_init(|| {
+        wry::webview_version().is_ok_and(|v| storage::runtime_supports_profiles(&v))
+    })
+}
+
+#[cfg(not(target_os = "windows"))]
+fn container_profiles_supported() -> bool {
+    false
+}
+
+/// Picks the web context and WebView2 profile that keep a container's cookies and logins apart.
+fn container_context<'a>(
+    name: &str,
+    normal_ctx: &'a mut WebContext,
+    container_contexts: &'a mut HashMap<String, WebContext>,
+) -> (&'a mut WebContext, Option<String>) {
+    if container_profiles_supported() {
+        return (normal_ctx, Some(storage::container_profile_name(name)));
+    }
+    let ctx = container_contexts
+        .entry(name.to_string())
+        .or_insert_with(|| WebContext::new(Some(storage::container_data_dir(name))));
+    (ctx, None)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn create_tab(
     id: u32,
@@ -957,6 +988,7 @@ fn create_tab(
     force_dark: bool,
     next_download_id: &Arc<std::sync::atomic::AtomicU32>,
     user_agent: &str,
+    container_profile: Option<&str>,
 ) -> wry::Result<Tab> {
     let title_proxy = proxy.clone();
     let nav_proxy = proxy.clone();
@@ -1107,7 +1139,12 @@ fn create_tab(
         builder = builder
             .with_browser_accelerator_keys(false)
             .with_additional_browser_args(WEBVIEW2_ECO_ARGS);
+        if let Some(profile) = container_profile {
+            builder = builder.with_profile_name(profile);
+        }
     }
+    #[cfg(not(target_os = "windows"))]
+    let _ = container_profile;
 
     let webview = builder.build_as_child(window)?;
     attach_windows_hotkeys(&webview, proxy);
@@ -1584,6 +1621,7 @@ fn main() -> wry::Result<()> {
             data.settings.force_dark_mode,
             &next_download_id,
             &data.settings.user_agent,
+            None,
         ) {
             if idx == 0 {
                 active_tab = id;
@@ -2075,6 +2113,7 @@ fn main() -> wry::Result<()> {
                         data.settings.force_dark_mode,
                         &next_download_id,
                         &data.settings.user_agent,
+                        None,
                     ) {
                         tab.workspace = active_workspace.clone();
                         tabs.insert(id, tab);
@@ -2241,6 +2280,7 @@ fn main() -> wry::Result<()> {
                             data.settings.force_dark_mode,
                             &next_download_id,
                             &data.settings.user_agent,
+                            None,
                         ) {
                             tab.workspace = active_workspace.clone();
                             tabs.insert(id, tab);
@@ -2392,6 +2432,7 @@ fn main() -> wry::Result<()> {
                                     data.settings.force_dark_mode,
                                     &next_download_id,
                                     &data.settings.user_agent,
+                                    None,
                                 ) {
                                     tab.workspace = active_workspace.clone();
                                     tabs.insert(new_id, tab);
@@ -2453,6 +2494,7 @@ fn main() -> wry::Result<()> {
                                 data.settings.force_dark_mode,
                                 &next_download_id,
                                 &data.settings.user_agent,
+                                None,
                             ) {
                                 tab.workspace = active_workspace.clone();
                                 tabs.insert(id, tab);
@@ -2617,6 +2659,7 @@ fn main() -> wry::Result<()> {
                                 data.settings.force_dark_mode,
                                 &next_download_id,
                                 &data.settings.user_agent,
+                                None,
                             ) {
                                 tab.workspace = active_workspace.clone();
                                 tabs.insert(new_id, tab);
@@ -3092,6 +3135,7 @@ fn main() -> wry::Result<()> {
                                     data.settings.force_dark_mode,
                                     &next_download_id,
                                     &data.settings.user_agent,
+                                    None,
                                 ) {
                                     tab.workspace = active_workspace.clone();
                                     tabs.insert(new_id, tab);
@@ -3154,6 +3198,7 @@ fn main() -> wry::Result<()> {
                                 data.settings.force_dark_mode,
                                 &next_download_id,
                                 &data.settings.user_agent,
+                                None,
                             ) {
                                 tab.workspace = active_workspace.clone();
                                 tabs.insert(new_id, tab);
@@ -3699,9 +3744,8 @@ fn main() -> wry::Result<()> {
                             .as_deref()
                             .map(|u| normalize_url(u, &data.settings.search_engine))
                             .unwrap_or_else(|| NEWTAB_URL.to_string());
-                        let ctx = container_contexts
-                            .entry(container.clone())
-                            .or_insert_with(|| WebContext::new(Some(storage::container_data_dir(&container))));
+                        let (ctx, profile) =
+                            container_context(&container, &mut normal_ctx, &mut container_contexts);
                         let id = next_tab_id;
                         next_tab_id += 1;
                         let sz = window.inner_size().to_logical::<f64>(window.scale_factor());
@@ -3725,6 +3769,7 @@ fn main() -> wry::Result<()> {
                             data.settings.force_dark_mode,
                             &next_download_id,
                             &data.settings.user_agent,
+                            profile.as_deref(),
                         ) {
                             tab.workspace = active_workspace.clone();
                             tab.container = Some(container);
@@ -3833,14 +3878,12 @@ fn main() -> wry::Result<()> {
                                 split_tab.is_some(),
                                 &viewport_preset,
                             );
-                            let ctx = if let Some(ref cname) = ctr {
-                                container_contexts.entry(cname.clone()).or_insert_with(|| {
-                                    WebContext::new(Some(storage::container_data_dir(cname)))
-                                })
+                            let (ctx, profile) = if let Some(ref cname) = ctr {
+                                container_context(cname, &mut normal_ctx, &mut container_contexts)
                             } else if incog {
-                                &mut incognito_ctx
+                                (&mut incognito_ctx, None)
                             } else {
-                                &mut normal_ctx
+                                (&mut normal_ctx, None)
                             };
                             if let Ok(mut tab) = create_tab(
                                 new_id,
@@ -3854,6 +3897,7 @@ fn main() -> wry::Result<()> {
                                 data.settings.force_dark_mode,
                                 &next_download_id,
                                 &data.settings.user_agent,
+                                profile.as_deref(),
                             ) {
                                 tab.workspace = ws;
                                 tab.container = ctr;

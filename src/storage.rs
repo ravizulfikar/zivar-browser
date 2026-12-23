@@ -243,6 +243,35 @@ pub fn container_data_dir(name: &str) -> PathBuf {
     dir
 }
 
+/// WebView2 profile that holds a container's cookies and logins. Profile names only allow a few
+/// ASCII characters and ignore case, so the hash keeps "Work", "work" and "Wörk" apart.
+#[cfg(any(target_os = "windows", test))]
+pub fn container_profile_name(name: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let readable: String = name
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .take(24)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let hash: String = Sha256::digest(name.as_bytes())
+        .iter()
+        .take(8)
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("container-{readable}-{hash}")
+}
+
+/// Every WebView2 Runtime from version 110 on has profiles; they arrived shortly before it.
+#[cfg(any(target_os = "windows", test))]
+pub fn runtime_supports_profiles(version: &str) -> bool {
+    version
+        .split('.')
+        .next()
+        .and_then(|major| major.parse::<u32>().ok())
+        .is_some_and(|major| major >= 110)
+}
+
 pub fn incognito_data_dir() -> PathBuf {
     let ts = now_secs();
     let dir = std::env::temp_dir().join(format!("rust-browser-incognito-{ts}"));
@@ -303,5 +332,37 @@ pub fn record_history(data: &mut PersistedData, title: String, url: String) {
     );
     if data.history.len() > MAX_HISTORY {
         data.history.truncate(MAX_HISTORY);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn container_profile_names_are_valid_and_stable() {
+        for name in ["Work", "Klien A / B", "日本語", "", &"x".repeat(200)] {
+            let profile = container_profile_name(name);
+            assert_eq!(profile, container_profile_name(name));
+            assert!(profile.len() <= 64, "{profile}");
+            assert!(profile.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'), "{profile}");
+        }
+    }
+
+    #[test]
+    fn similar_container_names_get_separate_profiles() {
+        let names = ["Work", "work", "Work 1", "Work_1", "Kerja é", "Kerja ü", "日本", "中国"];
+        let profiles: std::collections::HashSet<String> = names
+            .iter()
+            .map(|n| container_profile_name(n).to_ascii_lowercase())
+            .collect();
+        assert_eq!(profiles.len(), names.len());
+    }
+
+    #[test]
+    fn profiles_need_a_recent_runtime() {
+        assert!(runtime_supports_profiles("143.0.3650.96"));
+        assert!(!runtime_supports_profiles("101.0.1210.39"));
+        assert!(!runtime_supports_profiles("unknown"));
     }
 }
