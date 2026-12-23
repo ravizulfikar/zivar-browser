@@ -35,6 +35,9 @@ pub struct DownloadItem {
     /// Zero when the size is not known.
     #[serde(default)]
     pub total: u64,
+    /// Waits for the person to keep or discard a file that can harm the computer.
+    #[serde(default, skip_deserializing)]
+    pub needs_confirm: bool,
     #[serde(skip)]
     pub tab_id: u32,
     #[serde(skip)]

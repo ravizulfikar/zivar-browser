@@ -569,6 +569,7 @@ enum IpcCommand {
     OpenDownload { id: u32 },
     ShowDownload { id: u32 },
     CancelDownload { id: u32 },
+    KeepDownload { id: u32 },
     RemoveDownload { id: u32 },
     ClearDownloads,
     PickDownloadDir,
@@ -2604,6 +2605,7 @@ fn main() -> wry::Result<()> {
                                 state: downloads::ACTIVE.to_string(),
                                 received: 0,
                                 total: total.unwrap_or(0),
+                                needs_confirm: false,
                                 tab_id,
                                 incognito: tab.is_some_and(|t| t.incognito),
                             },
@@ -2625,8 +2627,16 @@ fn main() -> wry::Result<()> {
                             ));
                         }
                     }
+                    DownloadEvent::NeedsConfirm { id } => {
+                        if let Some(item) = downloads.iter_mut().find(|d| d.id == id) {
+                            item.needs_confirm = true;
+                            sync!();
+                            open_panel(&chrome_webview, "downloads");
+                        }
+                    }
                     DownloadEvent::Finished { id, state } => {
                         if let Some(item) = downloads.iter_mut().find(|d| d.id == id) {
+                            item.needs_confirm = false;
                             item.state = state.to_string();
                             if state == downloads::DONE {
                                 if let Ok(file) = std::fs::metadata(&item.path) {
@@ -3354,6 +3364,14 @@ fn main() -> wry::Result<()> {
                             let _ = id;
                             toast(&chrome_webview, "This system cannot cancel downloads");
                         }
+                    }
+                    IpcCommand::KeepDownload { id } => {
+                        #[cfg(target_os = "windows")]
+                        downloads::answer(id, true);
+                        if let Some(item) = downloads.iter_mut().find(|d| d.id == id) {
+                            item.needs_confirm = false;
+                        }
+                        sync!();
                     }
                     // Both only shorten the list. The files stay on disk.
                     IpcCommand::RemoveDownload { id } => {
