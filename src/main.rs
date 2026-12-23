@@ -1232,6 +1232,7 @@ fn apply_layout(
     let _ = chrome_webview.set_visible(!fullscreen);
     place_chrome(window, chrome_webview, chrome_r, chrome);
 
+    let opener = tabs.get(&active_tab).and_then(|t| t.opener);
     for (&id, tab) in tabs {
         if id == active_tab {
             resume_webview(&tab.webview, settings.eco_ram_mode);
@@ -1245,8 +1246,9 @@ fn apply_layout(
             }
         } else {
             let _ = tab.webview.set_visible(false);
-            // Suspending would cut off the sound or leave the page half loaded.
-            if settings.eco_ram_mode && !tab.audible && !tab.loading {
+            // Suspending would cut off the sound, leave the page half loaded, or keep a login
+            // window waiting for an answer from the page that opened it.
+            if settings.eco_ram_mode && !tab.audible && !tab.loading && Some(id) != opener {
                 suspend_webview(&tab.webview);
             } else {
                 set_webview_low_memory(&tab.webview);
@@ -2309,12 +2311,18 @@ fn main() -> wry::Result<()> {
                                 tab.title.clone_from(&tab.url);
                             }
                             inject_matching_userscripts(tab, &data.userscripts);
-                            sync_net_config(&tab.webview, &data.mock_rules, &extra_ui.net_throttle);
-                            sync_passkey_config(
-                                &tab.webview,
-                                data.settings.virtual_passkey_enabled,
-                                &data.passkeys,
-                            );
+                            // WebView2 counts every script run from here as a click by the person,
+                            // which lets pop-ups through, so only send settings that are in use.
+                            if !data.mock_rules.is_empty() || extra_ui.net_throttle != "online" {
+                                sync_net_config(
+                                    &tab.webview,
+                                    &data.mock_rules,
+                                    &extra_ui.net_throttle,
+                                );
+                            }
+                            if data.settings.virtual_passkey_enabled {
+                                sync_passkey_config(&tab.webview, true, &data.passkeys);
+                            }
                             if tab.muted {
                                 apply_tab_mute(&tab.webview, true);
                             }
@@ -2620,11 +2628,15 @@ fn main() -> wry::Result<()> {
                     }
                     if data.settings.eco_ram_mode {
                         let now = storage::now_secs();
+                        let opener = tabs.get(&active_tab).and_then(|t| t.opener);
                         for (&tid, tab) in tabs.iter_mut() {
                             let is_visible = tid == active_tab || Some(tid) == split_tab;
                             if is_visible {
                                 tab.last_active_at = now;
                                 set_webview_low_memory(&tab.webview);
+                            } else if Some(tid) == opener {
+                                // The active page may still need an answer from this one.
+                                tab.last_active_at = now;
                             } else if !tab.sleeping
                                 && !tab.pinned
                                 && !tab.audible
