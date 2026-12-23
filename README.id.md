@@ -83,7 +83,15 @@ Download dari [halaman release terbaru](https://github.com/ravizulfikar/zivar-br
 | `Ctrl+K` | Buka Command Palette |
 | `Ctrl+F` | Cari di Halaman |
 | `Ctrl+Shift+B` | Tampilkan / Sembunyikan Bookmarks Bar |
-| `Ctrl+Tab` | Pindah ke Tab Berikutnya |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Tab Berikutnya / Sebelumnya |
+| `Ctrl+1` – `Ctrl+8` / `Ctrl+9` | Buka Tab ke-1–8 / Tab Terakhir |
+| Klik Tengah / `Ctrl+Klik` pada tautan | Buka di Tab Latar Belakang |
+| `Ctrl+D` | Simpan Halaman ke Bookmark |
+| `Ctrl+H` / `Ctrl+J` | Riwayat / Unduhan |
+| `Ctrl+P` / `Ctrl+S` | Cetak / Simpan Halaman |
+| `Ctrl+Shift+R` | Muat Ulang Tanpa Cache |
+| `F3` / `Shift+F3` | Cari Berikutnya / Sebelumnya |
+| `F11` | Layar Penuh |
 | `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Zoom In / Out / Reset |
 | `F12` | Buka / Tutup Developer Tools |
 

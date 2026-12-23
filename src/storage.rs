@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::RwLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_HISTORY: usize = 500;
@@ -27,11 +28,42 @@ pub struct DownloadItem {
     pub filename: String,
     pub url: String,
     pub path: String,
-    pub status: String,
+    /// One of the states in `downloads`: active, done, failed or canceled.
+    pub state: String,
+    #[serde(default)]
+    pub received: u64,
+    /// Zero when the size is not known.
+    #[serde(default)]
+    pub total: u64,
+    #[serde(skip)]
+    pub tab_id: u32,
+    #[serde(skip)]
+    pub incognito: bool,
+}
+
+/// What it takes to open a tab again, after a restart or after closing it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionTab {
+    pub url: String,
+    pub title: String,
+    pub pinned: bool,
+    pub workspace: String,
+    pub container: Option<String>,
+    #[serde(default)]
+    pub active: bool,
 }
 
 fn default_search_engine() -> String {
     "google".to_string()
+}
+
+fn default_home_url() -> String {
+    crate::DEFAULT_HOME_URL.to_string()
+}
+
+fn default_startup() -> String {
+    "home".to_string()
 }
 
 fn default_true() -> bool {
@@ -58,6 +90,16 @@ pub struct AppSettings {
     pub eco_ram_mode: bool,
     #[serde(default = "default_search_engine")]
     pub search_engine: String,
+    #[serde(default = "default_home_url")]
+    pub home_url: String,
+    /// "home" opens the home page, "restore" brings back the tabs of the last session.
+    #[serde(default = "default_startup")]
+    pub startup: String,
+    #[serde(default = "default_true")]
+    pub block_popups: bool,
+    /// Empty for the system's own Downloads folder.
+    #[serde(default)]
+    pub download_dir: String,
 }
 
 impl Default for AppSettings {
@@ -74,6 +116,10 @@ impl Default for AppSettings {
             virtual_passkey_enabled: false,
             eco_ram_mode: true,
             search_engine: default_search_engine(),
+            home_url: default_home_url(),
+            startup: default_startup(),
+            block_popups: true,
+            download_dir: String::new(),
         }
     }
 }
@@ -146,7 +192,9 @@ pub struct PersistedData {
     #[serde(default)]
     pub history: Vec<HistoryEntry>,
     #[serde(default)]
-    pub session_tabs: Vec<String>,
+    pub session: Vec<SessionTab>,
+    #[serde(default)]
+    pub downloads: Vec<DownloadItem>,
     #[serde(default)]
     pub settings: AppSettings,
     #[serde(default)]
@@ -166,7 +214,8 @@ impl Default for PersistedData {
         Self {
             bookmarks: Vec::new(),
             history: Vec::new(),
-            session_tabs: Vec::new(),
+            session: Vec::new(),
+            downloads: Vec::new(),
             settings: AppSettings::default(),
             userscripts: Vec::new(),
             workspaces: default_workspaces(),
@@ -279,14 +328,43 @@ pub fn incognito_data_dir() -> PathBuf {
     dir
 }
 
+static CHOSEN_DOWNLOAD_DIR: RwLock<String> = RwLock::new(String::new());
+
+/// Sets the folder picked in the settings. An empty one goes back to the system's folder.
+pub fn set_downloads_dir(dir: &str) {
+    if let Ok(mut chosen) = CHOSEN_DOWNLOAD_DIR.write() {
+        *chosen = dir.to_string();
+    }
+}
+
 pub fn downloads_dir() -> PathBuf {
-    let base = std::env::var("USERPROFILE")
-        .or_else(|_| std::env::var("HOME"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| app_data_dir());
-    let dir = base.join("Downloads");
+    let chosen = CHOSEN_DOWNLOAD_DIR.read().map(|dir| dir.clone()).unwrap_or_default();
+    // A removed drive or folder must not make downloads fail.
+    if !chosen.is_empty() && PathBuf::from(&chosen).is_dir() {
+        return PathBuf::from(chosen);
+    }
+    let dir = system_downloads_dir().unwrap_or_else(|| {
+        std::env::var("USERPROFILE")
+            .or_else(|_| std::env::var("HOME"))
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| app_data_dir())
+            .join("Downloads")
+    });
     let _ = fs::create_dir_all(&dir);
     dir
+}
+
+/// The Downloads folder as Windows knows it, which people can move to another drive.
+#[cfg(target_os = "windows")]
+fn system_downloads_dir() -> Option<PathBuf> {
+    use windows::Win32::UI::Shell::{FOLDERID_Downloads, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+    let path = unsafe { SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_DEFAULT, None) }.ok()?;
+    Some(PathBuf::from(webview2_com::take_pwstr(path)))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn system_downloads_dir() -> Option<PathBuf> {
+    None
 }
 
 pub fn now_secs() -> u64 {
@@ -309,7 +387,11 @@ pub fn load_data() -> PersistedData {
 pub fn save_data(data: &PersistedData) {
     let path = data_file_path();
     if let Ok(json) = serde_json::to_string_pretty(data) {
-        let _ = fs::write(path, json);
+        // Writing beside the file first keeps the old data if the computer stops halfway.
+        let unfinished = path.with_extension("json.tmp");
+        if fs::write(&unfinished, json).is_ok() {
+            let _ = fs::rename(&unfinished, &path);
+        }
     }
 }
 
@@ -335,9 +417,43 @@ pub fn record_history(data: &mut PersistedData, title: String, url: String) {
     }
 }
 
+/// Fills in the title of the newest visit to `url`, which is known only after the page loads.
+pub fn set_history_title(data: &mut PersistedData, url: &str, title: &str) -> bool {
+    match data.history.iter_mut().take(20).find(|h| h.url == url) {
+        Some(entry) if entry.title != title => {
+            entry.title = title.to_string();
+            true
+        }
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn data_from_older_versions_still_loads() {
+        let old = r##"{"bookmarks":[{"title":"A","url":"https://a.id/"}],"history":[],
+            "sessionTabs":["https://a.id/"],"settings":{"theme":"dark","sidebarMode":false,
+            "sidebarCollapsed":false,"adblockEnabled":true,"userAgent":""}}"##;
+        let data: PersistedData = serde_json::from_str(old).unwrap();
+        assert_eq!(data.bookmarks.len(), 1);
+        assert_eq!(data.settings.startup, "home");
+        assert!(data.settings.block_popups);
+        assert!(data.session.is_empty() && data.downloads.is_empty());
+    }
+
+    #[test]
+    fn history_title_goes_to_its_own_page() {
+        let mut data = PersistedData::default();
+        record_history(&mut data, String::new(), "https://a.id/".into());
+        record_history(&mut data, String::new(), "https://b.id/".into());
+        assert!(set_history_title(&mut data, "https://a.id/", "A"));
+        assert!(!set_history_title(&mut data, "https://a.id/", "A"));
+        assert_eq!(data.history[0].title, "");
+        assert_eq!(data.history[1].title, "A");
+    }
 
     #[test]
     fn container_profile_names_are_valid_and_stable() {

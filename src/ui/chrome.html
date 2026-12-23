@@ -1379,6 +1379,40 @@
       margin-top: -5px;
     }
 
+    #history-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .list-day {
+      padding: 14px 16px 4px;
+      font-weight: 600;
+    }
+
+    progress {
+      display: block;
+      width: 100%;
+      height: 4px;
+      margin-top: 8px;
+      border-radius: 2px;
+      overflow: hidden;
+      appearance: none;
+      background: var(--border);
+    }
+
+    progress::-webkit-progress-bar {
+      background: var(--border);
+    }
+
+    progress::-webkit-progress-value {
+      background: var(--accent);
+    }
+
+    progress[hidden] {
+      display: none;
+    }
+
     .list-main {
       flex: 1;
       min-width: 0;
@@ -1921,6 +1955,9 @@
         <button class="icon-btn" id="qt-zoom-in" title="Zoom in (Ctrl++)" aria-label="Zoom in"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></button>
       </div>
       <button class="menu-item" role="menuitem" id="m-find"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.3-4.3"/></svg><span>Find in page</span><kbd>Ctrl+F</kbd></button>
+      <button class="menu-item" role="menuitem" id="m-print"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 9V4h10v5M7 18H4V9h16v9h-3M7 14h10v6H7z"/></svg><span>Print</span><kbd>Ctrl+P</kbd></button>
+      <button class="menu-item" role="menuitem" id="m-save"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l5 5v13H6zM14 3v5h5"/></svg><span>Save page</span><kbd>Ctrl+S</kbd></button>
+      <button class="menu-item" role="menuitem" id="m-full"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg><span>Full screen</span><kbd>F11</kbd></button>
       <button class="menu-item" role="menuitem" id="m-reader"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h6a3 3 0 0 1 3 3v12a2.5 2.5 0 0 0-2.5-2H3zM21 5h-6a3 3 0 0 0-3 3v12a2.5 2.5 0 0 1 2.5-2H21z"/></svg><span>Reader mode</span></button>
       <button class="menu-item" role="menuitem" id="m-forcedark"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4 6.8 6.8 0 0 0 20 14.5z"/></svg><span>Dark pages</span><em></em></button>
       <button class="menu-item" role="menuitem" id="m-split"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></svg><span>Split view</span><em></em></button>
@@ -2045,6 +2082,7 @@
       info: '<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 8v.01"/>',
       globe: '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c5 5 5 12 0 17M12 3.5c-5 5-5 12 0 17"/>',
       incognito: '<path d="M3 11h18M6 11l1.6-6h8.8L18 11"/><circle cx="7.5" cy="16.5" r="3"/><circle cx="16.5" cy="16.5" r="3"/><path d="M10.5 16h3"/>',
+      sound: '<path d="M11 5 6.5 9H3v6h3.5L11 19zM15.5 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/>',
       muted: '<path d="M11 5 6.5 9H3v6h3.5L11 19zM21 9.5l-5 5M16 9.5l5 5"/>',
       zivar: '<path d="M5 5h14L5 19h14" stroke="var(--accent)" stroke-width="3"/>',
     };
@@ -2256,6 +2294,9 @@
     onMenu("m-downloads", () => window.openPanel("downloads"));
     onMenu("m-vault", () => window.openPanel("vault"));
     onMenu("m-find", () => toggleFindBar(true));
+    onMenu("m-print", () => sendIpc({ type: "print" }));
+    onMenu("m-save", () => sendIpc({ type: "save_page" }));
+    onMenu("m-full", () => sendIpc({ type: "toggle_fullscreen" }));
     onMenu("m-reader", () => sendIpc({ type: "toggle_reader_mode" }));
     onMenu("m-forcedark", () => sendIpc({ type: "toggle_force_dark" }));
     onMenu("m-split", () => sendIpc({ type: "toggle_split" }));
@@ -3047,7 +3088,6 @@
       return JSON.stringify([
         currentPanel,
         rest,
-        currentPanel === "history" ? history : 0,
         currentPanel === "downloads" ? downloads : 0,
         currentPanel === "vault" ? appState.activeTabId : 0,
       ]);
@@ -3071,6 +3111,77 @@
         kEl.classList.add(entry.kind);
         r.lastChild.textContent = entry.message;
         logBox.appendChild(r);
+      }
+    }
+
+    let historyQuery = "";
+
+    function formatBytes(n) {
+      const units = ["B", "KB", "MB", "GB"];
+      let i = 0;
+      while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+      return (i === 0 ? n : n.toFixed(1)) + " " + units[i];
+    }
+
+    function describeDownload(d) {
+      if (d.state === "active") {
+        return d.total
+          ? `${formatBytes(d.received)} of ${formatBytes(d.total)} (${Math.min(100, Math.floor(d.received / d.total * 100))}%)`
+          : `${formatBytes(d.received)} so far`;
+      }
+      if (d.state === "done") return formatBytes(d.total);
+      return d.state === "canceled" ? "Canceled" : "Failed";
+    }
+
+    function updateDownloadRow(row, d) {
+      row.querySelector(".list-sub").textContent = describeDownload(d);
+      const bar = row.querySelector("progress");
+      bar.hidden = d.state !== "active";
+      if (d.total) { bar.max = d.total; bar.value = d.received; }
+    }
+
+    window.onDownloadProgress = function (id, received) {
+      const d = appState && appState.downloads.find((x) => x.id === id);
+      if (!d) return;
+      d.received = received;
+      const row = isDrawerOpen && currentPanel === "downloads" && drawerBody.querySelector(`[data-download="${id}"]`);
+      if (row) updateDownloadRow(row, d);
+    };
+
+    let drawnHistory = "";
+    function renderHistoryList(list, force) {
+      const newest = appState.history[0];
+      const sig = appState.history.length + (newest ? newest.url + newest.timestamp + newest.title : "");
+      if (!force && sig === drawnHistory) return;
+      drawnHistory = sig;
+      const q = historyQuery.trim().toLowerCase();
+      const found = appState.history.filter((h) => !q || (h.title + " " + h.url).toLowerCase().includes(q));
+      list.innerHTML = "";
+      if (!found.length) {
+        list.innerHTML = `<div class="list-sub">${q ? "No matching pages." : "No history yet."}</div>`;
+      }
+      let lastDay = "";
+      for (const h of found.slice(0, 200)) {
+        const when = new Date(h.timestamp * 1000);
+        const day = when.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+        if (day !== lastDay) {
+          lastDay = day;
+          const head = document.createElement("div");
+          head.className = "list-day";
+          head.textContent = day;
+          list.appendChild(head);
+        }
+        const row = document.createElement("div");
+        row.className = "list-row";
+        row.innerHTML = `<div class="list-main"><div class="list-title"></div><div class="list-sub"></div></div><button class="pill-btn">Remove</button>`;
+        row.querySelector(".list-title").textContent = h.title || h.url;
+        row.querySelector(".list-sub").textContent = when.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) + "  " + h.url;
+        row.querySelector(".list-main").addEventListener("click", () => {
+          sendIpc({ type: "navigate", url: h.url });
+          toggleDrawer(false);
+        });
+        row.querySelector("button").addEventListener("click", () => sendIpc({ type: "delete_history_entry", url: h.url, timestamp: h.timestamp }));
+        list.appendChild(row);
       }
     }
 
@@ -3894,39 +4005,50 @@
         }
       } else if (currentPanel === "history") {
         const topRow = document.createElement("div");
-        topRow.style.display = "flex";
-        topRow.style.justifyContent = "flex-end";
-        const clearBtn = document.createElement("button");
-        clearBtn.className = "pill-btn";
-        clearBtn.textContent = "Clear History";
-        clearBtn.addEventListener("click", () => sendIpc({ type: "clear_history" }));
-        topRow.appendChild(clearBtn);
-        drawerBody.appendChild(topRow);
-
-        for (const h of appState.history.slice(0, 60)) {
-          const row = document.createElement("div");
-          row.className = "list-row";
-          row.innerHTML = `<div class="list-main"><div class="list-title"></div><div class="list-sub"></div></div>`;
-          row.querySelector(".list-title").textContent = h.title || h.url;
-          row.querySelector(".list-sub").textContent = h.url;
-          row.querySelector(".list-main").addEventListener("click", () => {
-            sendIpc({ type: "navigate", url: h.url });
-            toggleDrawer(false);
-          });
-          drawerBody.appendChild(row);
-        }
+        topRow.style.cssText = "display:flex;gap:8px;";
+        topRow.innerHTML = `<input class="ua-input" type="text" placeholder="Search history" style="flex:1;" /><button class="pill-btn">Clear history</button>`;
+        const list = document.createElement("div");
+        list.id = "history-list";
+        const search = topRow.querySelector("input");
+        search.value = historyQuery;
+        search.addEventListener("input", () => { historyQuery = search.value; renderHistoryList(list, true); });
+        topRow.querySelector("button").addEventListener("click", () => sendIpc({ type: "clear_history" }));
+        drawerBody.append(topRow, list);
+        renderHistoryList(list, true);
       } else if (currentPanel === "downloads") {
         if (appState.downloads.length === 0) {
-          drawerBody.innerHTML = `<div class="list-sub">No downloads yet. Downloaded files save to your Downloads folder.</div>`;
+          drawerBody.innerHTML = `<div class="list-sub">No downloads yet.</div>`;
           return;
         }
+        const topRow = document.createElement("div");
+        topRow.style.cssText = "display:flex;justify-content:flex-end;";
+        topRow.innerHTML = `<button class="pill-btn" title="Files stay on your computer">Clear list</button>`;
+        topRow.querySelector("button").addEventListener("click", () => sendIpc({ type: "clear_downloads" }));
+        drawerBody.appendChild(topRow);
         for (const d of appState.downloads) {
           const row = document.createElement("div");
           row.className = "list-row";
-          row.innerHTML = `<div class="list-main"><div class="list-title"></div><div class="list-sub"></div></div><span class="cmd-badge"></span>`;
+          row.dataset.download = d.id;
+          row.innerHTML = `<div class="list-main"><div class="list-title"></div><div class="list-sub"></div><progress></progress></div>`;
           row.querySelector(".list-title").textContent = d.filename;
-          row.querySelector(".list-sub").textContent = d.path;
-          row.querySelector(".cmd-badge").textContent = d.status;
+          row.title = d.path;
+          updateDownloadRow(row, d);
+          const addButton = (label, type) => {
+            const btn = document.createElement("button");
+            btn.className = "pill-btn";
+            btn.textContent = label;
+            btn.addEventListener("click", () => sendIpc({ type, id: d.id }));
+            row.appendChild(btn);
+          };
+          if (d.state === "active") {
+            addButton("Cancel", "cancel_download");
+          } else {
+            if (d.state === "done") {
+              row.querySelector(".list-main").addEventListener("click", () => sendIpc({ type: "open_download", id: d.id }));
+              addButton("Show in folder", "show_download");
+            }
+            addButton("Remove", "remove_download");
+          }
           drawerBody.appendChild(row);
         }
       } else if (currentPanel === "vault") {
@@ -4043,6 +4165,35 @@
             </select>
           </div>
           <div class="setting-card">
+            <div><div class="list-title">On startup</div><div class="list-sub">Restored tabs load only when you open them</div></div>
+            <select id="startup-select">
+              <option value="home">Open the home page</option>
+              <option value="restore">Continue where you left off</option>
+            </select>
+          </div>
+          <div class="setting-card">
+            <div><div class="list-title">Home page</div><div class="list-sub">Leave empty for Google</div></div>
+            <div style="display:flex;gap:6px;">
+              <input class="ua-input" id="home-input" type="text" placeholder="https://www.google.com/" />
+              <button class="pill-btn primary" id="home-save-btn">Save</button>
+            </div>
+          </div>
+          <div class="setting-card">
+            <div><div class="list-title">Download folder</div><div class="list-sub" id="dl-dir"></div></div>
+            <div style="display:flex;gap:6px;">
+              <button class="pill-btn" id="dl-reset-btn">Reset</button>
+              <button class="pill-btn primary" id="dl-pick-btn">Change</button>
+            </div>
+          </div>
+          <div class="setting-card">
+            <div><div class="list-title">Block pop-ups</div><div class="list-sub">Blocks windows that open without a click</div></div>
+            <button class="switch" role="switch" aria-checked="${s.blockPopups}" id="popup-toggle"></button>
+          </div>
+          <div class="setting-card">
+            <div><div class="list-title">Clear browsing data</div><div class="list-sub">Removes history, cookies and cache, and signs you out of websites. Containers are not affected.</div></div>
+            <button class="pill-btn" id="clear-data-btn">Clear data</button>
+          </div>
+          <div class="setting-card">
             <div><div class="list-title">Bookmarks bar</div><div class="list-sub">Show bookmarks under the address bar (Ctrl+Shift+B)</div></div>
             <button class="switch" role="switch" aria-checked="${s.showBookmarksBar}" id="bmbar-toggle"></button>
           </div>
@@ -4084,6 +4235,29 @@
         const searchSel = document.getElementById("search-select");
         searchSel.value = s.searchEngine || "duckduckgo";
         searchSel.addEventListener("change", () => sendIpc({ type: "set_search_engine", engine: searchSel.value }));
+        const startupSel = document.getElementById("startup-select");
+        startupSel.value = s.startup;
+        startupSel.addEventListener("change", () => sendIpc({ type: "set_startup", mode: startupSel.value }));
+        const homeInput = document.getElementById("home-input");
+        homeInput.value = s.homeUrl || "";
+        const saveHome = () => { homeInput.blur(); sendIpc({ type: "set_home_url", url: homeInput.value.trim() }); };
+        homeInput.addEventListener("keydown", (e) => { if (e.key === "Enter") saveHome(); });
+        document.getElementById("home-save-btn").addEventListener("click", saveHome);
+        document.getElementById("dl-dir").textContent = s.downloadDir || "Your system's Downloads folder";
+        document.getElementById("dl-reset-btn").style.display = s.downloadDir ? "" : "none";
+        document.getElementById("dl-reset-btn").addEventListener("click", () => sendIpc({ type: "reset_download_dir" }));
+        document.getElementById("dl-pick-btn").addEventListener("click", () => sendIpc({ type: "pick_download_dir" }));
+        document.getElementById("popup-toggle").addEventListener("click", () => sendIpc({ type: "toggle_popup_blocker" }));
+        const clearDataBtn = document.getElementById("clear-data-btn");
+        clearDataBtn.addEventListener("click", () => {
+          if (clearDataBtn.dataset.sure) {
+            sendIpc({ type: "clear_browsing_data" });
+          } else {
+            // Signing out everywhere cannot be undone, so it takes a second click.
+            clearDataBtn.dataset.sure = "1";
+            clearDataBtn.textContent = "Click again to confirm";
+          }
+        });
         document.getElementById("bmbar-toggle").addEventListener("click", () => sendIpc({ type: "toggle_bookmarks_bar" }));
         document.getElementById("adblock-toggle").addEventListener("click", () => sendIpc({ type: "toggle_adblock" }));
         document.getElementById("notif-toggle").addEventListener("click", () => sendIpc({ type: "toggle_notifications" }));
@@ -4120,7 +4294,7 @@
     function createTabEl(id) {
       const el = document.createElement("div");
       el.innerHTML = `<span class="tab-icon"></span><span class="tab-title"></span>`
-        + `<button class="tab-badge" title="Unmute tab" aria-label="Unmute tab">${icon(ICONS.muted, 14)}</button>`
+        + `<button class="tab-badge"></button>`
         + `<button class="tab-close" title="Close tab (Ctrl+W)" aria-label="Close tab"><svg width="8" height="8" viewBox="0 0 10 10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="m1 1 8 8M9 1 1 9"/></svg></button>`;
       el.querySelector(".tab-badge").addEventListener("click", () => sendIpc({ type: "toggle_mute_tab", id }));
       el.querySelector(".tab-close").addEventListener("click", () => sendIpc({ type: "close_tab", id }));
@@ -4231,7 +4405,15 @@
         } else {
           setSiteIcon(iconEl, tab.url);
         }
-        el.children[2].style.display = tab.muted ? "" : "none";
+        const sound = tab.muted ? "muted" : tab.audible ? "sound" : "";
+        const soundEl = el.children[2];
+        soundEl.style.display = sound ? "" : "none";
+        if (sound && soundEl.dataset.icon !== sound) {
+          soundEl.dataset.icon = sound;
+          soundEl.innerHTML = icon(ICONS[sound], 14);
+          soundEl.title = sound === "muted" ? "Unmute tab" : "Mute tab";
+          soundEl.setAttribute("aria-label", soundEl.title);
+        }
         el.children[3].style.display = tab.pinned ? "none" : "";
       }
       updateTabDensity();
@@ -4298,10 +4480,12 @@
         if (poly) poly.setAttribute("fill", isBookmarked ? "currentColor" : "none");
       }
       downloadsBtn.style.display = state.downloads.length ? "" : "none";
+      downloadsBtn.classList.toggle("active", state.downloads.some((d) => d.state === "active"));
 
       if (isDrawerOpen) {
         if (panelSignature() !== drawnPanel) renderDrawer();
         else if (currentPanel === "developer") renderDevLogs();
+        else if (currentPanel === "history") renderHistoryList(document.getElementById("history-list"));
       }
       renderBookmarkBar();
       syncOverlaySize();

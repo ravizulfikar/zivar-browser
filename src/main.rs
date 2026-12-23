@@ -1,15 +1,20 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod adblock;
+mod downloads;
 mod import;
 mod storage;
+#[cfg(target_os = "windows")]
+mod tab_events;
 mod vault;
 
+use downloads::DownloadEvent;
 use qrcode::render::svg;
 use qrcode::QrCode;
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+#[cfg(not(target_os = "windows"))]
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -17,10 +22,10 @@ use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
-    window::{Icon, ResizeDirection, Window, WindowBuilder},
+    window::{Fullscreen, Icon, ResizeDirection, Window, WindowBuilder},
 };
 #[cfg(target_os = "windows")]
-use tao::platform::windows::WindowBuilderExtWindows;
+use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
 use url::Url;
 use wry::{
     dpi::{LogicalPosition, LogicalSize as WryLogicalSize, Position, Size},
@@ -30,12 +35,15 @@ use wry::{
 #[cfg(target_os = "windows")]
 use wry::{WebViewBuilderExtWindows, WebViewExtWindows};
 
+/// Set while a page or the whole window is in full screen, which hides the toolbar.
+static FULLSCREEN: AtomicBool = AtomicBool::new(false);
 static NOTIFICATIONS_ENABLED: AtomicBool = AtomicBool::new(true);
 
 const TOPBAR_HEIGHT: f64 = 84.0;
 const SIDEBAR_WIDTH: f64 = 260.0;
 const SIDEBAR_COLLAPSED_WIDTH: f64 = 56.0;
 const NEWTAB_URL: &str = "rustbrowser://newtab";
+const MAX_DOWNLOADS: usize = 100;
 const DEFAULT_HOME_URL: &str = "https://www.google.com/";
 #[cfg(target_os = "windows")]
 const WEBVIEW2_ECO_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --enable-low-end-device-mode --js-flags=--max-old-space-size=192 --renderer-process-limit=3 --disk-cache-size=20971520 --media-cache-size=20971520 --disable-gpu-shader-disk-cache";
@@ -62,9 +70,19 @@ const CONTENT_SHORTCUT_JS: &str = r#"
     else if (mod && !e.shiftKey && !e.altKey && (code === 'KeyT' || k === 't')) action = 'new_tab';
     else if (mod && !e.shiftKey && !e.altKey && (code === 'KeyW' || k === 'w')) action = 'close_tab';
     else if (mod && !e.shiftKey && !e.altKey && (code === 'KeyL' || k === 'l')) action = 'focus_url';
+    else if (mod && e.shiftKey && !e.altKey && k === 'r') action = 'hard_reload';
     else if (mod && !e.altKey && (code === 'KeyR' || k === 'r')) action = 'reload';
+    else if (mod && !e.shiftKey && !e.altKey && k === 'p') action = 'print';
+    else if (mod && !e.shiftKey && !e.altKey && k === 's') action = 'save_page';
+    else if (mod && !e.shiftKey && !e.altKey && k === 'd') action = 'bookmark';
+    else if (mod && !e.shiftKey && !e.altKey && k === 'h') action = 'history';
+    else if (mod && !e.shiftKey && !e.altKey && k === 'j') action = 'downloads';
+    else if (mod && !e.shiftKey && !e.altKey && /^[1-9]$/.test(k)) action = 'tab_' + k;
     else if (mod && !e.altKey && (code === 'KeyF' || k === 'f')) action = 'find';
-    else if (e.ctrlKey && e.key === 'Tab') action = 'next_tab';
+    else if (e.ctrlKey && e.key === 'Tab') action = e.shiftKey ? 'prev_tab' : 'next_tab';
+    else if (e.key === 'F11') action = 'fullscreen';
+    else if (e.key === 'F6') action = 'focus_url';
+    else if (e.key === 'F3') action = e.shiftKey ? 'find_prev' : 'find_next';
     else if (mod && (k === '=' || k === '+' || code === 'Equal' || code === 'NumpadAdd')) action = 'zoom_in';
     else if (mod && (k === '-' || code === 'Minus' || code === 'NumpadSubtract')) action = 'zoom_out';
     else if (mod && (k === '0' || code === 'Digit0' || code === 'Numpad0')) action = 'zoom_reset';
@@ -76,6 +94,12 @@ const CONTENT_SHORTCUT_JS: &str = r#"
       e.preventDefault();
       e.stopPropagation();
       window.ipc.postMessage(JSON.stringify({ type: 'shortcut', action: action }));
+    }
+  }, true);
+  // Tells Zivar that a link opened by this click belongs in a background tab.
+  window.addEventListener('mousedown', function(e) {
+    if (e.button === 1 && window.ipc) {
+      window.ipc.postMessage(JSON.stringify({ type: 'shortcut', action: 'middle_down' }));
     }
   }, true);
 })();
@@ -531,9 +555,27 @@ enum IpcCommand {
     ReopenClosedTab,
     TogglePinTab { id: u32 },
     NextTab,
+    PrevTab,
+    SelectTab { index: usize },
     Back,
     Forward,
     Reload,
+    HardReload,
+    Print,
+    SavePage,
+    ToggleFullscreen,
+    OpenDownload { id: u32 },
+    ShowDownload { id: u32 },
+    CancelDownload { id: u32 },
+    RemoveDownload { id: u32 },
+    ClearDownloads,
+    PickDownloadDir,
+    ResetDownloadDir,
+    DeleteHistoryEntry { url: String, timestamp: u64 },
+    ClearBrowsingData,
+    SetHomeUrl { url: String },
+    SetStartup { mode: String },
+    TogglePopupBlocker,
     Home,
     Zoom { delta: f64 },
     FindInPage { query: String, backwards: bool },
@@ -549,7 +591,10 @@ enum IpcCommand {
     ToggleReaderMode,
     ToggleAdblock,
     ToggleNotifications,
-    SetUserAgent { user_agent: String },
+    SetUserAgent {
+        #[serde(alias = "userAgent")]
+        user_agent: String,
+    },
     ToggleDevtools,
     SetViewport { preset: String },
     RunDevJs { code: String },
@@ -689,12 +734,28 @@ enum UserEvent {
     ScreenshotDone(String),
     ApiResponse(ApiResponseData),
     TitleChanged(u32, String),
-    UrlChanged(u32, String),
+    /// `same_page` is set when the page changed its own address without loading another one.
+    UrlChanged { id: u32, url: String, same_page: bool },
     PageLoading(u32, bool),
-    OpenNewTab(String, bool),
+    /// A page wants a new tab. Used where the page cannot be linked to the tab it opens.
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
+    OpenNewTab { opener: u32, url: String },
     AdBlocked,
-    DownloadStarted(u32, String, String, String),
-    DownloadCompleted(u32, bool),
+    Download(DownloadEvent),
+    #[cfg(target_os = "windows")]
+    NewWindow { opener: u32, url: String, background: bool, request: u32 },
+    #[cfg(target_os = "windows")]
+    PopupBlocked(String),
+    #[cfg(target_os = "windows")]
+    HistoryChanged { id: u32, can_go_back: bool, can_go_forward: bool },
+    #[cfg(target_os = "windows")]
+    PageFullscreen(u32, bool),
+    #[cfg(target_os = "windows")]
+    PageClosedItself(u32),
+    #[cfg(target_os = "windows")]
+    AudioPlaying(u32, bool),
+    #[cfg(target_os = "windows")]
+    ZoomChanged(u32, f64),
     MemoryTick,
 }
 
@@ -713,6 +774,9 @@ struct TabInfo {
     workspace: String,
     container: Option<String>,
     container_color: Option<String>,
+    can_go_back: bool,
+    can_go_forward: bool,
+    audible: bool,
 }
 
 #[derive(Default)]
@@ -782,13 +846,73 @@ struct Tab {
     container_color: Option<String>,
     devtools_open: bool,
     last_active_at: u64,
+    can_go_back: bool,
+    can_go_forward: bool,
+    audible: bool,
+    /// The tab whose page opened this one.
+    opener: Option<u32>,
+    /// Whether a page ever loaded here. A tab made only to start a download never gets one.
+    has_page: bool,
     webview: WebView,
+}
+
+impl Tab {
+    fn session(&self) -> storage::SessionTab {
+        storage::SessionTab {
+            url: self.url.clone(),
+            title: self.title.clone(),
+            pinned: self.pinned,
+            workspace: self.workspace.clone(),
+            container: self.container.clone(),
+            active: false,
+        }
+    }
+}
+
+/// The tabs to bring back after a restart. Incognito tabs leave no trace.
+fn session_tabs(
+    tabs: &HashMap<u32, Tab>,
+    order: &[u32],
+    active_tab: u32,
+) -> Vec<storage::SessionTab> {
+    order
+        .iter()
+        .filter_map(|id| tabs.get(id))
+        .filter(|t| !t.incognito && t.url != NEWTAB_URL)
+        .map(|t| storage::SessionTab { active: t.id == active_tab, ..t.session() })
+        .collect()
 }
 
 fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
     Rect {
         position: Position::Logical(LogicalPosition::new(x, y)),
         size: Size::Logical(WryLogicalSize::new(w.max(1.0), h.max(1.0))),
+    }
+}
+
+/// WebView2 loads custom schemes through a stand-in http address. This gives the real one back.
+fn public_url(url: String) -> String {
+    if url.starts_with("http://rustbrowser.") { NEWTAB_URL.to_string() } else { url }
+}
+
+/// Whether an address without a scheme points to this computer or the local network, where
+/// servers rarely have https.
+fn is_local_address(address: &str) -> bool {
+    let Ok(url) = Url::parse(&format!("http://{address}")) else { return false };
+    match url.host() {
+        Some(url::Host::Domain(host)) => {
+            host == "localhost"
+                || [".localhost", ".local", ".test"].iter().any(|end| host.ends_with(end))
+                // "laptop:8080" is a server, "todo:beli susu" is a search.
+                || (!host.contains('.') && url.port().is_some())
+        }
+        // Url also reads plain numbers such as "2026" as an address, so ask for all four parts.
+        Some(url::Host::Ipv4(ip)) => {
+            address.split(['/', ':', '?', '#']).next().is_some_and(|h| h.split('.').count() == 4)
+                && (ip.is_loopback() || ip.is_private() || ip.is_link_local())
+        }
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
     }
 }
 
@@ -801,9 +925,18 @@ fn normalize_url(input: &str, search_engine: &str) -> String {
         return trimmed.to_string();
     }
     if let Ok(parsed) = Url::parse(trimmed) {
-        if matches!(parsed.scheme(), "http" | "https" | "about" | "data") {
+        if matches!(parsed.scheme(), "http" | "https" | "about" | "data" | "file" | "blob") {
             return parsed.to_string();
         }
+    }
+    let is_windows_path = trimmed.as_bytes().get(1..3) == Some(br":\");
+    if (is_windows_path || trimmed.starts_with('/')) && std::path::Path::new(trimmed).exists() {
+        if let Ok(file) = Url::from_file_path(trimmed) {
+            return file.to_string();
+        }
+    }
+    if !trimmed.contains(' ') && is_local_address(trimmed) {
+        return format!("http://{trimmed}");
     }
     // Search bangs: !yt, !gh, !w, !g, !ddg
     let bangs = [
@@ -1093,6 +1226,10 @@ fn apply_layout(
         split_tab.is_some(),
         viewport_preset,
     );
+    let fullscreen = FULLSCREEN.load(Ordering::Relaxed);
+    let left_r = if fullscreen { rect(0.0, 0.0, size.width, size.height) } else { left_r };
+    let split_tab = split_tab.filter(|_| !fullscreen);
+    let _ = chrome_webview.set_visible(!fullscreen);
     place_chrome(window, chrome_webview, chrome_r, chrome);
 
     for (&id, tab) in tabs {
@@ -1108,7 +1245,8 @@ fn apply_layout(
             }
         } else {
             let _ = tab.webview.set_visible(false);
-            if settings.eco_ram_mode {
+            // Suspending would cut off the sound or leave the page half loaded.
+            if settings.eco_ram_mode && !tab.audible && !tab.loading {
                 suspend_webview(&tab.webview);
             } else {
                 set_webview_low_memory(&tab.webview);
@@ -1163,16 +1301,13 @@ fn create_tab(
     next_download_id: &Arc<std::sync::atomic::AtomicU32>,
     user_agent: &str,
     container_profile: Option<&str>,
+    opener: Option<&Tab>,
 ) -> wry::Result<Tab> {
     let title_proxy = proxy.clone();
     let nav_proxy = proxy.clone();
     let load_proxy = proxy.clone();
-    let new_win_proxy = proxy.clone();
     let shortcut_proxy = proxy.clone();
-    let dl_start_proxy = proxy.clone();
-    let dl_done_proxy = proxy.clone();
     let ab_flag = Arc::clone(adblock_flag);
-    let dl_id_counter = Arc::clone(next_download_id);
 
     let mut init_script = String::from(CONTENT_SHORTCUT_JS);
     init_script.push_str(DEV_INSPECTOR_JS);
@@ -1197,13 +1332,17 @@ fn create_tab(
                 .body(html.into_bytes().into())
                 .unwrap()
         })
-        .with_url(initial_url)
         .with_bounds(bounds)
+        .with_hotkeys_zoom(true)
         .with_devtools(true)
         .with_initialization_script(&init_script)
         .with_ipc_handler(move |req| {
             if let Ok(msg) = serde_json::from_str::<ContentIpc>(req.body()) {
                 match msg {
+                    ContentIpc::Shortcut { action } if action == "middle_down" => {
+                        #[cfg(target_os = "windows")]
+                        tab_events::middle_button_pressed();
+                    }
                     ContentIpc::Shortcut { action } => {
                         let _ = shortcut_proxy.send_event(UserEvent::ContentShortcut(action));
                     }
@@ -1269,31 +1408,10 @@ fn create_tab(
                 let _ = nav_proxy.send_event(UserEvent::AdBlocked);
                 return false;
             }
-            let _ = nav_proxy.send_event(UserEvent::UrlChanged(id, url));
+            // On Windows tab_events reports the address once the page really changed.
+            #[cfg(not(target_os = "windows"))]
+            let _ = nav_proxy.send_event(UserEvent::UrlChanged { id, url, same_page: false });
             true
-        })
-        .with_new_window_req_handler(move |url, _features| {
-            let _ = new_win_proxy.send_event(UserEvent::OpenNewTab(url, incognito));
-            wry::NewWindowResponse::Deny
-        })
-        .with_download_started_handler(move |url, default_path| {
-            let filename = default_path
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| "download.bin".to_string());
-            let target_path: PathBuf = storage::downloads_dir().join(&filename);
-            *default_path = target_path.clone();
-            let dl_id = dl_id_counter.fetch_add(1, Ordering::Relaxed);
-            let _ = dl_start_proxy.send_event(UserEvent::DownloadStarted(
-                dl_id,
-                filename,
-                url,
-                target_path.to_string_lossy().to_string(),
-            ));
-            true
-        })
-        .with_download_completed_handler(move |_url, _path, success| {
-            let _ = dl_done_proxy.send_event(UserEvent::DownloadCompleted(id, success));
         })
         .with_permission_handler(|kind| match kind {
             PermissionKind::Notifications => {
@@ -1303,7 +1421,7 @@ fn create_tab(
                     PermissionResponse::Deny
                 }
             }
-            PermissionKind::ClipboardRead | PermissionKind::Autoplay => PermissionResponse::Allow,
+            PermissionKind::Autoplay => PermissionResponse::Allow,
             _ => PermissionResponse::Default,
         });
 
@@ -1318,13 +1436,31 @@ fn create_tab(
         if let Some(profile) = container_profile {
             builder = builder.with_profile_name(profile);
         }
+        // The page that opened this tab loads the address, so that both stay linked.
+        builder = match opener {
+            Some(opener) => builder.with_environment(opener.webview.environment()),
+            None => builder.with_url(initial_url),
+        };
     }
     #[cfg(not(target_os = "windows"))]
-    let _ = container_profile;
+    {
+        let _ = (container_profile, opener);
+        let new_win_proxy = proxy.clone();
+        builder = builder.with_url(initial_url).with_new_window_req_handler(move |url, _| {
+            let _ = new_win_proxy.send_event(UserEvent::OpenNewTab { opener: id, url });
+            wry::NewWindowResponse::Deny
+        });
+        builder = report_downloads(builder, id, proxy, next_download_id);
+    }
 
     let webview = builder.build_as_child(window)?;
     attach_windows_hotkeys(&webview, proxy);
     attach_request_blocker(&webview, adblock_flag);
+    #[cfg(target_os = "windows")]
+    {
+        tab_events::attach(&webview, id, proxy);
+        downloads::attach(&webview, id, proxy, next_download_id);
+    }
 
     Ok(Tab {
         id,
@@ -1345,8 +1481,98 @@ fn create_tab(
         container_color: None,
         devtools_open: false,
         last_active_at: storage::now_secs(),
+        can_go_back: false,
+        can_go_forward: false,
+        audible: false,
+        opener: opener.map(|t| t.id),
+        has_page: false,
         webview,
     })
+}
+
+/// Saves downloads and reports their start and end where WebView2 is not available.
+#[cfg(not(target_os = "windows"))]
+fn report_downloads<'a>(
+    builder: WebViewBuilder<'a>,
+    tab_id: u32,
+    proxy: &EventLoopProxy<UserEvent>,
+    next_download_id: &Arc<std::sync::atomic::AtomicU32>,
+) -> WebViewBuilder<'a> {
+    use std::sync::Mutex;
+    let running: Arc<Mutex<HashMap<PathBuf, (u32, String)>>> = Arc::default();
+    let started = Arc::clone(&running);
+    let next_id = Arc::clone(next_download_id);
+    let (start_proxy, done_proxy) = (proxy.clone(), proxy.clone());
+    builder
+        .with_download_started_handler(move |url, path| {
+            let Ok(mut running) = started.lock() else { return false };
+            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let reserved = running.keys().cloned().collect();
+            *path = downloads::unique_path(&storage::downloads_dir(), &name, &reserved);
+            let id = next_id.fetch_add(1, Ordering::Relaxed);
+            running.insert(path.clone(), (id, url.clone()));
+            let _ = start_proxy.send_event(UserEvent::Download(DownloadEvent::Started {
+                id,
+                tab_id,
+                filename: path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+                url,
+                path: path.to_string_lossy().into_owned(),
+                total: None,
+            }));
+            true
+        })
+        .with_download_completed_handler(move |url, path, success| {
+            let Ok(mut running) = running.lock() else { return };
+            // Some systems leave out the path, so fall back to the address.
+            let key = path.filter(|p| running.contains_key(p)).or_else(|| {
+                running.iter().find(|(_, (_, u))| *u == url).map(|(p, _)| p.clone())
+            });
+            if let Some((id, _)) = key.and_then(|k| running.remove(&k)) {
+                let state = if success { downloads::DONE } else { downloads::FAILED };
+                let _ = done_proxy
+                    .send_event(UserEvent::Download(DownloadEvent::Finished { id, state }));
+            }
+        })
+}
+
+/// Picks the tab to show after the one at `closed` went away: the tab that opened it, or else
+/// its neighbor, always within the same workspace.
+fn tab_after_closing(
+    tabs: &HashMap<u32, Tab>,
+    order: &[u32],
+    closed: usize,
+    workspace: &str,
+    opener: Option<u32>,
+) -> Option<u32> {
+    let visible = |id: &u32| tabs.get(id).is_some_and(|t| t.workspace == workspace);
+    let split = closed.min(order.len());
+    opener
+        .filter(visible)
+        .or_else(|| order[split..].iter().copied().find(visible))
+        .or_else(|| order[..split].iter().rev().copied().find(visible))
+}
+
+fn has_active_download(downloads: &[storage::DownloadItem], tab_id: u32) -> bool {
+    downloads.iter().any(|d| d.tab_id == tab_id && d.state == downloads::ACTIVE)
+}
+
+fn finished_download(downloads: &[storage::DownloadItem], id: u32) -> Option<&storage::DownloadItem> {
+    downloads.iter().find(|d| d.id == id && d.state == downloads::DONE)
+}
+
+/// Shows a short message in the browser's own interface.
+fn toast(chrome_webview: &WebView, message: &str) {
+    if let Ok(json) = serde_json::to_string(message) {
+        let _ = chrome_webview
+            .evaluate_script(&format!("if(window.onToast) window.onToast({json});"));
+    }
+}
+
+/// Opens one of the drawer's panels, such as the downloads.
+fn open_panel(chrome_webview: &WebView, panel: &str) {
+    let _ = chrome_webview.focus();
+    let _ = chrome_webview
+        .evaluate_script(&format!("if(window.openPanel) window.openPanel('{panel}');"));
 }
 
 fn inject_matching_userscripts(tab: &Tab, userscripts: &[storage::Userscript]) {
@@ -1377,6 +1603,9 @@ fn inject_matching_userscripts(tab: &Tab, userscripts: &[storage::Userscript]) {
 }
 
 fn apply_tab_mute(webview: &WebView, muted: bool) {
+    // Also silences frames from other sites, which the script below cannot reach.
+    #[cfg(target_os = "windows")]
+    tab_events::set_muted(webview, muted);
     let script = format!(
         r#"(function(){{
   const m = {muted};
@@ -1453,11 +1682,43 @@ fn attach_windows_hotkeys(webview: &WebView, proxy: &EventLoopProxy<UserEvent>) 
                     (true, true, false, 0x54) => Some("reopen_closed"), // Ctrl+Shift+T
                     (true, true, false, 0x42) => Some("bookmarks_bar"), // Ctrl+Shift+B
                     (true, false, false, 0x54) => Some("new_tab"),      // Ctrl+T
-                    (true, false, false, 0x57) => Some("close_tab"),    // Ctrl+W
+                    (true, false, false, 0x57 | 0x73) => Some("close_tab"), // Ctrl+W / Ctrl+F4
                     (true, false, false, 0x4C) => Some("focus_url"),    // Ctrl+L
+                    (false, false, true, 0x44) => Some("focus_url"),    // Alt+D
+                    (false, false, false, 0x75) => Some("focus_url"),   // F6
+                    (true, false, false, 0x50) => Some("print"),        // Ctrl+P
+                    (true, false, false, 0x53) => Some("save_page"),    // Ctrl+S
+                    (true, false, false, 0x44) => Some("bookmark"),     // Ctrl+D
+                    (true, false, false, 0x48) => Some("history"),      // Ctrl+H
+                    (true, false, false, 0x4A) => Some("downloads"),    // Ctrl+J
+                    (true, true, false, 0x4F) => Some("bookmarks"),     // Ctrl+Shift+O
+                    (true, true, false, 0x2E) => Some("clear_data"),    // Ctrl+Shift+Delete
+                    (true, false, false, 0x47) | (false, false, false, 0x72) => {
+                        Some("find_next") // Ctrl+G / F3
+                    }
+                    (true, true, false, 0x47) | (false, true, false, 0x72) => {
+                        Some("find_prev") // Ctrl+Shift+G / Shift+F3
+                    }
+                    (true, true, false, 0x52)                           // Ctrl+Shift+R
+                    | (true, false, false, 0x74)                        // Ctrl+F5
+                    | (false, true, false, 0x74) => Some("hard_reload"), // Shift+F5
+                    (true, true, false, 0x09) => Some("prev_tab"),      // Ctrl+Shift+Tab
+                    (true, false, false, 0x22) => Some("next_tab"),     // Ctrl+PageDown
+                    (true, false, false, 0x21) => Some("prev_tab"),     // Ctrl+PageUp
+                    (false, false, true, 0x24) => Some("home"),         // Alt+Home
+                    (false, false, false, 0x7A) => Some("fullscreen"),  // F11
+                    (true, false, false, 0x31) => Some("tab_1"),
+                    (true, false, false, 0x32) => Some("tab_2"),
+                    (true, false, false, 0x33) => Some("tab_3"),
+                    (true, false, false, 0x34) => Some("tab_4"),
+                    (true, false, false, 0x35) => Some("tab_5"),
+                    (true, false, false, 0x36) => Some("tab_6"),
+                    (true, false, false, 0x37) => Some("tab_7"),
+                    (true, false, false, 0x38) => Some("tab_8"),
+                    (true, false, false, 0x39) => Some("tab_9"),        // Last tab
                     (true, false, false, 0x4B) => Some("command_palette"), // Ctrl+K
                     (true, false, false, 0x46) => Some("find"),         // Ctrl+F
-                    (true, _, false, 0x52) => Some("reload"),           // Ctrl+R / Ctrl+Shift+R
+                    (true, false, false, 0x52) => Some("reload"),       // Ctrl+R
                     (true, false, false, 0x09) => Some("next_tab"),     // Ctrl+Tab
                     (true, _, false, 0xBB | 0x6B) => Some("zoom_in"),   // Ctrl+= / Ctrl++
                     (true, _, false, 0xBD | 0x6D) => Some("zoom_out"),  // Ctrl+-
@@ -1642,6 +1903,9 @@ fn sync_chrome_ui(
                 workspace: t.workspace.clone(),
                 container: t.container.clone(),
                 container_color: t.container_color.clone(),
+                can_go_back: t.can_go_back,
+                can_go_forward: t.can_go_forward,
+                audible: t.audible,
             })
             .collect(),
         bookmarks: &data.bookmarks,
@@ -1695,7 +1959,16 @@ fn main() -> wry::Result<()> {
     let mut data = storage::load_data();
     let adblock_flag = Arc::new(AtomicBool::new(data.settings.adblock_enabled));
     NOTIFICATIONS_ENABLED.store(data.settings.notifications_enabled, Ordering::Relaxed);
-    let next_download_id = Arc::new(std::sync::atomic::AtomicU32::new(1));
+    #[cfg(target_os = "windows")]
+    tab_events::BLOCK_POPUPS.store(data.settings.block_popups, Ordering::Relaxed);
+    storage::set_downloads_dir(&data.settings.download_dir);
+    // A download that was still running when Zivar closed can no longer finish.
+    for item in data.downloads.iter_mut().filter(|d| d.state == downloads::ACTIVE) {
+        item.state = downloads::FAILED.to_string();
+    }
+    let next_download_id = Arc::new(std::sync::atomic::AtomicU32::new(
+        data.downloads.iter().map(|d| d.id).max().unwrap_or(0) + 1,
+    ));
 
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
@@ -1767,8 +2040,17 @@ fn main() -> wry::Result<()> {
     let mut tabs: HashMap<u32, Tab> = HashMap::new();
     sync_newtab_settings(&data.settings, &tabs);
     let mut tab_order: Vec<u32> = Vec::new();
-    let mut closed_tabs: Vec<String> = Vec::new();
-    let mut downloads: Vec<storage::DownloadItem> = Vec::new();
+    // Lets Ctrl+Shift+T bring back the last session, also when it is not restored by itself.
+    let restore_session = data.settings.startup == "restore" && !data.session.is_empty();
+    let mut closed_tabs: Vec<storage::SessionTab> =
+        if restore_session { Vec::new() } else { data.session.clone() };
+    let mut downloads: Vec<storage::DownloadItem> = data.downloads.clone();
+    // Closed tabs whose downloads are still running. Dropping them would stop the download.
+    let mut downloading_tabs: Vec<Tab> = Vec::new();
+    let mut page_fullscreen = false;
+    let mut window_fullscreen = false;
+    let mut quit_warning_shown = false;
+    let mut last_find = String::new();
     let mut dev_logs: Vec<DevLogEntry> = Vec::new();
     let mut extra_ui = ExtraUiState {
         net_throttle: "online".to_string(),
@@ -1784,29 +2066,61 @@ fn main() -> wry::Result<()> {
     let mut next_userscript_id: u32 = data.userscripts.iter().map(|u| u.id).max().unwrap_or(0) + 1;
     let mut blocked_count: u64 = 0;
 
-    let initial_urls: Vec<String> = vec![DEFAULT_HOME_URL.to_string()];
+    let first_tabs = if restore_session {
+        data.session.clone()
+    } else {
+        vec![storage::SessionTab {
+            url: data.settings.home_url.clone(),
+            title: String::new(),
+            pinned: false,
+            workspace: active_workspace.clone(),
+            container: None,
+            active: true,
+        }]
+    };
+    let first_active = first_tabs.iter().position(|t| t.active).unwrap_or(0);
 
     let mut active_tab: u32 = 1;
-    for (idx, url) in initial_urls.iter().enumerate() {
+    for (idx, saved) in first_tabs.into_iter().enumerate() {
         let id = next_tab_id;
         next_tab_id += 1;
-        if let Ok(tab) = create_tab(
+        let is_active = idx == first_active;
+        let (ctx, profile) = match &saved.container {
+            Some(name) => container_context(name, &mut normal_ctx, &mut container_contexts),
+            None => (&mut normal_ctx, None),
+        };
+        if let Ok(mut tab) = create_tab(
             id,
-            url,
+            // Other tabs sleep until they are opened, so a large session costs little memory.
+            if is_active { &saved.url } else { "about:blank" },
             false,
             &window,
             content_r,
             &proxy,
-            &mut normal_ctx,
+            ctx,
             &adblock_flag,
             data.settings.force_dark_mode,
             &next_download_id,
             &data.settings.user_agent,
+            profile.as_deref(),
             None,
         ) {
-            if idx == 0 {
+            if is_active {
                 active_tab = id;
+                active_workspace = saved.workspace.clone();
+            } else {
+                tab.sleeping = true;
+                tab.loading = false;
+                tab.has_page = true;
+                tab.url = saved.url;
+                tab.title = saved.title;
             }
+            tab.pinned = saved.pinned;
+            tab.workspace = saved.workspace;
+            tab.container_color = saved.container.as_ref().and_then(|name| {
+                data.containers.iter().find(|c| c.name == *name).map(|c| c.color.clone())
+            });
+            tab.container = saved.container;
             tabs.insert(id, tab);
             tab_order.push(id);
         }
@@ -1840,19 +2154,80 @@ fn main() -> wry::Result<()> {
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
 
+        macro_rules! relayout {
+            () => {
+                apply_layout(
+                    &window,
+                    &chrome_webview,
+                    &tabs,
+                    active_tab,
+                    split_tab,
+                    &data.settings,
+                    chrome_height,
+                    &viewport_preset,
+                )
+            };
+        }
+        macro_rules! sync {
+            () => {
+                sync_chrome_ui(
+                    &chrome_webview,
+                    &tabs,
+                    &tab_order,
+                    active_tab,
+                    split_tab,
+                    &data,
+                    &downloads,
+                    &active_workspace,
+                    &dev_logs,
+                    &extra_ui,
+                    &viewport_preset,
+                    blocked_count,
+                )
+            };
+        }
+        macro_rules! send {
+            ($command:expr) => {
+                let _ = proxy.send_event(UserEvent::IpcMessage($command));
+            };
+        }
+        // Follows both ways into full screen: a page's video, and F11 for the whole window.
+        macro_rules! update_fullscreen {
+            () => {
+                let fullscreen = page_fullscreen || window_fullscreen;
+                FULLSCREEN.store(fullscreen, Ordering::Relaxed);
+                window.set_fullscreen(fullscreen.then_some(Fullscreen::Borderless(None)));
+                relayout!();
+            };
+        }
+        macro_rules! save_downloads {
+            () => {
+                data.downloads = downloads.iter().filter(|d| !d.incognito).cloned().collect();
+                storage::save_data(&data);
+            };
+        }
+        macro_rules! quit {
+            () => {
+                if downloads.iter().any(|d| d.state == downloads::ACTIVE) && !quit_warning_shown {
+                    quit_warning_shown = true;
+                    toast(
+                        &chrome_webview,
+                        "Downloads are still running. Close again to stop them and quit.",
+                    );
+                } else {
+                    data.session = session_tabs(&tabs, &tab_order, active_tab);
+                    storage::save_data(&data);
+                    *control_flow = ControlFlow::Exit;
+                }
+            };
+        }
+
         match event {
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                data.session_tabs = tab_order
-                    .iter()
-                    .filter_map(|id| tabs.get(id))
-                    .filter(|t| !t.incognito)
-                    .map(|t| t.url.clone())
-                    .collect();
-                storage::save_data(&data);
-                *control_flow = ControlFlow::Exit;
+                quit!();
             }
             Event::WindowEvent {
                 event: WindowEvent::Resized(_),
@@ -1879,29 +2254,9 @@ fn main() -> wry::Result<()> {
                             } else {
                                 title
                             };
-                        }
-                        sync_chrome_ui(
-                            &chrome_webview,
-                            &tabs,
-                            &tab_order,
-                            active_tab,
-                            split_tab,
-                            &data,
-                            &downloads,
-                            &active_workspace,
-                            &dev_logs,
-                            &extra_ui,
-                            &viewport_preset,
-                            blocked_count,
-                        );
-                    }
-                }
-                UserEvent::UrlChanged(id, url) => {
-                    if let Some(tab) = tabs.get_mut(&id) {
-                        if !tab.sleeping {
-                            tab.url = url.clone();
-                            if !tab.incognito {
-                                storage::record_history(&mut data, tab.title.clone(), url);
+                            if !tab.incognito
+                                && storage::set_history_title(&mut data, &tab.url, &tab.title)
+                            {
                                 storage::save_data(&data);
                             }
                         }
@@ -1921,11 +2276,38 @@ fn main() -> wry::Result<()> {
                         );
                     }
                 }
+                UserEvent::UrlChanged { id, url, same_page } => {
+                    let url = public_url(url);
+                    if let Some(tab) = tabs.get_mut(&id) {
+                        // A sleeping tab shows about:blank but keeps its own address.
+                        let real = url != "about:blank" || !tab.has_page;
+                        if !tab.sleeping && real {
+                            tab.has_page = true;
+                            tab.url = url.clone();
+                            if !tab.incognito {
+                                let title =
+                                    if same_page { tab.title.clone() } else { String::new() };
+                                storage::record_history(&mut data, title, url);
+                                storage::save_data(&data);
+                            }
+                        }
+                        sync!();
+                    }
+                }
                 UserEvent::PageLoading(id, loading) => {
                     blocked_count += adblock::take_blocked_requests();
                     if let Some(tab) = tabs.get_mut(&id) {
                         tab.loading = if tab.sleeping { false } else { loading };
                         if !loading && !tab.sleeping {
+                            // An address that turned out to be a download leaves the page as it was.
+                            if let Ok(url) = tab.webview.url().map(public_url) {
+                                if !url.is_empty() && url != "about:blank" {
+                                    tab.url = url;
+                                }
+                            }
+                            if tab.title == "Loading..." {
+                                tab.title.clone_from(&tab.url);
+                            }
                             inject_matching_userscripts(tab, &data.userscripts);
                             sync_net_config(&tab.webview, &data.mock_rules, &extra_ui.net_throttle);
                             sync_passkey_config(
@@ -2170,59 +2552,72 @@ fn main() -> wry::Result<()> {
                         blocked_count,
                     );
                 }
-                UserEvent::DownloadStarted(dl_id, filename, url, path) => {
-                    downloads.insert(
-                        0,
-                        storage::DownloadItem {
-                            id: dl_id,
-                            filename,
-                            url,
-                            path,
-                            status: "Downloading...".to_string(),
-                        },
-                    );
-                    sync_chrome_ui(
-                        &chrome_webview,
-                        &tabs,
-                        &tab_order,
-                        active_tab,
-                        split_tab,
-                        &data,
-                        &downloads,
-                        &active_workspace,
-                        &dev_logs,
-                        &extra_ui,
-                        &viewport_preset,
-                        blocked_count,
-                    );
-                }
-                UserEvent::DownloadCompleted(_tab_id, success) => {
-                    if let Some(item) = downloads.first_mut() {
-                        item.status = if success {
-                            "Completed".to_string()
-                        } else {
-                            "Failed".to_string()
-                        };
+                UserEvent::Download(event) => match event {
+                    DownloadEvent::Started { id, tab_id, filename, url, path, total } => {
+                        quit_warning_shown = false;
+                        let tab = tabs.get(&tab_id);
+                        downloads.insert(
+                            0,
+                            storage::DownloadItem {
+                                id,
+                                filename,
+                                url,
+                                path,
+                                state: downloads::ACTIVE.to_string(),
+                                received: 0,
+                                total: total.unwrap_or(0),
+                                tab_id,
+                                incognito: tab.is_some_and(|t| t.incognito),
+                            },
+                        );
+                        downloads.truncate(MAX_DOWNLOADS);
+                        // A link that opens a new tab only to download leaves that tab empty.
+                        if tab.is_some_and(|t| !t.has_page && t.opener.is_some()) {
+                            send!(IpcCommand::CloseTab { id: tab_id });
+                        }
+                        sync!();
+                        toast(&chrome_webview, &format!("Downloading {}", downloads[0].filename));
                     }
-                    sync_chrome_ui(
-                        &chrome_webview,
-                        &tabs,
-                        &tab_order,
-                        active_tab,
-                        split_tab,
-                        &data,
-                        &downloads,
-                        &active_workspace,
-                        &dev_logs,
-                        &extra_ui,
-                        &viewport_preset,
-                        blocked_count,
-                    );
-                }
+                    DownloadEvent::Progress { id, received } => {
+                        if let Some(item) = downloads.iter_mut().find(|d| d.id == id) {
+                            item.received = received;
+                            // Only the numbers change, so the whole interface is not sent again.
+                            let _ = chrome_webview.evaluate_script(&format!(
+                                "if(window.onDownloadProgress) window.onDownloadProgress({id},{received});"
+                            ));
+                        }
+                    }
+                    DownloadEvent::Finished { id, state } => {
+                        if let Some(item) = downloads.iter_mut().find(|d| d.id == id) {
+                            item.state = state.to_string();
+                            if state == downloads::DONE {
+                                if let Ok(file) = std::fs::metadata(&item.path) {
+                                    item.received = file.len();
+                                    item.total = file.len();
+                                }
+                                toast(&chrome_webview, &format!("Downloaded {}", item.filename));
+                            } else if state == downloads::FAILED {
+                                toast(
+                                    &chrome_webview,
+                                    &format!("Download failed: {}", item.filename),
+                                );
+                            }
+                        }
+                        save_downloads!();
+                        downloading_tabs.retain(|tab| has_active_download(&downloads, tab.id));
+                        sync!();
+                    }
+                },
                 UserEvent::MemoryTick => {
                     let newly_blocked = adblock::take_blocked_requests();
                     blocked_count += newly_blocked;
                     let mut changed = newly_blocked > 0;
+                    // Keeps the session for Ctrl+Shift+T even if Zivar or the computer crashes.
+                    let session = session_tabs(&tabs, &tab_order, active_tab);
+                    if session != data.session {
+                        data.session = session;
+                        storage::save_data(&data);
+                    }
                     if data.settings.eco_ram_mode {
                         let now = storage::now_secs();
                         for (&tid, tab) in tabs.iter_mut() {
@@ -2232,6 +2627,7 @@ fn main() -> wry::Result<()> {
                                 set_webview_low_memory(&tab.webview);
                             } else if !tab.sleeping
                                 && !tab.pinned
+                                && !tab.audible
                                 && Some(tid) != extra_ui.last_media_tab_id
                                 && !tab.url.starts_with("rustbrowser://")
                                 && now.saturating_sub(tab.last_active_at) >= 180
@@ -2241,7 +2637,7 @@ fn main() -> wry::Result<()> {
                                 let _ = tab.webview.load_url("about:blank");
                                 suspend_webview(&tab.webview);
                                 changed = true;
-                            } else if !is_visible {
+                            } else if !tab.audible && !tab.loading {
                                 suspend_webview(&tab.webview);
                             }
                         }
@@ -2265,66 +2661,136 @@ fn main() -> wry::Result<()> {
                         );
                     }
                 }
-                UserEvent::OpenNewTab(url, incognito) => {
-                    let target = normalize_url(&url, &data.settings.search_engine);
+                // `NewWindow` links the tab to the page that opened it, `OpenNewTab` cannot.
+                UserEvent::OpenNewTab { opener, url } => {
+                    let Some(source) = tabs.get(&opener) else { return };
+                    if let Some(container) = source.container.clone() {
+                        send!(IpcCommand::NewContainerTab { container, url: Some(url) });
+                    } else {
+                        let incognito = Some(source.incognito);
+                        send!(IpcCommand::NewTab { url: Some(url), incognito });
+                    }
+                }
+                #[cfg(target_os = "windows")]
+                UserEvent::NewWindow { opener, url, background, request } => {
+                    let blocked = data.settings.adblock_enabled && adblock::should_block_url(&url);
+                    if blocked {
+                        blocked_count += 1;
+                    }
+                    let Some(source) = tabs.get(&opener).filter(|_| !blocked) else {
+                        tab_events::finish_new_window(request, None);
+                        return;
+                    };
+                    let (ctx, profile) = if let Some(name) = &source.container {
+                        container_context(name, &mut normal_ctx, &mut container_contexts)
+                    } else if source.incognito {
+                        (&mut incognito_ctx, None)
+                    } else {
+                        (&mut normal_ctx, None)
+                    };
                     let id = next_tab_id;
                     next_tab_id += 1;
-                    let sz = window.inner_size().to_logical::<f64>(window.scale_factor());
-                    let (_, c_rect, _) = compute_rects(
-                        sz.width,
-                        sz.height,
+                    let size = window.inner_size().to_logical::<f64>(window.scale_factor());
+                    let (_, content, _) = compute_rects(
+                        size.width,
+                        size.height,
                         &data.settings,
                         chrome_height,
                         split_tab.is_some(),
                         &viewport_preset,
                     );
-                    let ctx = if incognito {
-                        &mut incognito_ctx
-                    } else {
-                        &mut normal_ctx
-                    };
-                    if let Ok(mut tab) = create_tab(
+                    let created = create_tab(
                         id,
-                        &target,
-                        incognito,
+                        if url.is_empty() { "about:blank" } else { &url },
+                        source.incognito,
                         &window,
-                        c_rect,
+                        content,
                         &proxy,
                         ctx,
                         &adblock_flag,
                         data.settings.force_dark_mode,
                         &next_download_id,
                         &data.settings.user_agent,
-                        None,
-                    ) {
-                        tab.workspace = active_workspace.clone();
-                        tabs.insert(id, tab);
-                        tab_order.push(id);
+                        profile.as_deref(),
+                        Some(source),
+                    );
+                    let Ok(mut tab) = created else {
+                        tab_events::finish_new_window(request, None);
+                        return;
+                    };
+                    tab.workspace = source.workspace.clone();
+                    tab.container = source.container.clone();
+                    tab.container_color = source.container_color.clone();
+                    tab.loading = !url.is_empty() && url != "about:blank";
+                    tab_events::finish_new_window(request, Some(&tab.webview));
+                    // Next to the page it came from, after the tabs that page opened before.
+                    let after_opener = tab_order
+                        .iter()
+                        .position(|&t| t == opener)
+                        .map_or(tab_order.len(), |i| i + 1);
+                    let pinned_or_sibling = |id: &u32| {
+                        tabs.get(id).is_some_and(|t| t.pinned || t.opener == Some(opener))
+                    };
+                    let skip =
+                        tab_order[after_opener..].iter().take_while(|t| pinned_or_sibling(t)).count();
+                    tab_order.insert(after_opener + skip, id);
+                    tabs.insert(id, tab);
+                    if !background {
                         active_tab = id;
-                        apply_layout(
-                            &window,
-                            &chrome_webview,
-                            &tabs,
-                            active_tab,
-                            split_tab,
-                            &data.settings,
-                            chrome_height,
-                            &viewport_preset,
-                        );
-                        sync_chrome_ui(
-                            &chrome_webview,
-                            &tabs,
-                            &tab_order,
-                            active_tab,
-                            split_tab,
-                            &data,
-                            &downloads,
-                            &active_workspace,
-                            &dev_logs,
-                            &extra_ui,
-                            &viewport_preset,
-                            blocked_count,
-                        );
+                    }
+                    relayout!();
+                    if let Some(tab) = tabs.get(&active_tab) {
+                        let _ = tab.webview.focus();
+                    }
+                    sync!();
+                }
+                #[cfg(target_os = "windows")]
+                UserEvent::PopupBlocked(url) => {
+                    let site = Url::parse(&url)
+                        .ok()
+                        .and_then(|u| u.host_str().map(str::to_string))
+                        .unwrap_or_else(|| "this page".to_string());
+                    toast(
+                        &chrome_webview,
+                        &format!("Blocked a pop-up from {site}. You can allow pop-ups in Settings."),
+                    );
+                }
+                #[cfg(target_os = "windows")]
+                UserEvent::HistoryChanged { id, can_go_back, can_go_forward } => {
+                    if let Some(tab) = tabs.get_mut(&id).filter(|t| !t.sleeping) {
+                        tab.can_go_back = can_go_back;
+                        tab.can_go_forward = can_go_forward;
+                        sync!();
+                    }
+                }
+                #[cfg(target_os = "windows")]
+                UserEvent::PageFullscreen(id, on) => {
+                    if id == active_tab || !on {
+                        page_fullscreen = on;
+                        update_fullscreen!();
+                    }
+                }
+                #[cfg(target_os = "windows")]
+                UserEvent::PageClosedItself(id) => {
+                    if let Some(tab) = tabs.get_mut(&id) {
+                        tab.pinned = false;
+                        send!(IpcCommand::CloseTab { id });
+                    }
+                }
+                #[cfg(target_os = "windows")]
+                UserEvent::AudioPlaying(id, playing) => {
+                    if let Some(tab) = tabs.get_mut(&id) {
+                        tab.audible = playing;
+                        sync!();
+                    }
+                }
+                #[cfg(target_os = "windows")]
+                UserEvent::ZoomChanged(id, factor) => {
+                    if let Some(tab) = tabs.get_mut(&id) {
+                        if (tab.zoom - factor).abs() > 0.001 {
+                            tab.zoom = factor;
+                            sync!();
+                        }
                     }
                 }
                 UserEvent::ContentShortcut(action) => match action.as_str() {
@@ -2387,7 +2853,45 @@ fn main() -> wry::Result<()> {
                     "forward" => {
                         let _ = proxy.send_event(UserEvent::IpcMessage(IpcCommand::Forward));
                     }
-                    _ => {}
+                    "prev_tab" => {
+                        send!(IpcCommand::PrevTab);
+                    }
+                    "hard_reload" => {
+                        send!(IpcCommand::HardReload);
+                    }
+                    "print" => {
+                        send!(IpcCommand::Print);
+                    }
+                    "save_page" => {
+                        send!(IpcCommand::SavePage);
+                    }
+                    "bookmark" => {
+                        send!(IpcCommand::ToggleBookmark);
+                    }
+                    "home" => {
+                        send!(IpcCommand::Home);
+                    }
+                    "fullscreen" => {
+                        send!(IpcCommand::ToggleFullscreen);
+                    }
+                    "find_next" | "find_prev" => {
+                        if last_find.is_empty() {
+                            let _ = chrome_webview.focus();
+                            let _ = chrome_webview.evaluate_script("window.openFindBar()");
+                        } else {
+                            send!(IpcCommand::FindInPage {
+                                query: last_find.clone(),
+                                backwards: action == "find_prev",
+                            });
+                        }
+                    }
+                    "history" | "downloads" | "bookmarks" => open_panel(&chrome_webview, &action),
+                    "clear_data" => open_panel(&chrome_webview, "settings"),
+                    other => {
+                        if let Some(n) = other.strip_prefix("tab_").and_then(|n| n.parse().ok()) {
+                            send!(IpcCommand::SelectTab { index: n });
+                        }
+                    }
                 },
                 UserEvent::IpcMessage(cmd) => match cmd {
                     IpcCommand::Ready => {
@@ -2413,6 +2917,7 @@ fn main() -> wry::Result<()> {
                             tab.url = target.clone();
                             tab.loading = target != NEWTAB_URL;
                             let _ = tab.webview.load_url(&target);
+                            let _ = tab.webview.focus();
                         }
                         sync_chrome_ui(
                             &chrome_webview,
@@ -2464,6 +2969,7 @@ fn main() -> wry::Result<()> {
                             &next_download_id,
                             &data.settings.user_agent,
                             None,
+                            None,
                         ) {
                             tab.workspace = active_workspace.clone();
                             tabs.insert(id, tab);
@@ -2493,6 +2999,10 @@ fn main() -> wry::Result<()> {
                                 &viewport_preset,
                                 blocked_count,
                             );
+                            if target == NEWTAB_URL {
+                                let _ = chrome_webview.focus();
+                                let _ = chrome_webview.evaluate_script("window.focusUrlBar()");
+                            }
                         }
                     }
                     IpcCommand::SwitchTab { id } => {
@@ -2500,78 +3010,54 @@ fn main() -> wry::Result<()> {
                             if split_tab == Some(id) {
                                 split_tab = Some(active_tab);
                             }
+                            if id != active_tab && page_fullscreen {
+                                if let Some(old) = tabs.get(&active_tab) {
+                                    let _ = old.webview.evaluate_script(
+                                        "document.exitFullscreen().catch(() => {})",
+                                    );
+                                }
+                                page_fullscreen = false;
+                                update_fullscreen!();
+                            }
                             active_tab = id;
                             if let Some(tab) = tabs.get_mut(&active_tab) {
                                 tab.last_active_at = storage::now_secs();
                                 resume_webview(&tab.webview, data.settings.eco_ram_mode);
                                 if tab.sleeping {
                                     tab.sleeping = false;
+                                    tab.loading = true;
                                     let _ = tab.webview.load_url(&tab.url);
                                 }
                             }
-                            apply_layout(
-                                &window,
-                                &chrome_webview,
-                                &tabs,
-                                active_tab,
-                                split_tab,
-                                &data.settings,
-                                chrome_height,
-                                &viewport_preset,
-                            );
-                            sync_chrome_ui(
-                                &chrome_webview,
-                                &tabs,
-                                &tab_order,
-                                active_tab,
-                                split_tab,
-                                &data,
-                                &downloads,
-                                &active_workspace,
-                                &dev_logs,
-                                &extra_ui,
-                                &viewport_preset,
-                                blocked_count,
-                            );
+                            relayout!();
+                            if let Some(tab) = tabs.get(&active_tab) {
+                                let _ = tab.webview.focus();
+                            }
+                            sync!();
                         }
                     }
-                    IpcCommand::NextTab => {
-                        if tab_order.len() > 1 {
-                            if let Some(idx) = tab_order.iter().position(|&t| t == active_tab) {
-                                let next_id = tab_order[(idx + 1) % tab_order.len()];
-                                active_tab = next_id;
-                                if let Some(tab) = tabs.get_mut(&active_tab) {
-                                    tab.last_active_at = storage::now_secs();
-                                    resume_webview(&tab.webview, data.settings.eco_ram_mode);
-                                    if tab.sleeping {
-                                        tab.sleeping = false;
-                                        let _ = tab.webview.load_url(&tab.url);
-                                    }
-                                }
-                                apply_layout(
-                                    &window,
-                                    &chrome_webview,
-                                    &tabs,
-                                    active_tab,
-                                    split_tab,
-                                    &data.settings,
-                                    chrome_height,
-                                    &viewport_preset,
-                                );
-                                sync_chrome_ui(
-                                    &chrome_webview,
-                                    &tabs,
-                                    &tab_order,
-                                    active_tab,
-                                    split_tab,
-                                    &data,
-                                    &downloads,
-                                    &active_workspace,
-                                    &dev_logs,
-                                    &extra_ui,
-                                    &viewport_preset,
-                                    blocked_count,
-                                );
+                    IpcCommand::NextTab | IpcCommand::PrevTab | IpcCommand::SelectTab { .. } => {
+                        // Only the tabs of this workspace are on screen.
+                        let shown: Vec<u32> = tab_order
+                            .iter()
+                            .copied()
+                            .filter(|t| {
+                                tabs.get(t).is_some_and(|t| t.workspace == active_workspace)
+                            })
+                            .collect();
+                        let current = shown.iter().position(|&t| t == active_tab).unwrap_or(0);
+                        let target = match cmd {
+                            _ if shown.is_empty() => None,
+                            IpcCommand::NextTab => Some((current + 1) % shown.len()),
+                            IpcCommand::PrevTab => Some((current + shown.len() - 1) % shown.len()),
+                            // Ctrl+9 goes to the last tab, however many there are.
+                            IpcCommand::SelectTab { index: 9 } => Some(shown.len() - 1),
+                            IpcCommand::SelectTab { index } => index.checked_sub(1),
+                            _ => None,
+                        };
+                        if let Some(&id) = target.and_then(|i| shown.get(i)) {
+                            if id != active_tab {
+                                send!(IpcCommand::SwitchTab { id });
                             }
                         }
                     }
@@ -2581,17 +3067,27 @@ fn main() -> wry::Result<()> {
                         }
                         if let Some(idx) = tab_order.iter().position(|&t| t == id) {
                             tab_order.remove(idx);
+                            let mut opener = None;
                             if let Some(removed) = tabs.remove(&id) {
-                                if !removed.incognito {
-                                    closed_tabs.push(removed.url.clone());
+                                if !removed.incognito && removed.has_page && removed.url != NEWTAB_URL {
+                                    closed_tabs.push(removed.session());
                                 }
                                 let _ = removed.webview.set_visible(false);
-                                drop(removed);
+                                opener = removed.opener;
+                                if has_active_download(&downloads, id) {
+                                    downloading_tabs.push(removed);
+                                }
                             }
                             if split_tab == Some(id) {
                                 split_tab = None;
                             }
-                            if tab_order.is_empty() {
+                            if active_tab == id && page_fullscreen {
+                                page_fullscreen = false;
+                                update_fullscreen!();
+                            }
+                            let next =
+                                tab_after_closing(&tabs, &tab_order, idx, &active_workspace, opener);
+                            if next.is_none() {
                                 let new_id = next_tab_id;
                                 next_tab_id += 1;
                                 let sz = window.inner_size().to_logical::<f64>(window.scale_factor());
@@ -2616,44 +3112,27 @@ fn main() -> wry::Result<()> {
                                     &next_download_id,
                                     &data.settings.user_agent,
                                     None,
+                                    None,
                                 ) {
                                     tab.workspace = active_workspace.clone();
                                     tabs.insert(new_id, tab);
                                     tab_order.push(new_id);
                                     active_tab = new_id;
                                 }
-                            } else if active_tab == id {
-                                let next_idx = idx.min(tab_order.len() - 1);
-                                active_tab = tab_order[next_idx];
+                            } else if let Some(next) = next.filter(|_| active_tab == id) {
+                                active_tab = next;
+                                if split_tab == Some(next) {
+                                    split_tab = None;
+                                }
+                                // Wakes the tab if it sleeps, and shows it.
+                                send!(IpcCommand::SwitchTab { id: next });
                             }
-                            apply_layout(
-                                &window,
-                                &chrome_webview,
-                                &tabs,
-                                active_tab,
-                                split_tab,
-                                &data.settings,
-                                chrome_height,
-                                &viewport_preset,
-                            );
-                            sync_chrome_ui(
-                                &chrome_webview,
-                                &tabs,
-                                &tab_order,
-                                active_tab,
-                                split_tab,
-                                &data,
-                                &downloads,
-                                &active_workspace,
-                                &dev_logs,
-                                &extra_ui,
-                                &viewport_preset,
-                                blocked_count,
-                            );
+                            relayout!();
+                            sync!();
                         }
                     }
                     IpcCommand::ReopenClosedTab => {
-                        if let Some(url) = closed_tabs.pop() {
+                        if let Some(closed) = closed_tabs.pop() {
                             let id = next_tab_id;
                             next_tab_id += 1;
                             let sz = window.inner_size().to_logical::<f64>(window.scale_factor());
@@ -2665,48 +3144,40 @@ fn main() -> wry::Result<()> {
                                 split_tab.is_some(),
                                 &viewport_preset,
                             );
+                            let (ctx, profile) = match &closed.container {
+                                Some(name) => container_context(
+                                    name,
+                                    &mut normal_ctx,
+                                    &mut container_contexts,
+                                ),
+                                None => (&mut normal_ctx, None),
+                            };
                             if let Ok(mut tab) = create_tab(
                                 id,
-                                &url,
+                                &closed.url,
                                 false,
                                 &window,
                                 c_rect,
                                 &proxy,
-                                &mut normal_ctx,
+                                ctx,
                                 &adblock_flag,
                                 data.settings.force_dark_mode,
                                 &next_download_id,
                                 &data.settings.user_agent,
+                                profile.as_deref(),
                                 None,
                             ) {
                                 tab.workspace = active_workspace.clone();
+                                tab.container_color = closed.container.as_ref().and_then(|name| {
+                                    let found = data.containers.iter().find(|c| c.name == *name);
+                                    found.map(|c| c.color.clone())
+                                });
+                                tab.container = closed.container;
                                 tabs.insert(id, tab);
                                 tab_order.push(id);
                                 active_tab = id;
-                                apply_layout(
-                                    &window,
-                                    &chrome_webview,
-                                    &tabs,
-                                    active_tab,
-                                    split_tab,
-                                    &data.settings,
-                                    chrome_height,
-                                    &viewport_preset,
-                                );
-                                sync_chrome_ui(
-                                    &chrome_webview,
-                                    &tabs,
-                                    &tab_order,
-                                    active_tab,
-                                    split_tab,
-                                    &data,
-                                    &downloads,
-                                    &active_workspace,
-                                    &dev_logs,
-                                    &extra_ui,
-                                    &viewport_preset,
-                                    blocked_count,
-                                );
+                                relayout!();
+                                sync!();
                             }
                         }
                     }
@@ -2732,18 +3203,24 @@ fn main() -> wry::Result<()> {
                     }
                     IpcCommand::Back => {
                         if let Some(tab) = tabs.get(&active_tab) {
+                            #[cfg(target_os = "windows")]
+                            tab_events::go_back(&tab.webview);
+                            #[cfg(not(target_os = "windows"))]
                             let _ = tab.webview.evaluate_script("window.history.back()");
                         }
                     }
                     IpcCommand::Forward => {
                         if let Some(tab) = tabs.get(&active_tab) {
+                            #[cfg(target_os = "windows")]
+                            tab_events::go_forward(&tab.webview);
+                            #[cfg(not(target_os = "windows"))]
                             let _ = tab.webview.evaluate_script("window.history.forward()");
                         }
                     }
                     IpcCommand::Reload => {
                         if let Some(tab) = tabs.get_mut(&active_tab) {
                             tab.loading = tab.url != NEWTAB_URL;
-                            let _ = tab.webview.evaluate_script("window.location.reload()");
+                            let _ = tab.webview.reload();
                         }
                         sync_chrome_ui(
                             &chrome_webview,
@@ -2760,11 +3237,131 @@ fn main() -> wry::Result<()> {
                             blocked_count,
                         );
                     }
+                    IpcCommand::HardReload => {
+                        if let Some(tab) = tabs.get(&active_tab) {
+                            #[cfg(target_os = "windows")]
+                            tab_events::hard_reload(&tab.webview);
+                            #[cfg(not(target_os = "windows"))]
+                            let _ = tab.webview.reload();
+                        }
+                    }
+                    IpcCommand::Print => {
+                        if let Some(tab) = tabs.get(&active_tab) {
+                            let _ = tab.webview.print();
+                        }
+                    }
+                    IpcCommand::SavePage => {
+                        #[cfg(target_os = "windows")]
+                        let saved =
+                            tabs.get(&active_tab).is_some_and(|t| tab_events::save_page(&t.webview));
+                        #[cfg(not(target_os = "windows"))]
+                        let saved = false;
+                        if !saved {
+                            toast(&chrome_webview, "This system cannot save pages");
+                        }
+                    }
+                    IpcCommand::ToggleFullscreen => {
+                        window_fullscreen = !window_fullscreen;
+                        update_fullscreen!();
+                    }
+                    IpcCommand::OpenDownload { id } => {
+                        if let Some(item) = finished_download(&downloads, id) {
+                            if downloads::open_file(&item.path).is_err() {
+                                toast(&chrome_webview, "The file was moved or deleted");
+                            }
+                        }
+                    }
+                    IpcCommand::ShowDownload { id } => {
+                        if let Some(item) = finished_download(&downloads, id) {
+                            let found = std::path::Path::new(&item.path).exists();
+                            if !found || downloads::show_in_folder(&item.path).is_err() {
+                                toast(&chrome_webview, "The file was moved or deleted");
+                            }
+                        }
+                    }
+                    IpcCommand::CancelDownload { id } => {
+                        #[cfg(target_os = "windows")]
+                        downloads::cancel(id);
+                        #[cfg(not(target_os = "windows"))]
+                        {
+                            let _ = id;
+                            toast(&chrome_webview, "This system cannot cancel downloads");
+                        }
+                    }
+                    // Both only shorten the list. The files stay on disk.
+                    IpcCommand::RemoveDownload { id } => {
+                        downloads.retain(|d| d.id != id || d.state == downloads::ACTIVE);
+                        save_downloads!();
+                        sync!();
+                    }
+                    IpcCommand::ClearDownloads => {
+                        downloads.retain(|d| d.state == downloads::ACTIVE);
+                        save_downloads!();
+                        sync!();
+                    }
+                    IpcCommand::PickDownloadDir => {
+                        #[cfg(target_os = "windows")]
+                        if let Some(dir) = downloads::pick_folder(window.hwnd()) {
+                            storage::set_downloads_dir(&dir);
+                            data.settings.download_dir = dir;
+                            storage::save_data(&data);
+                            sync!();
+                        }
+                    }
+                    IpcCommand::ResetDownloadDir => {
+                        storage::set_downloads_dir("");
+                        data.settings.download_dir.clear();
+                        storage::save_data(&data);
+                        sync!();
+                    }
+                    IpcCommand::DeleteHistoryEntry { url, timestamp } => {
+                        data.history.retain(|h| h.url != url || h.timestamp != timestamp);
+                        storage::save_data(&data);
+                        sync!();
+                    }
+                    IpcCommand::ClearBrowsingData => {
+                        // The interface shares its profile with normal tabs, so this clears theirs.
+                        let cleared = chrome_webview.clear_all_browsing_data().is_ok();
+                        data.history.clear();
+                        downloads.retain(|d| d.state == downloads::ACTIVE);
+                        save_downloads!();
+                        sync!();
+                        let message = if cleared {
+                            "Browsing data cleared"
+                        } else {
+                            "History cleared, but cookies and cache could not be"
+                        };
+                        toast(&chrome_webview, message);
+                    }
+                    IpcCommand::SetHomeUrl { url } => {
+                        data.settings.home_url = if url.trim().is_empty() {
+                            DEFAULT_HOME_URL.to_string()
+                        } else {
+                            normalize_url(&url, &data.settings.search_engine)
+                        };
+                        storage::save_data(&data);
+                        sync!();
+                    }
+                    IpcCommand::SetStartup { mode } => {
+                        if matches!(mode.as_str(), "home" | "restore") {
+                            data.settings.startup = mode;
+                            storage::save_data(&data);
+                        }
+                        sync!();
+                    }
+                    IpcCommand::TogglePopupBlocker => {
+                        data.settings.block_popups = !data.settings.block_popups;
+                        #[cfg(target_os = "windows")]
+                        tab_events::BLOCK_POPUPS
+                            .store(data.settings.block_popups, Ordering::Relaxed);
+                        storage::save_data(&data);
+                        sync!();
+                    }
                     IpcCommand::Home => {
                         if let Some(tab) = tabs.get_mut(&active_tab) {
-                            tab.url = DEFAULT_HOME_URL.to_string();
-                            tab.loading = true;
-                            let _ = tab.webview.load_url(DEFAULT_HOME_URL);
+                            tab.url = data.settings.home_url.clone();
+                            tab.loading = tab.url != NEWTAB_URL;
+                            let _ = tab.webview.load_url(&tab.url);
                         }
                         sync_chrome_ui(
                             &chrome_webview,
@@ -2786,7 +3383,7 @@ fn main() -> wry::Result<()> {
                             tab.zoom = if delta == 0.0 {
                                 1.0
                             } else {
-                                (tab.zoom + delta).clamp(0.5, 2.5)
+                                (tab.zoom + delta).clamp(0.25, 5.0)
                             };
                             let _ = tab.webview.zoom(tab.zoom);
                         }
@@ -2806,6 +3403,7 @@ fn main() -> wry::Result<()> {
                         );
                     }
                     IpcCommand::FindInPage { query, backwards } => {
+                        last_find.clone_from(&query);
                         if let Some(tab) = tabs.get(&active_tab) {
                             if let Ok(q_json) = serde_json::to_string(&query) {
                                 let script = format!("window.find({q_json}, false, {backwards}, true);");
@@ -2842,6 +3440,7 @@ fn main() -> wry::Result<()> {
                                 data.settings.force_dark_mode,
                                 &next_download_id,
                                 &data.settings.user_agent,
+                                None,
                                 None,
                             ) {
                                 tab.workspace = active_workspace.clone();
@@ -3321,6 +3920,7 @@ fn main() -> wry::Result<()> {
                                     &next_download_id,
                                     &data.settings.user_agent,
                                     None,
+                                    None,
                                 ) {
                                     tab.workspace = active_workspace.clone();
                                     tabs.insert(new_id, tab);
@@ -3383,6 +3983,7 @@ fn main() -> wry::Result<()> {
                                 data.settings.force_dark_mode,
                                 &next_download_id,
                                 &data.settings.user_agent,
+                                None,
                                 None,
                             ) {
                                 tab.workspace = active_workspace.clone();
@@ -3955,6 +4556,7 @@ fn main() -> wry::Result<()> {
                             &next_download_id,
                             &data.settings.user_agent,
                             profile.as_deref(),
+                            None,
                         ) {
                             tab.workspace = active_workspace.clone();
                             tab.container = Some(container);
@@ -4083,6 +4685,7 @@ fn main() -> wry::Result<()> {
                                 &next_download_id,
                                 &data.settings.user_agent,
                                 profile.as_deref(),
+                                None,
                             ) {
                                 tab.workspace = ws;
                                 tab.container = ctr;
@@ -4135,18 +4738,21 @@ fn main() -> wry::Result<()> {
                         for tid in to_close {
                             tab_order.retain(|&x| x != tid);
                             if let Some(removed) = tabs.remove(&tid) {
-                                if !removed.incognito {
-                                    closed_tabs.push(removed.url.clone());
+                                if !removed.incognito && removed.has_page && removed.url != NEWTAB_URL {
+                                    closed_tabs.push(removed.session());
                                 }
                                 let _ = removed.webview.set_visible(false);
-                                drop(removed);
+                                if has_active_download(&downloads, tid) {
+                                    downloading_tabs.push(removed);
+                                }
                             }
                             if split_tab == Some(tid) {
                                 split_tab = None;
                             }
                         }
-                        if tabs.contains_key(&id) {
+                        if id != active_tab && tabs.contains_key(&id) {
                             active_tab = id;
+                            send!(IpcCommand::SwitchTab { id });
                         }
                         apply_layout(
                             &window,
@@ -4975,14 +5581,7 @@ fn main() -> wry::Result<()> {
                         window.set_maximized(!window.is_maximized());
                     }
                     IpcCommand::CloseWindow => {
-                        data.session_tabs = tab_order
-                            .iter()
-                            .filter_map(|id| tabs.get(id))
-                            .filter(|t| !t.incognito)
-                            .map(|t| t.url.clone())
-                            .collect();
-                        storage::save_data(&data);
-                        *control_flow = ControlFlow::Exit;
+                        quit!();
                     }
                 },
             },
@@ -5031,5 +5630,36 @@ mod tests {
     #[test]
     fn newtab_page_has_the_attributes_that_get_replaced() {
         assert!(NEWTAB_HTML.contains(NEWTAB_DEFAULT_ATTRS));
+    }
+
+    #[test]
+    fn local_servers_open_without_https() {
+        for (input, expected) in [
+            ("localhost:3000", "http://localhost:3000"),
+            ("localhost", "http://localhost"),
+            ("127.0.0.1:8099/a?b=1", "http://127.0.0.1:8099/a?b=1"),
+            ("192.168.1.1", "http://192.168.1.1"),
+            ("antrian.test/login", "http://antrian.test/login"),
+            ("laptop:8080", "http://laptop:8080"),
+        ] {
+            assert_eq!(normalize_url(input, "google"), expected);
+        }
+    }
+
+    #[test]
+    fn addresses_and_searches_are_told_apart() {
+        assert_eq!(normalize_url("zivar.my.id", "google"), "https://zivar.my.id/");
+        assert_eq!(normalize_url("https://a.id/x", "google"), "https://a.id/x");
+        assert_eq!(normalize_url("", "google"), NEWTAB_URL);
+        for search in ["cuaca besok", "2026", "todo: beli susu", "localhost adalah"] {
+            let url = normalize_url(search, "google");
+            assert!(url.starts_with("https://www.google.com/search?q="), "{search}: {url}");
+        }
+    }
+
+    #[test]
+    fn new_tab_page_keeps_its_own_address() {
+        assert_eq!(public_url("http://rustbrowser.newtab/".into()), NEWTAB_URL);
+        assert_eq!(public_url("https://a.id/".into()), "https://a.id/");
     }
 }
