@@ -2094,7 +2094,7 @@
           <select id="workspace-select"></select>
         </label>
         <div class="drawer-shield">
-          <span>Zivar 0.4.0</span>
+          <span>Zivar 0.4.1</span>
           <strong id="drawer-adblock-pill">0 blocked</strong>
         </div>
       </div>
@@ -3279,6 +3279,7 @@
     }
 
     function describeDownload(d) {
+      if (d.needsConfirm) return "This type of file can harm your computer. Keep it only if you trust where it came from.";
       if (d.state === "active") {
         return d.total
           ? `${formatBytes(d.received)} of ${formatBytes(d.total)} (${Math.min(100, Math.floor(d.received / d.total * 100))}%)`
@@ -3291,7 +3292,7 @@
     function updateDownloadRow(row, d) {
       row.querySelector(".list-sub").textContent = describeDownload(d);
       const bar = row.querySelector("progress");
-      bar.hidden = d.state !== "active";
+      bar.hidden = d.state !== "active" || d.needsConfirm;
       if (d.total) { bar.max = d.total; bar.value = d.received; }
     }
 
@@ -4195,7 +4196,10 @@
             btn.addEventListener("click", () => sendIpc({ type, id: d.id }));
             row.appendChild(btn);
           };
-          if (d.state === "active") {
+          if (d.needsConfirm) {
+            addButton("Keep", "keep_download");
+            addButton("Discard", "cancel_download");
+          } else if (d.state === "active") {
             addButton("Cancel", "cancel_download");
           } else {
             if (d.state === "done") {

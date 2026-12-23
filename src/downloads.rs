@@ -16,6 +16,9 @@ pub enum DownloadEvent {
     },
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     Progress { id: u32, received: u64 },
+    /// The file can harm the computer, so the download waits for `answer`.
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    NeedsConfirm { id: u32 },
     Finished { id: u32, state: &'static str },
 }
 
@@ -24,6 +27,27 @@ pub const DONE: &str = "done";
 pub const FAILED: &str = "failed";
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub const CANCELED: &str = "canceled";
+
+/// Kinds of files that can run a program or change the system once they are opened.
+#[cfg(any(target_os = "windows", test))]
+fn can_harm(path: &Path) -> bool {
+    const EXTENSIONS: &[&str] = &[
+        "accda", "accdb", "accde", "ade", "adp", "appcontent-ms", "appinstaller", "application",
+        "appref-ms", "appx", "appxbundle", "asp", "aspx", "bas", "bat", "cab", "cer", "chm", "cmd",
+        "cnt", "com", "cpl", "crt", "dll", "diagcab", "drv", "exe", "fon", "gadget", "grp", "hlp",
+        "hpj", "hta", "img", "inf", "ins", "iso", "isp", "jar", "jnlp", "job", "js", "jse",
+        "library-ms", "lnk", "local", "mad", "maf", "mag", "mam", "manifest", "maq", "mar", "mas",
+        "mat", "mau", "mav", "maw", "mda", "mdb", "mde", "mdt", "mdw", "mdz", "msc", "msh", "msh1",
+        "msh1xml", "msh2", "msh2xml", "mshxml", "msi", "msix", "msixbundle", "msp", "mst", "ocx",
+        "ops", "pcd", "pif", "plg", "prf", "prg", "ps1", "ps1xml", "ps2", "ps2xml", "psc1", "psc2",
+        "pst", "py", "pyc", "pyw", "rb", "reg", "scf", "scr", "sct", "search-ms", "settingcontent-ms",
+        "shb", "shs", "slk", "sys", "theme", "themepack", "url", "vb", "vbe", "vbs", "vhd", "vhdx",
+        "vsmacros", "vsw", "website", "ws", "wsc", "wsf", "wsh", "xbap", "xll", "xrm-ms",
+    ];
+    let Some(extension) = path.extension() else { return false };
+    let extension = extension.to_string_lossy().to_ascii_lowercase();
+    EXTENSIONS.contains(&extension.as_str())
+}
 
 /// Picks a path in `dir` that neither an existing file nor a running download uses, by adding
 /// " (1)", " (2)" and so on before the extension.
@@ -117,7 +141,7 @@ pub fn pick_folder(owner: isize) -> Option<String> {
 }
 
 #[cfg(target_os = "windows")]
-pub use tracker::{attach, cancel};
+pub use tracker::{answer, attach, cancel};
 
 /// Follows each download through WebView2, which wry only reports at the start and the end.
 #[cfg(target_os = "windows")]
@@ -132,8 +156,8 @@ mod tracker {
     use tao::event_loop::EventLoopProxy;
     use webview2_com::Microsoft::Web::WebView2::Win32::*;
     use webview2_com::{
-        BytesReceivedChangedEventHandler, DownloadStartingEventHandler, StateChangedEventHandler,
-        take_pwstr,
+        BytesReceivedChangedEventHandler, DownloadStartingEventHandler,
+        SaveFileSecurityCheckStartingEventHandler, StateChangedEventHandler, take_pwstr,
     };
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor};
@@ -146,9 +170,30 @@ mod tracker {
         /// Running downloads and the paths they will be saved to.
         static RUNNING: RefCell<HashMap<u32, (ICoreWebView2DownloadOperation, PathBuf)>> =
             RefCell::new(HashMap::new());
+        /// Downloads that wait for the person to keep or discard them.
+        static WAITING: RefCell<HashMap<u32, Waiting>> = RefCell::new(HashMap::new());
+    }
+
+    type Waiting = (ICoreWebView2SaveFileSecurityCheckStartingEventArgs, ICoreWebView2Deferral);
+
+    /// Keeps or discards a download that waits for the person.
+    pub fn answer(id: u32, keep: bool) {
+        let Some((args, deferral)) = WAITING.with_borrow_mut(|waiting| waiting.remove(&id)) else {
+            return;
+        };
+        let _ = unsafe {
+            if keep { args.SetSuppressDefaultPolicy(true) } else { args.SetCancelSave(true) }
+        };
+        let _ = unsafe { deferral.Complete() };
+        if !keep {
+            cancel(id);
+        }
     }
 
     pub fn cancel(id: u32) {
+        if WAITING.with_borrow(|waiting| waiting.contains_key(&id)) {
+            return answer(id, false);
+        }
         // Cancelling reports the new state at once, so the map must not stay borrowed.
         let operation = RUNNING.with_borrow(|running| running.get(&id).map(|(op, _)| op.clone()));
         if let Some(operation) = operation {
@@ -165,6 +210,7 @@ mod tracker {
     ) {
         let Ok(core) = webview.webview().cast::<ICoreWebView2_4>() else { return };
         let proxy = proxy.clone();
+        let check_proxy = proxy.clone();
         let next_id = Arc::clone(next_id);
         let controller = webview.controller();
         let handler = DownloadStartingEventHandler::create(Box::new(move |core, args| {
@@ -175,6 +221,39 @@ mod tracker {
             unsafe { start(&args, tab_id, &proxy, next_id.fetch_add(1, Ordering::Relaxed)) }
         }));
         let _ = unsafe { core.add_DownloadStarting(&handler, &mut 0) };
+
+        // For files such as programs WebView2 waits for an answer in its own popup, which `start`
+        // hides. Without an answer the download never finishes, so Zivar has to ask instead.
+        if let Ok(core) = core.cast::<ICoreWebView2_26>() {
+            let handler = SaveFileSecurityCheckStartingEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                unsafe { check(&args, &check_proxy) }
+            }));
+            let _ = unsafe { core.add_SaveFileSecurityCheckStarting(&handler, &mut 0) };
+        }
+    }
+
+    unsafe fn check(
+        args: &ICoreWebView2SaveFileSecurityCheckStartingEventArgs,
+        proxy: &EventLoopProxy<UserEvent>,
+    ) -> windows::core::Result<()> {
+        unsafe {
+            let mut path = PWSTR::null();
+            args.FilePath(&mut path)?;
+            let path = PathBuf::from(take_pwstr(path));
+            let id = RUNNING.with_borrow(|running| {
+                running.iter().find(|(_, (_, p))| *p == path).map(|(&id, _)| id)
+            });
+            // Files that a page saves in another way keep WebView2's own check.
+            let Some(id) = id else { return Ok(()) };
+            if !can_harm(&path) {
+                return args.SetSuppressDefaultPolicy(true);
+            }
+            let deferral = args.GetDeferral()?;
+            WAITING.with_borrow_mut(|waiting| waiting.insert(id, (args.clone(), deferral)));
+            let _ = proxy.send_event(UserEvent::Download(DownloadEvent::NeedsConfirm { id }));
+            Ok(())
+        }
     }
 
     /// A tab opened only for this download asks to be closed at once, and wry then destroys the
@@ -271,6 +350,8 @@ mod tracker {
                         }
                     };
                     RUNNING.with_borrow_mut(|running| running.remove(&id));
+                    // The connection can fail before the person answers.
+                    WAITING.with_borrow_mut(|waiting| waiting.remove(&id));
                     let _ = state_proxy
                         .send_event(UserEvent::Download(DownloadEvent::Finished { id, state }));
                     Ok(())
@@ -310,6 +391,16 @@ mod tests {
         let reserved = HashSet::from([dir.join("foto.jpg")]);
         assert_eq!(unique_path(&dir, "foto.jpg", &reserved), dir.join("foto (1).jpg"));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn programs_need_an_answer() {
+        for name in ["arke-setup.exe", "SETUP.MSI", "skrip.ps1"] {
+            assert!(can_harm(Path::new(name)), "{name}");
+        }
+        for name in ["laporan.exe.pdf", "exe", "foto.jpg", "arsip.zip"] {
+            assert!(!can_harm(Path::new(name)), "{name}");
+        }
     }
 
     #[test]
