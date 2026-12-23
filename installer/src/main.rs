@@ -178,7 +178,7 @@ impl App {
         self.controls.clear();
         p.fill(rect(0.0, 0.0, WIDTH, HEIGHT), 0.0, SURFACE);
         p.fill(rect(0.0, 0.0, PANEL_WIDTH, HEIGHT), 0.0, PANEL);
-        p.mark((PANEL_WIDTH - 124.0 * 1.15) / 2.0, 124.0, 1.15, self.lit());
+        p.mark(rect((PANEL_WIDTH - 160.0) / 2.0, 112.0, 160.0, 160.0), self.lit());
 
         self.draw_website(p);
         if !matches!(self.stage, Stage::Working) {

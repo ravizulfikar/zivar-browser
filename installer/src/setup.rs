@@ -29,7 +29,9 @@ static APP_ICON: &[u8] = include_bytes!("../../assets/icon.ico");
 
 const BROWSER_NAME: &str = "zivar-browser.exe";
 const UNINSTALLER_NAME: &str = "uninstall.exe";
-const ICON_NAME: &str = "icon_v2.ico";
+/// Renamed when the logo changes, because Explorer caches icons by file name.
+const ICON_NAME: &str = "icon_v3.ico";
+const OLD_ICON_NAME: &str = "icon_v2.ico";
 const SHORTCUT_NAME: &str = "Zivar Browser.lnk";
 const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\ZivarBrowser";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -82,8 +84,9 @@ pub fn install(desktop: bool, text: &Text, progress: &dyn Fn(u32)) -> Result<boo
         .and_then(fs::read)
         .and_then(|program| write_file(&uninstaller, &program))
         .map_err(|e| cannot_write(&uninstaller, e))?;
-    // Versions up to 0.3.1 used a script instead.
+    // Versions up to 0.3.1 used a script and an older icon.
     let _ = fs::remove_file(dir.join("uninstall.cmd"));
+    let _ = fs::remove_file(dir.join(OLD_ICON_NAME));
     progress(65);
 
     register(&dir, &uninstaller, &icon).map_err(|e| format!("{}\n{e}", text.cannot_register))?;
@@ -110,7 +113,7 @@ pub fn uninstall(text: &Text, progress: &dyn Fn(u32)) -> Result<(), String> {
     close_browser(&dir.join(BROWSER_NAME));
     progress(30);
 
-    for name in [BROWSER_NAME, "WebView2Loader.dll", ICON_NAME, "uninstall.cmd"] {
+    for name in [BROWSER_NAME, "WebView2Loader.dll", ICON_NAME, OLD_ICON_NAME, "uninstall.cmd"] {
         let path = dir.join(name);
         retry(|| match fs::remove_file(&path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),

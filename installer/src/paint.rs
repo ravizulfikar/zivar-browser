@@ -18,6 +18,7 @@ pub const PANEL: u32 = 0x0f1722;
 pub const SURFACE: u32 = 0x1a2431;
 pub const RAISED: u32 = 0x243142;
 pub const RAISED_HOVER: u32 = 0x2f3f53;
+pub const OUTLINE: u32 = 0x4a6078;
 pub const TEXT: u32 = 0xe9f0f7;
 pub const MUTED: u32 = 0x9aacbf;
 pub const ACCENT: u32 = 0x33b5e5;
@@ -117,52 +118,37 @@ impl Painter {
         }
     }
 
-    /// The Zivar mark, 124 by 120 units before `size` is applied. `lit` from 0 to 1 lights
-    /// it along the stroke of the letter: across the top, down the diagonal, then across
-    /// the bottom.
-    pub fn mark(&self, x: f32, y: f32, size: f32, lit: f32) {
-        let at = |points: &[(f32, f32)]| {
-            to_points(&points.iter().map(|p| (x + p.0 * size, y + p.1 * size)).collect::<Vec<_>>())
-        };
-        let letter = at(&[
-            (0.0, 0.0), (124.0, 0.0), (124.0, 29.0), (44.0, 90.0), (124.0, 90.0),
-            (124.0, 120.0), (0.0, 120.0), (0.0, 92.0), (80.0, 30.0), (0.0, 30.0),
-        ]);
-        let dash = at(&[(0.0, 42.0), (32.0, 42.0), (32.0, 52.0), (0.0, 52.0)]);
-        let polygon = |points: &[PointF], brush: *mut GpBrush| unsafe {
-            GdipFillPolygon(self.graphics, brush, points.as_ptr(), points.len() as i32, FillModeAlternate);
-        };
-        unsafe {
-            let mut dim = null_mut();
-            GdipCreateSolidFill(argb(RAISED), &mut dim);
-            polygon(&letter, dim.cast());
-            polygon(&dash, dim.cast());
-            GdipDeleteBrush(dim.cast());
-
-            let ends = at(&[(0.0, -1.0), (124.0, 121.0)]);
+    /// The Zivar mark, the same shapes as `assets/logo.svg`. `lit` from 0 to 1 draws the Z
+    /// from start to end while the globe behind it gains its color.
+    pub fn mark(&self, area: Rect, lit: f32) {
+        let size = area.w / 32.0;
+        let at = |x: f32, y: f32| (area.x + x * size, area.y + y * size);
+        let globe = rect(area.x + size, area.y + size, 30.0 * size, 30.0 * size);
+        self.fill(globe, 15.0 * size, RAISED);
+        self.with_path(globe, 15.0 * size, |path| unsafe {
+            let alpha = ((lit * 255.0) as u32) << 24;
+            let ends = to_points(&[at(1.0, 1.0), at(31.0, 31.0)]);
             let mut light = null_mut();
-            GdipCreateLineBrush(&ends[0], &ends[1], argb(0xc9efff), argb(0x0b93c9), WrapModeTileFlipXY, &mut light);
-            // Each stroke of the letter takes a share of the way close to its length.
-            let part = |from: f32, share: f32| ((lit - from) / share).clamp(0.0, 1.0);
-            let (top, diagonal, bottom) = (part(0.0, 0.3), part(0.3, 0.4), part(0.7, 0.3));
-            for clip in [
-                rect(0.0, 0.0, 124.0 * top, 30.0),
-                rect(0.0, 30.0, 124.0, 60.0 * diagonal),
-                rect(0.0, 90.0, 124.0 * bottom, 30.0),
-            ] {
-                if clip.w <= 0.0 || clip.h <= 0.0 {
-                    continue;
-                }
-                GdipSetClipRect(
-                    self.graphics,
-                    x + clip.x * size, y + clip.y * size, clip.w * size, clip.h * size,
-                    CombineModeReplace,
-                );
-                polygon(&letter, light.cast());
-                polygon(&dash, light.cast());
-            }
-            GdipResetClip(self.graphics);
+            GdipCreateLineBrush(
+                &ends[0], &ends[1], alpha | 0x45c4f2, alpha | 0x0878ab, WrapModeTileFlipXY, &mut light,
+            );
+            GdipFillPath(self.graphics, light.cast(), path);
             GdipDeleteBrush(light.cast());
+
+            let (x, y) = at(9.4, 1.8);
+            let mut meridian = null_mut();
+            GdipCreatePen1(0x61ff_ffff, 1.5 * size, UnitWorld, &mut meridian);
+            GdipDrawEllipse(self.graphics, meridian, x, y, 13.2 * size, 28.4 * size);
+            GdipDeletePen(meridian);
+        });
+
+        let mut letter = curve((5.2, 10.6), (16.0, 7.4), (26.3, 10.6));
+        letter.extend(curve((5.7, 21.4), (16.0, 24.6), (26.8, 21.4)));
+        let letter: Vec<_> = letter.into_iter().map(|(x, y)| at(x, y)).collect();
+        self.lines(&letter, 3.6 * size, OUTLINE);
+        let drawn = start_of(&letter, lit);
+        if drawn.len() > 1 {
+            self.lines(&drawn, 3.6 * size, 0xffffff);
         }
     }
 
@@ -249,4 +235,34 @@ impl Drop for Painter {
 
 fn to_points(points: &[(f32, f32)]) -> Vec<PointF> {
     points.iter().map(|&(x, y)| PointF { X: x, Y: y }).collect()
+}
+
+/// Points along a quadratic curve, the `Q` of an SVG path.
+fn curve(from: (f32, f32), control: (f32, f32), to: (f32, f32)) -> Vec<(f32, f32)> {
+    let mix = |a: f32, b: f32, c: f32, t: f32| (1.0 - t).powi(2) * a + 2.0 * (1.0 - t) * t * b + t * t * c;
+    (0..=24)
+        .map(|i| i as f32 / 24.0)
+        .map(|t| (mix(from.0, control.0, to.0, t), mix(from.1, control.1, to.1, t)))
+        .collect()
+}
+
+/// The first `share` of a line, measured by length.
+fn start_of(points: &[(f32, f32)], share: f32) -> Vec<(f32, f32)> {
+    let length = |a: (f32, f32), b: (f32, f32)| (b.0 - a.0).hypot(b.1 - a.1);
+    let total: f32 = points.windows(2).map(|p| length(p[0], p[1])).sum();
+    let mut left = total * share;
+    let mut start = Vec::new();
+    for pair in points.windows(2) {
+        if left <= 0.0 {
+            break;
+        }
+        let (a, b) = (pair[0], pair[1]);
+        let part = (left / length(a, b)).min(1.0);
+        if start.is_empty() {
+            start.push(a);
+        }
+        start.push((a.0 + (b.0 - a.0) * part, a.1 + (b.1 - a.1) * part));
+        left -= length(a, b);
+    }
+    start
 }
