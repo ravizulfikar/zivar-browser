@@ -1111,6 +1111,7 @@ fn create_tab(
 
     let webview = builder.build_as_child(window)?;
     attach_windows_hotkeys(&webview, proxy);
+    attach_request_blocker(&webview, adblock_flag);
 
     Ok(Tab {
         id,
@@ -1267,6 +1268,69 @@ fn attach_windows_hotkeys(webview: &WebView, proxy: &EventLoopProxy<UserEvent>) 
 
 #[cfg(not(target_os = "windows"))]
 fn attach_windows_hotkeys(_webview: &WebView, _proxy: &EventLoopProxy<UserEvent>) {}
+
+/// Stops ad and tracker requests before they are downloaded, so they cost no memory.
+#[cfg(target_os = "windows")]
+fn attach_request_blocker(webview: &WebView, adblock_flag: &Arc<AtomicBool>) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+        COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL, ICoreWebView2_22,
+    };
+    use webview2_com::{take_pwstr, WebResourceRequestedEventHandler};
+    use windows::core::{w, Interface, HSTRING, PWSTR};
+
+    let core = webview.webview();
+    let env = webview.environment();
+    let enabled = Arc::clone(adblock_flag);
+    // The newer call also covers cross-site iframes and workers.
+    let core_22 = core.cast::<ICoreWebView2_22>().ok();
+    unsafe {
+        for pattern in adblock::request_filters() {
+            let pattern = HSTRING::from(pattern);
+            let _ = match &core_22 {
+                Some(core_22) => core_22.AddWebResourceRequestedFilterWithRequestSourceKinds(
+                    &pattern,
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                    COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+                ),
+                None => core
+                    .AddWebResourceRequestedFilter(&pattern, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL),
+            };
+        }
+
+        let mut token = 0i64;
+        let _ = core.add_WebResourceRequested(
+            &WebResourceRequestedEventHandler::create(Box::new(move |sender, args| {
+                let (Some(sender), Some(args)) = (sender, args) else { return Ok(()) };
+                if !enabled.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                let mut uri = PWSTR::null();
+                args.Request()?.Uri(&mut uri)?;
+                let uri = take_pwstr(uri);
+                let mut page = PWSTR::null();
+                sender.Source(&mut page)?;
+                let page = take_pwstr(page);
+                let mut context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT::default();
+                args.ResourceContext(&mut context)?;
+                let is_document = context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT;
+
+                if adblock::should_block_request(&uri, &page, is_document) {
+                    let response =
+                        env.CreateWebResourceResponse(None, 403, w!("Blocked"), w!(""))?;
+                    args.SetResponse(&response)?;
+                    adblock::count_blocked_request();
+                }
+                Ok(())
+            })),
+            &mut token,
+        );
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn attach_request_blocker(_webview: &WebView, _adblock_flag: &Arc<AtomicBool>) {}
 
 #[cfg(target_os = "windows")]
 fn set_webview_low_memory(webview: &WebView) {
@@ -1638,6 +1702,7 @@ fn main() -> wry::Result<()> {
                     }
                 }
                 UserEvent::PageLoading(id, loading) => {
+                    blocked_count += adblock::take_blocked_requests();
                     if let Some(tab) = tabs.get_mut(&id) {
                         tab.loading = if tab.sleeping { false } else { loading };
                         if !loading && !tab.sleeping {
@@ -1935,9 +2000,11 @@ fn main() -> wry::Result<()> {
                     );
                 }
                 UserEvent::MemoryTick => {
+                    let newly_blocked = adblock::take_blocked_requests();
+                    blocked_count += newly_blocked;
+                    let mut changed = newly_blocked > 0;
                     if data.settings.eco_ram_mode {
                         let now = storage::now_secs();
-                        let mut changed = false;
                         for (&tid, tab) in tabs.iter_mut() {
                             let is_visible = tid == active_tab || Some(tid) == split_tab;
                             if is_visible {
@@ -1960,22 +2027,22 @@ fn main() -> wry::Result<()> {
                         }
                         set_webview_low_memory(&chrome_webview);
                         trim_host_working_set();
-                        if changed {
-                            sync_chrome_ui(
-                                &chrome_webview,
-                                &tabs,
-                                &tab_order,
-                                active_tab,
-                                split_tab,
-                                &data,
-                                &downloads,
-                                &active_workspace,
-                                &dev_logs,
-                                &extra_ui,
-                                &viewport_preset,
-                                blocked_count,
-                            );
-                        }
+                    }
+                    if changed {
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
                     }
                 }
                 UserEvent::OpenNewTab(url, incognito) => {
