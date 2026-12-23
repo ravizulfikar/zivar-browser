@@ -1,17 +1,49 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark" data-search="google">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>New Tab · Zivar Browser</title>
+  <title>New Tab</title>
   <style>
     :root {
-      --bg: #0c1017;
-      --surface: #131b26;
-      --border: #233246;
-      --text: #edf4fa;
-      --muted: #8295ab;
+      color-scheme: dark;
+      --bg: #1a2431;
+      --field: #0f1722;
+      --tile: #243142;
+      --hover: rgba(170, 205, 240, 0.1);
+      --text: #e9f0f7;
+      --muted: #9aacbf;
       --accent: #33b5e5;
+      --mark: #e9f0f7;
+    }
+
+    html[data-theme="light"] {
+      color-scheme: light;
+      --bg: #f8fafc;
+      --field: #e8eef4;
+      --tile: #e3ebf2;
+      --hover: rgba(20, 60, 95, 0.08);
+      --text: #13202d;
+      --muted: #51667a;
+      --accent: #00779f;
+      --mark: #13202d;
+    }
+
+    html[data-theme="midnight"] {
+      --bg: #171a21;
+      --field: #0d0f13;
+      --tile: #232833;
+      --muted: #98a1b0;
+      --accent: #60a5fa;
+    }
+
+    html[data-theme="rose"] {
+      --bg: #292024;
+      --field: #1a1416;
+      --tile: #382c31;
+      --text: #f4ecee;
+      --muted: #b5a3a9;
+      --accent: #e88aa4;
     }
 
     * {
@@ -24,311 +56,222 @@
       min-height: 100vh;
       background: var(--bg);
       color: var(--text);
-      font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+      font: 13px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
       display: flex;
       flex-direction: column;
       align-items: center;
-      justify-content: center;
-      padding: 36px 20px;
-      gap: 24px;
+      padding: clamp(48px, 21vh, 190px) 24px 72px;
     }
 
-    .zivar-hero {
+    .mark {
+      width: 72px;
+      height: 72px;
+      margin-bottom: 36px;
+    }
+
+    form {
+      width: 100%;
+      max-width: 584px;
       display: flex;
       align-items: center;
-      gap: 9px;
-      padding: 5px 12px 5px 7px;
-      border-radius: 7px;
-      background: var(--surface);
-      border: 1px solid var(--border);
-    }
-
-    .zivar-wordmark {
-      font-size: 12px;
-      font-weight: 600;
-      letter-spacing: 0.2px;
+      height: 48px;
+      padding: 0 20px;
+      gap: 14px;
+      border-radius: 24px;
+      background: var(--field);
       color: var(--muted);
     }
 
-    .clock-wrap {
-      text-align: center;
+    form:focus-within {
+      box-shadow: inset 0 0 0 2px var(--accent);
     }
 
-    .clock {
-      font-size: 54px;
-      font-weight: 600;
-      font-variant-numeric: tabular-nums;
-      letter-spacing: -1.5px;
-      line-height: 1;
-    }
-
-    .date {
-      color: var(--muted);
-      font-size: 13px;
-      margin-top: 8px;
-    }
-
-    .search-shell {
-      width: 100%;
-      max-width: 600px;
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-    }
-
-    .search-form {
-      width: 100%;
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 5px 6px 5px 14px;
-      transition: border-color 0.12s;
-    }
-
-    .search-form:focus-within {
-      border-color: var(--accent);
-    }
-
-    .search-form input {
+    form input {
       flex: 1;
+      min-width: 0;
+      height: 100%;
       border: none;
       outline: none;
       background: transparent;
       color: var(--text);
-      font-size: 14px;
-      padding: 6px 0;
+      font: inherit;
+      font-size: 15px;
     }
 
-    .search-form input::placeholder {
+    form input::placeholder,
+    textarea::placeholder {
       color: var(--muted);
     }
 
-    .search-form button {
-      border: none;
-      background: var(--accent);
-      color: #141416;
-      font-weight: 600;
-      font-size: 13px;
-      padding: 8px 16px;
-      border-radius: 7px;
-      cursor: pointer;
-    }
-
-    .bang-hints {
+    .sites {
       display: flex;
-      justify-content: center;
       flex-wrap: wrap;
-      gap: 6px;
-      font-size: 11px;
-      color: var(--muted);
-    }
-
-    .bang-pill {
-      padding: 3px 9px;
-      border-radius: 6px;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      cursor: pointer;
-      transition: border-color 0.12s, color 0.12s;
-    }
-
-    .bang-pill:hover {
-      border-color: var(--accent);
-      color: var(--text);
-    }
-
-    .speed-dial {
-      width: 100%;
-      max-width: 640px;
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
-      gap: 10px;
-    }
-
-    .dial-item {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 8px;
-      padding: 14px 10px;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      text-decoration: none;
-      color: var(--text);
-      transition: border-color 0.12s, background 0.12s;
-    }
-
-    .dial-item:hover {
-      border-color: var(--accent);
-      background: #222226;
-    }
-
-    .dial-icon {
-      width: 32px;
-      height: 32px;
-      border-radius: 7px;
-      background: #141416;
-      border: 1px solid var(--border);
-      display: flex;
-      align-items: center;
       justify-content: center;
+      gap: 4px;
+      margin-top: 32px;
+      max-width: 700px;
     }
 
-    .dial-icon img {
-      width: 18px;
-      height: 18px;
-      border-radius: 3px;
-    }
-
-    .dial-label {
-      font-size: 12px;
-      font-weight: 500;
-      color: var(--muted);
-    }
-
-    .notes-card {
-      width: 100%;
-      max-width: 640px;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 12px 14px;
+    .site {
       display: flex;
       flex-direction: column;
-      gap: 6px;
+      align-items: center;
+      gap: 10px;
+      width: 104px;
+      padding: 14px 8px 12px;
+      border-radius: 10px;
+      color: var(--text);
+      font-size: 12px;
+      text-decoration: none;
     }
 
-    .notes-header {
-      display: flex;
-      justify-content: space-between;
-      font-size: 11px;
-      font-weight: 600;
+    .site:hover {
+      background: var(--hover);
+    }
+
+    .site:focus-visible,
+    .notes button:focus-visible {
+      outline: 2px solid var(--accent);
+    }
+
+    .site i {
+      width: 48px;
+      height: 48px;
+      border-radius: 50%;
+      background: var(--tile);
+      display: grid;
+      place-items: center;
+      font: 600 18px "Segoe UI", system-ui, sans-serif;
       color: var(--muted);
     }
 
-    #quick-notes {
-      width: 100%;
-      min-height: 76px;
-      resize: vertical;
+    .site img {
+      width: 24px;
+      height: 24px;
+    }
+
+    .notes {
+      position: fixed;
+      right: 20px;
+      bottom: 16px;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 8px;
+    }
+
+    .notes button {
+      height: 34px;
+      padding: 0 16px;
       border: none;
-      outline: none;
+      border-radius: 17px;
       background: transparent;
+      color: var(--muted);
+      font: inherit;
+    }
+
+    .notes button:hover {
+      background: var(--hover);
       color: var(--text);
-      font-family: inherit;
-      font-size: 13px;
+    }
+
+    .notes textarea {
+      display: none;
+      width: 320px;
+      height: 220px;
+      padding: 14px 16px;
+      border: none;
+      border-radius: 10px;
+      outline: none;
+      resize: none;
+      background: var(--field);
+      color: var(--text);
+      font: inherit;
       line-height: 1.5;
+    }
+
+    .notes.open textarea {
+      display: block;
     }
   </style>
 </head>
 <body>
-  <div class="zivar-hero">
-    <svg width="22" height="22" viewBox="0 0 32 32" fill="none">
-      <defs>
-        <linearGradient id="zvBgNt" x1="0" y1="0" x2="32" y2="32" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stop-color="#111b2a"/>
-          <stop offset="100%" stop-color="#090e16"/>
-        </linearGradient>
-        <linearGradient id="zvZNt" x1="8" y1="8" x2="24" y2="24" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stop-color="#f2fcff"/>
-          <stop offset="100%" stop-color="#33b5e5"/>
-        </linearGradient>
-      </defs>
-      <rect x="1.5" y="1.5" width="29" height="29" rx="8" fill="url(#zvBgNt)" stroke="#33b5e5" stroke-opacity="0.78" stroke-width="1.15"/>
-      <polygon points="8.2,8.5 23.8,8.5 20.8,12.2 8.2,12.2" fill="url(#zvZNt)"/>
-      <polygon points="23.8,8.5 23.8,12 13.8,19.8 23.8,19.8 23.8,23.5 8.2,23.5 8.2,20 18.2,12.2" fill="#33b5e5"/>
-      <rect x="8.2" y="13.8" width="4" height="1.4" fill="#73e0ff"/>
-    </svg>
-    <span class="zivar-wordmark">Zivar Browser</span>
-  </div>
+  <svg class="mark" viewBox="0 0 32 32" aria-label="Zivar">
+    <path fill="var(--mark)" d="M5 5h22l-4.2 5.2H5z"/>
+    <path fill="var(--accent)" d="M27 5v5L13.3 21.8H27V27H5v-5l13.7-11.8z"/>
+  </svg>
 
-  <div class="clock-wrap">
-    <div class="clock" id="clock">00:00</div>
-    <div class="date" id="date"></div>
-  </div>
+  <form id="search-form">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.3-4.3"/></svg>
+    <input id="search-input" type="text" aria-label="Address and search" placeholder="Search or type a web address" autocomplete="off" spellcheck="false" autofocus />
+  </form>
 
-  <div class="search-shell">
-    <form class="search-form" id="search-form">
-      <input id="search-input" type="text" placeholder="Search the web or enter a URL..." autofocus />
-      <button type="submit">Go</button>
-    </form>
-    <div class="bang-hints">
-      <span class="bang-pill" data-bang="!yt ">!yt YouTube</span>
-      <span class="bang-pill" data-bang="!gh ">!gh GitHub</span>
-      <span class="bang-pill" data-bang="!w ">!w Wikipedia</span>
-      <span class="bang-pill" data-bang="!g ">!g Google</span>
-    </div>
-  </div>
+  <nav class="sites" id="sites" aria-label="Shortcuts"></nav>
 
-  <div class="speed-dial">
-    <a class="dial-item" href="https://duckduckgo.com"><div class="dial-icon"><img src="https://www.google.com/s2/favicons?domain=duckduckgo.com&sz=32" alt=""></div><div class="dial-label">DuckDuckGo</div></a>
-    <a class="dial-item" href="https://www.google.com"><div class="dial-icon"><img src="https://www.google.com/s2/favicons?domain=google.com&sz=32" alt=""></div><div class="dial-label">Google</div></a>
-    <a class="dial-item" href="https://github.com"><div class="dial-icon"><img src="https://www.google.com/s2/favicons?domain=github.com&sz=32" alt=""></div><div class="dial-label">GitHub</div></a>
-    <a class="dial-item" href="https://www.youtube.com"><div class="dial-icon"><img src="https://www.google.com/s2/favicons?domain=youtube.com&sz=32" alt=""></div><div class="dial-label">YouTube</div></a>
-    <a class="dial-item" href="https://www.wikipedia.org"><div class="dial-icon"><img src="https://www.google.com/s2/favicons?domain=wikipedia.org&sz=32" alt=""></div><div class="dial-label">Wikipedia</div></a>
-    <a class="dial-item" href="https://www.reddit.com"><div class="dial-icon"><img src="https://www.google.com/s2/favicons?domain=reddit.com&sz=32" alt=""></div><div class="dial-label">Reddit</div></a>
-  </div>
-
-  <div class="notes-card">
-    <div class="notes-header">
-      <span>Quick Notes</span>
-      <span id="notes-status">Saved locally</span>
-    </div>
-    <textarea id="quick-notes" placeholder="Jot down notes, commands, or links..."></textarea>
+  <div class="notes" id="notes">
+    <textarea id="quick-notes" aria-label="Notes" placeholder="Notes stay on this computer"></textarea>
+    <button id="notes-btn" type="button" aria-expanded="false">Notes</button>
   </div>
 
   <script>
-    function updateClock() {
-      const now = new Date();
-      document.getElementById("clock").textContent = now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-      document.getElementById("date").textContent = now.toLocaleDateString([], { weekday: "long", year: "numeric", month: "long", day: "numeric" });
+    const SITES = [
+      ["Google", "https://www.google.com/"],
+      ["YouTube", "https://www.youtube.com/"],
+      ["GitHub", "https://github.com/"],
+      ["Wikipedia", "https://www.wikipedia.org/"],
+      ["Reddit", "https://www.reddit.com/"],
+      ["DuckDuckGo", "https://duckduckgo.com/"],
+    ];
+    for (const [name, url] of SITES) {
+      const a = document.createElement("a");
+      a.className = "site";
+      a.href = url;
+      const tile = document.createElement("i");
+      const img = document.createElement("img");
+      img.alt = "";
+      img.onerror = () => { tile.textContent = name[0]; };
+      img.src = "https://www.google.com/s2/favicons?domain=" + new URL(url).hostname + "&sz=64";
+      tile.append(img);
+      a.append(tile, name);
+      document.getElementById("sites").append(a);
     }
-    updateClock();
-    setInterval(updateClock, 1000);
 
-    const searchInput = document.getElementById("search-input");
-    document.querySelectorAll(".bang-pill").forEach((pill) => {
-      pill.addEventListener("click", () => {
-        searchInput.value = pill.dataset.bang;
-        searchInput.focus();
-      });
-    });
-
+    const ENGINES = {
+      google: "https://www.google.com/search?q=",
+      brave: "https://search.brave.com/search?q=",
+      bing: "https://www.bing.com/search?q=",
+      duckduckgo: "https://duckduckgo.com/?q=",
+    };
+    const BANGS = {
+      "!yt": "https://www.youtube.com/results?search_query=",
+      "!gh": "https://github.com/search?q=",
+      "!w": "https://en.wikipedia.org/w/index.php?search=",
+      "!g": ENGINES.google,
+      "!ddg": ENGINES.duckduckgo,
+    };
     document.getElementById("search-form").addEventListener("submit", (e) => {
       e.preventDefault();
-      const val = searchInput.value.trim();
-      if (!val) return;
-      if (/^https?:\/\//i.test(val)) {
-        window.location.href = val;
-      } else if (val.startsWith("!yt ")) {
-        window.location.href = "https://www.youtube.com/results?search_query=" + encodeURIComponent(val.slice(4));
-      } else if (val.startsWith("!gh ")) {
-        window.location.href = "https://github.com/search?q=" + encodeURIComponent(val.slice(4));
-      } else if (val.startsWith("!w ")) {
-        window.location.href = "https://en.wikipedia.org/w/index.php?search=" + encodeURIComponent(val.slice(3));
-      } else if (val.startsWith("!g ")) {
-        window.location.href = "https://www.google.com/search?q=" + encodeURIComponent(val.slice(3));
-      } else if (val.includes(".") && !val.includes(" ")) {
-        window.location.href = "https://" + val;
-      } else {
-        window.location.href = "https://duckduckgo.com/?q=" + encodeURIComponent(val);
-      }
+      const text = document.getElementById("search-input").value.trim();
+      if (!text) return;
+      const bang = text.match(/^(!\w+)\s+(.+)$/);
+      if (/^https?:\/\//i.test(text)) location.href = text;
+      else if (bang && BANGS[bang[1]]) location.href = BANGS[bang[1]] + encodeURIComponent(bang[2]);
+      else if (/^localhost(:\d+)?(\/|$)/.test(text)) location.href = "http://" + text;
+      else if (text.includes(".") && !/\s/.test(text)) location.href = "https://" + text;
+      else location.href = (ENGINES[document.documentElement.dataset.search] || ENGINES.google) + encodeURIComponent(text);
     });
 
-    const notesEl = document.getElementById("quick-notes");
-    const statusEl = document.getElementById("notes-status");
-    try {
-      notesEl.value = localStorage.getItem("rustbrowser_quick_notes") || "";
-      notesEl.addEventListener("input", () => {
-        localStorage.setItem("rustbrowser_quick_notes", notesEl.value);
-        statusEl.textContent = "Saved";
-      });
-    } catch (_) {
-      statusEl.textContent = "Session only";
-    }
+    const notes = document.getElementById("notes");
+    const field = document.getElementById("quick-notes");
+    try { field.value = localStorage.getItem("rustbrowser_quick_notes") || ""; } catch (_) {}
+    field.addEventListener("input", () => {
+      try { localStorage.setItem("rustbrowser_quick_notes", field.value); } catch (_) {}
+    });
+    document.getElementById("notes-btn").addEventListener("click", (e) => {
+      const open = notes.classList.toggle("open");
+      e.target.setAttribute("aria-expanded", open);
+      if (open) field.focus();
+    });
   </script>
 </body>
 </html>
