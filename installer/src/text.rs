@@ -1,0 +1,107 @@
+//! Every sentence the setup window shows, in Indonesian or English.
+
+use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
+
+const LANG_INDONESIAN: u16 = 0x21;
+
+pub struct Text {
+    pub install_title: &'static str,
+    pub install_body: &'static str,
+    pub install: &'static str,
+    pub update_title: &'static str,
+    pub update_body: &'static str,
+    pub update: &'static str,
+    pub remove_title: &'static str,
+    pub remove_body: &'static str,
+    pub remove: &'static str,
+    pub cancel: &'static str,
+    pub desktop: &'static str,
+    pub version: &'static str,
+    pub installing: &'static str,
+    pub updating: &'static str,
+    pub removing: &'static str,
+    pub working_body: &'static str,
+    pub ready_title: &'static str,
+    pub ready_body: &'static str,
+    pub no_shortcut: &'static str,
+    pub open: &'static str,
+    pub removed_title: &'static str,
+    pub removed_body: &'static str,
+    pub failed_title: &'static str,
+    pub remove_failed_title: &'static str,
+    pub retry: &'static str,
+    pub close: &'static str,
+    pub cannot_write: &'static str,
+    pub cannot_register: &'static str,
+    pub cannot_remove: &'static str,
+}
+
+static ENGLISH: Text = Text {
+    install_title: "Install Zivar Browser",
+    install_body: "A light browser that keeps your data on this computer.",
+    install: "Install",
+    update_title: "Update Zivar Browser",
+    update_body: "Your bookmarks, passwords and settings stay as they are. If Zivar is open, it will close first.",
+    update: "Update",
+    remove_title: "Remove Zivar Browser?",
+    remove_body: "Your bookmarks, passwords and settings stay on this computer for the next time you install Zivar. If Zivar is open, it will close first.",
+    remove: "Remove",
+    cancel: "Cancel",
+    desktop: "Add a desktop shortcut",
+    version: "Version",
+    installing: "Installing",
+    updating: "Updating",
+    removing: "Removing",
+    working_body: "This takes a few seconds.",
+    ready_title: "Zivar is ready",
+    ready_body: "You can also open it from the Start menu.",
+    no_shortcut: "Windows did not allow the shortcuts to be created. Open Zivar here, then pin it to the taskbar.",
+    open: "Open Zivar",
+    removed_title: "Zivar was removed",
+    removed_body: "Install it again any time from our website.",
+    failed_title: "Zivar was not installed",
+    remove_failed_title: "Zivar was not removed",
+    retry: "Try again",
+    close: "Close",
+    cannot_write: "Could not write this file. Close Zivar and check your free disk space, then try again.",
+    cannot_register: "Could not add Zivar to the Windows app list.",
+    cannot_remove: "Could not delete this file. Close Zivar, then try again.",
+};
+
+static INDONESIAN: Text = Text {
+    install_title: "Pasang Zivar Browser",
+    install_body: "Browser ringan yang menyimpan datamu di komputer ini.",
+    install: "Pasang",
+    update_title: "Perbarui Zivar Browser",
+    update_body: "Bookmark, kata sandi, dan pengaturanmu tidak berubah. Jika Zivar sedang terbuka, Zivar akan ditutup dulu.",
+    update: "Perbarui",
+    remove_title: "Hapus Zivar Browser?",
+    remove_body: "Bookmark, kata sandi, dan pengaturanmu tetap ada di komputer ini kalau nanti Zivar dipasang lagi. Jika Zivar sedang terbuka, Zivar akan ditutup dulu.",
+    remove: "Hapus",
+    cancel: "Batal",
+    desktop: "Buat pintasan di desktop",
+    version: "Versi",
+    installing: "Memasang",
+    updating: "Memperbarui",
+    removing: "Menghapus",
+    working_body: "Hanya beberapa detik.",
+    ready_title: "Zivar siap dipakai",
+    ready_body: "Kamu juga bisa membukanya dari menu Start.",
+    no_shortcut: "Windows tidak mengizinkan pintasan dibuat. Buka Zivar dari sini, lalu sematkan ke taskbar.",
+    open: "Buka Zivar",
+    removed_title: "Zivar sudah dihapus",
+    removed_body: "Kamu bisa memasangnya lagi kapan saja dari website kami.",
+    failed_title: "Zivar belum terpasang",
+    remove_failed_title: "Zivar belum terhapus",
+    retry: "Coba lagi",
+    close: "Tutup",
+    cannot_write: "File ini tidak bisa ditulis. Tutup Zivar dan periksa sisa ruang disk, lalu coba lagi.",
+    cannot_register: "Zivar tidak bisa ditambahkan ke daftar aplikasi Windows.",
+    cannot_remove: "File ini tidak bisa dihapus. Tutup Zivar, lalu coba lagi.",
+};
+
+/// The texts for the language Windows itself is shown in.
+pub fn current() -> &'static Text {
+    let language = unsafe { GetUserDefaultUILanguage() } & 0x3ff;
+    if language == LANG_INDONESIAN { &INDONESIAN } else { &ENGLISH }
+}

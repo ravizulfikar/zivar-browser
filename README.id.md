@@ -68,7 +68,7 @@ Download dari [halaman release terbaru](https://github.com/ravizulfikar/zivar-br
 - **Windows (x64):** Jalankan **`ZivarBrowserSetup.exe`** lalu klik **Install** (terpasang per-user di `%LOCALAPPDATA%\Zivar Browser` lengkap dengan shortcut Desktop/Start Menu & uninstaller di Windows Apps).
 - **macOS (Apple Silicon & Intel):** Buka **`ZIVAR-Browser-macos-arm64.dmg`** (atau `x64.dmg`) lalu geser **ZIVAR Browser.app** ke folder **Applications**.
 - **Linux (x64):**
-  - Debian / Ubuntu: `sudo apt install ./zivar-browser_0.3.0_amd64.deb`
+  - Debian / Ubuntu: `sudo apt install ./zivar-browser_*_amd64.deb`
   - Portable (Arch / Fedora / distro lain): ekstrak **`ZIVAR-Browser-linux-x64.tar.gz`** lalu jalankan `./zivar-browser` (butuh `webkit2gtk-4.1` & `gtk3`).
 
 ## Pintasan Keyboard
@@ -103,7 +103,7 @@ Membutuhkan Rust toolchain (`cargo`) di Windows x64:
 # Build ZIVAR Browser (release)
 cargo build --release
 
-# Build standalone installer (menghasilkan dist/ZivarBrowserSetup.exe)
+# Build installer (menghasilkan installer/target/release/ZivarBrowserSetup.exe)
 Copy-Item target\release\rust-browser.exe target\release\zivar-browser.exe -Force
 cd installer
 cargo build --release

@@ -4,6 +4,7 @@ use std::process::Command;
 
 fn main() {
     println!("cargo:rerun-if-changed=../assets/icon.ico");
+    println!("cargo:rerun-if-changed=setup.manifest");
     println!("cargo:rerun-if-changed=../target/release/zivar-browser.exe");
     println!("cargo:rerun-if-changed=../target/release/WebView2Loader.dll");
 
@@ -12,26 +13,59 @@ fn main() {
     }
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
-    let rc_file = out_dir.join("setup_icon.rc");
-    let res_obj = out_dir.join("setup_icon.o");
+    let rc_file = out_dir.join("setup.rc");
+    let res_obj = out_dir.join("setup.o");
 
-    let ico_abs = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap())
-        .join("..")
-        .join("assets")
-        .join("icon.ico");
-    let ico_escaped = ico_abs.to_string_lossy().replace('\\', "/");
-    let _ = std::fs::write(&rc_file, format!("1 ICON \"{ico_escaped}\"\n"));
+    let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+    let path = |p: PathBuf| p.to_string_lossy().replace('\\', "/");
+    let icon = path(root.join("..").join("assets").join("icon.ico"));
+    let manifest = path(root.join("setup.manifest"));
+    let version = env::var("CARGO_PKG_VERSION").unwrap();
+    let numbers = format!("{},0", version.replace('.', ","));
+    let _ = std::fs::write(
+        &rc_file,
+        format!(
+            r#"1 ICON "{icon}"
+1 24 "{manifest}"
+1 VERSIONINFO
+FILEVERSION {numbers}
+PRODUCTVERSION {numbers}
+FILEOS 0x40004
+FILETYPE 0x1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "Zivar (zivar.my.id)"
+      VALUE "FileDescription", "Zivar Browser Setup"
+      VALUE "FileVersion", "{version}"
+      VALUE "ProductName", "Zivar Browser"
+      VALUE "ProductVersion", "{version}"
+      VALUE "Comments", "https://zivar.my.id"
+      VALUE "OriginalFilename", "ZivarBrowserSetup.exe"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END
+"#
+        ),
+    );
 
     embed_icon(&rc_file, &res_obj);
 }
 
-/// Links the app icon into the executable. A missing resource tool only costs the icon.
+/// Links the icon, manifest and version details into the executable. A missing resource
+/// tool only costs those.
 fn embed_icon(rc_file: &Path, res_obj: &Path) {
     // MSVC builds use the Windows SDK compiler. A windres found on PATH may be 32-bit
     // only, and its output makes the 64-bit linker fail with LNK1112.
     if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         if let Err(e) = embed_resource::compile(rc_file, embed_resource::NONE).manifest_optional() {
-            println!("cargo:warning=Icon not embedded: {e}");
+            println!("cargo:warning=Resources not embedded: {e}");
         }
         return;
     }

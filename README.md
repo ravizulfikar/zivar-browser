@@ -68,7 +68,7 @@ Download from the [latest release](https://github.com/ravizulfikar/zivar-browser
 - **Windows (x64):** Run **`ZivarBrowserSetup.exe`** and click **Install** (installs per-user to `%LOCALAPPDATA%\Zivar Browser` with Desktop & Start Menu shortcuts and clean Windows Apps uninstaller).
 - **macOS (Apple Silicon & Intel):** Open **`ZIVAR-Browser-macos-arm64.dmg`** (or `x64.dmg`) and drag **ZIVAR Browser.app** into **Applications**.
 - **Linux (x64):**
-  - Debian / Ubuntu: `sudo apt install ./zivar-browser_0.3.0_amd64.deb`
+  - Debian / Ubuntu: `sudo apt install ./zivar-browser_*_amd64.deb`
   - Portable (Arch / Fedora / others): extract **`ZIVAR-Browser-linux-x64.tar.gz`** and run `./zivar-browser` (requires `webkit2gtk-4.1` and `gtk3`).
 
 ## Keyboard Shortcuts
@@ -103,7 +103,7 @@ Requires Rust toolchain (`cargo`) on Windows x64:
 # Build ZIVAR Browser (release)
 cargo build --release
 
-# Build standalone installer (outputs dist/ZivarBrowserSetup.exe)
+# Build the installer (outputs installer/target/release/ZivarBrowserSetup.exe)
 Copy-Item target\release\rust-browser.exe target\release\zivar-browser.exe -Force
 cd installer
 cargo build --release
