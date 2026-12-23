@@ -1,0 +1,244 @@
+//! WebView2 events and commands that wry does not expose.
+
+use crate::UserEvent;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+use tao::event_loop::EventLoopProxy;
+use webview2_com::Microsoft::Web::WebView2::Win32::*;
+use webview2_com::{
+    CallDevToolsProtocolMethodCompletedHandler, ContainsFullScreenElementChangedEventHandler,
+    HistoryChangedEventHandler, IsDocumentPlayingAudioChangedEventHandler,
+    NewWindowRequestedEventHandler, ShowSaveAsUICompletedHandler, SourceChangedEventHandler,
+    WindowCloseRequestedEventHandler, ZoomFactorChangedEventHandler, take_pwstr,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_SHIFT};
+use windows::core::{BOOL, HSTRING, Interface, PWSTR, w};
+use wry::{WebView, WebViewExtWindows};
+
+pub static BLOCK_POPUPS: AtomicBool = AtomicBool::new(true);
+
+/// When the middle mouse button was last pressed on a page, in milliseconds.
+static MIDDLE_PRESSED_AT: AtomicU64 = AtomicU64::new(0);
+/// How long after that press a new window still counts as a middle click.
+const MIDDLE_CLICK_MS: u64 = 1500;
+
+thread_local! {
+    /// Pages that asked for a new window and wait for the tab that will show it.
+    static REQUESTS: RefCell<HashMap<u32, NewWindowRequest>> = RefCell::new(HashMap::new());
+}
+
+struct NewWindowRequest {
+    args: ICoreWebView2NewWindowRequestedEventArgs,
+    deferral: ICoreWebView2Deferral,
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+pub fn middle_button_pressed() {
+    MIDDLE_PRESSED_AT.store(now_ms(), Ordering::Relaxed);
+}
+
+/// Whether the click asks for a tab that opens behind the current one, as in other browsers.
+fn wants_background_tab() -> bool {
+    let held = |key: i32| unsafe { GetAsyncKeyState(key) } < 0;
+    let middle = now_ms().saturating_sub(MIDDLE_PRESSED_AT.swap(0, Ordering::Relaxed));
+    (held(VK_CONTROL.0 as i32) || middle < MIDDLE_CLICK_MS) && !held(VK_SHIFT.0 as i32)
+}
+
+/// Gives the page its new window. Without a tab the page gets none.
+pub fn finish_new_window(request: u32, webview: Option<&WebView>) {
+    let Some(request) = REQUESTS.with_borrow_mut(|requests| requests.remove(&request)) else {
+        return;
+    };
+    unsafe {
+        if let Some(webview) = webview {
+            let _ = request.args.SetNewWindow(&webview.webview());
+        }
+        let _ = request.deferral.Complete();
+    }
+}
+
+pub fn attach(webview: &WebView, id: u32, proxy: &EventLoopProxy<UserEvent>) {
+    let core = webview.webview();
+    let controller = webview.controller();
+    let mut token = 0i64;
+    unsafe {
+        // Shows where a link leads while the mouse is over it.
+        if let Ok(settings) = core.Settings() {
+            let _ = settings.SetIsStatusBarEnabled(true);
+        }
+
+        // Also fires when a page changes its address without loading a new document.
+        let p = proxy.clone();
+        let _ = core.add_SourceChanged(
+            &SourceChangedEventHandler::create(Box::new(move |core, args| {
+                let (Some(core), Some(args)) = (core, args) else { return Ok(()) };
+                let mut url = PWSTR::null();
+                core.Source(&mut url)?;
+                let mut new_document = BOOL::default();
+                args.IsNewDocument(&mut new_document)?;
+                let _ = p.send_event(UserEvent::UrlChanged {
+                    id,
+                    url: take_pwstr(url),
+                    same_page: !new_document.as_bool(),
+                });
+                Ok(())
+            })),
+            &mut token,
+        );
+
+        let p = proxy.clone();
+        let _ = core.add_HistoryChanged(
+            &HistoryChangedEventHandler::create(Box::new(move |core, _| {
+                let Some(core) = core else { return Ok(()) };
+                let (mut back, mut forward) = (BOOL::default(), BOOL::default());
+                core.CanGoBack(&mut back)?;
+                core.CanGoForward(&mut forward)?;
+                let _ = p.send_event(UserEvent::HistoryChanged {
+                    id,
+                    can_go_back: back.as_bool(),
+                    can_go_forward: forward.as_bool(),
+                });
+                Ok(())
+            })),
+            &mut token,
+        );
+
+        let p = proxy.clone();
+        let _ = core.add_ContainsFullScreenElementChanged(
+            &ContainsFullScreenElementChangedEventHandler::create(Box::new(move |core, _| {
+                let Some(core) = core else { return Ok(()) };
+                let mut on = BOOL::default();
+                core.ContainsFullScreenElement(&mut on)?;
+                let _ = p.send_event(UserEvent::PageFullscreen(id, on.as_bool()));
+                Ok(())
+            })),
+            &mut token,
+        );
+
+        let p = proxy.clone();
+        let _ = core.add_WindowCloseRequested(
+            &WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
+                let _ = p.send_event(UserEvent::PageClosedItself(id));
+                Ok(())
+            })),
+            &mut token,
+        );
+
+        if let Ok(core_8) = core.cast::<ICoreWebView2_8>() {
+            let p = proxy.clone();
+            let _ = core_8.add_IsDocumentPlayingAudioChanged(
+                &IsDocumentPlayingAudioChangedEventHandler::create(Box::new(move |core, _| {
+                    let Some(core) = core else { return Ok(()) };
+                    let mut playing = BOOL::default();
+                    core.cast::<ICoreWebView2_8>()?.IsDocumentPlayingAudio(&mut playing)?;
+                    let _ = p.send_event(UserEvent::AudioPlaying(id, playing.as_bool()));
+                    Ok(())
+                })),
+                &mut token,
+            );
+        }
+
+        // Ctrl and the mouse wheel zoom inside WebView2, so the shown percentage must follow.
+        let p = proxy.clone();
+        let _ = controller.add_ZoomFactorChanged(
+            &ZoomFactorChangedEventHandler::create(Box::new(move |controller, _| {
+                let Some(controller) = controller else { return Ok(()) };
+                let mut factor = 1.0;
+                controller.ZoomFactor(&mut factor)?;
+                let _ = p.send_event(UserEvent::ZoomChanged(id, factor));
+                Ok(())
+            })),
+            &mut token,
+        );
+
+        let p = proxy.clone();
+        let _ = core.add_NewWindowRequested(
+            &NewWindowRequestedEventHandler::create(Box::new(move |core, args| {
+                let (Some(core), Some(args)) = (core, args) else { return Ok(()) };
+                new_window(&core, &args, id, &p)
+            })),
+            &mut token,
+        );
+    }
+}
+
+unsafe fn new_window(
+    core: &ICoreWebView2,
+    args: &ICoreWebView2NewWindowRequestedEventArgs,
+    opener: u32,
+    proxy: &EventLoopProxy<UserEvent>,
+) -> windows::core::Result<()> {
+    static NEXT_REQUEST: AtomicU32 = AtomicU32::new(1);
+    unsafe {
+        args.SetHandled(true)?;
+        let mut url = PWSTR::null();
+        args.Uri(&mut url)?;
+        let url = take_pwstr(url);
+
+        let mut clicked = BOOL::default();
+        args.IsUserInitiated(&mut clicked)?;
+        if !clicked.as_bool() && BLOCK_POPUPS.load(Ordering::Relaxed) {
+            let _ = proxy.send_event(UserEvent::PopupBlocked(url));
+            return Ok(());
+        }
+
+        // Links such as mailto: start another program and would leave an empty tab behind.
+        let scheme = url.split(':').next().unwrap_or_default().to_ascii_lowercase();
+        if !matches!(scheme.as_str(), "" | "http" | "https" | "about" | "blob" | "data" | "file") {
+            return core.Navigate(&HSTRING::from(url));
+        }
+
+        let request = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
+        let deferral = args.GetDeferral()?;
+        REQUESTS.with_borrow_mut(|requests| {
+            requests.insert(request, NewWindowRequest { args: args.clone(), deferral })
+        });
+        // The tab is made from the event loop, because WebView2 cannot make one inside an event.
+        let event =
+            UserEvent::NewWindow { opener, url, background: wants_background_tab(), request };
+        if proxy.send_event(event).is_err() {
+            finish_new_window(request, None);
+        }
+        Ok(())
+    }
+}
+
+pub fn go_back(webview: &WebView) {
+    let _ = unsafe { webview.webview().GoBack() };
+}
+
+pub fn go_forward(webview: &WebView) {
+    let _ = unsafe { webview.webview().GoForward() };
+}
+
+/// Reloads the page and fetches everything again instead of using the cache.
+pub fn hard_reload(webview: &WebView) {
+    let _ = unsafe {
+        webview.webview().CallDevToolsProtocolMethod(
+            w!("Page.reload"),
+            w!("{\"ignoreCache\":true}"),
+            &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(()))),
+        )
+    };
+}
+
+pub fn set_muted(webview: &WebView, muted: bool) {
+    if let Ok(core) = webview.webview().cast::<ICoreWebView2_8>() {
+        let _ = unsafe { core.SetIsMuted(muted) };
+    }
+}
+
+/// Opens the "Save as" dialog for the page. `false` when the runtime is too old for it.
+pub fn save_page(webview: &WebView) -> bool {
+    let handler = ShowSaveAsUICompletedHandler::create(Box::new(|_, _| Ok(())));
+    webview
+        .webview()
+        .cast::<ICoreWebView2_25>()
+        .and_then(|core| unsafe { core.ShowSaveAsUI(&handler) })
+        .is_ok()
+}

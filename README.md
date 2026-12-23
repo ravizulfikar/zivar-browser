@@ -83,7 +83,15 @@ Download from the [latest release](https://github.com/ravizulfikar/zivar-browser
 | `Ctrl+K` | Open Command Palette |
 | `Ctrl+F` | Find in Page |
 | `Ctrl+Shift+B` | Toggle Bookmarks Bar |
-| `Ctrl+Tab` | Switch to Next Tab |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / Previous Tab |
+| `Ctrl+1` – `Ctrl+8` / `Ctrl+9` | Go to Tab 1–8 / Last Tab |
+| Middle-Click / `Ctrl+Click` on a link | Open in a Background Tab |
+| `Ctrl+D` | Bookmark This Page |
+| `Ctrl+H` / `Ctrl+J` | History / Downloads |
+| `Ctrl+P` / `Ctrl+S` | Print / Save Page |
+| `Ctrl+Shift+R` | Reload Without Cache |
+| `F3` / `Shift+F3` | Find Next / Previous |
+| `F11` | Full Screen |
 | `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Zoom In / Out / Reset |
 | `F12` | Toggle Developer Tools |
 
