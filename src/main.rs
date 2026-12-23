@@ -657,7 +657,18 @@ enum IpcCommand {
     },
     ToggleMockRule { id: u32 },
     DeleteMockRule { id: u32 },
-    ImportBrowserData { browser: String },
+    OfferImport { browser: String },
+    DismissImport,
+    ImportBrowserData {
+        browser: String,
+        #[serde(default)]
+        profile: String,
+        #[serde(default)]
+        bookmarks: bool,
+        #[serde(default)]
+        history: bool,
+    },
+    ImportPasswords { csv: String },
     ToggleVirtualPasskey,
     ToggleEcoRamMode,
     DeletePasskey { id: u32 },
@@ -744,6 +755,7 @@ enum UserEvent {
     OpenNewTab { opener: u32, url: String },
     AdBlocked,
     Download(DownloadEvent),
+    ImportRead(Result<import::Imported, String>),
     #[cfg(target_os = "windows")]
     NewWindow { opener: u32, url: String, background: bool, request: u32 },
     #[cfg(target_os = "windows")]
@@ -1180,6 +1192,13 @@ fn sync_window_state(window: &Window, chrome_webview: &WebView) {
         size.height,
         window.is_maximized()
     ));
+}
+
+/// Asks whether to import from another browser. Nothing is copied before the answer.
+fn show_import_offer(chrome_webview: &WebView, offer: &import::ImportOffer) {
+    if let Ok(json) = serde_json::to_string(offer) {
+        let _ = chrome_webview.evaluate_script(&format!("window.onImportOffer({json});"));
+    }
 }
 
 /// Applies theme and search engine to the new tab page, including the ones already open.
@@ -2786,6 +2805,21 @@ fn main() -> wry::Result<()> {
                         sync!();
                     }
                 }
+                UserEvent::ImportRead(found) => {
+                    let result = found.map(|found| import::merge(&mut data, found));
+                    if result.is_ok() {
+                        data.import_offered = true;
+                        storage::save_data(&data);
+                        sync!();
+                    }
+                    let json = match &result {
+                        Ok(report) => serde_json::to_string(report),
+                        Err(error) => serde_json::to_string(&serde_json::json!({ "error": error })),
+                    };
+                    if let Ok(json) = json {
+                        let _ = chrome_webview.evaluate_script(&format!("window.onImportDone({json});"));
+                    }
+                }
                 #[cfg(target_os = "windows")]
                 UserEvent::PageFullscreen(id, on) => {
                     if id == active_tab || !on {
@@ -2919,6 +2953,16 @@ fn main() -> wry::Result<()> {
                 UserEvent::IpcMessage(cmd) => match cmd {
                     IpcCommand::Ready => {
                         sync_window_state(&window, &chrome_webview);
+                        if !data.import_offered {
+                            // Asked once, on the first start. It stays available in the settings.
+                            match import::offer("chrome") {
+                                Some(offer) => show_import_offer(&chrome_webview, &offer),
+                                None => {
+                                    data.import_offered = true;
+                                    storage::save_data(&data);
+                                }
+                            }
+                        }
                         sync_chrome_ui(
                             &chrome_webview,
                             &tabs,
@@ -5401,32 +5445,47 @@ fn main() -> wry::Result<()> {
                             blocked_count,
                         );
                     }
-                    IpcCommand::ImportBrowserData { browser } => {
-                        let msg = match import::import_from_browser(&browser, &mut data) {
-                            Ok(rep) => format!(
-                                "Imported {} bookmark(s) & {} history entry(s) from {}",
-                                rep.bookmarks_added, rep.history_added, rep.browser
-                            ),
-                            Err(e) => format!("Import failed: {e}"),
-                        };
-                        sync_chrome_ui(
-                            &chrome_webview,
-                            &tabs,
-                            &tab_order,
-                            active_tab,
-                            split_tab,
-                            &data,
-                            &downloads,
-                            &active_workspace,
-                            &dev_logs,
-                            &extra_ui,
-                            &viewport_preset,
-                            blocked_count,
-                        );
-                        if let Ok(msg_json) = serde_json::to_string(&msg) {
-                            let _ = chrome_webview.evaluate_script(&format!(
-                                "if(window.onToast) window.onToast({msg_json});"
-                            ));
+                    IpcCommand::OfferImport { browser } => {
+                        match import::offer(&browser) {
+                            Some(offer) => show_import_offer(&chrome_webview, &offer),
+                            None => toast(&chrome_webview, "That browser has no data on this computer"),
+                        }
+                    }
+                    IpcCommand::DismissImport => {
+                        if !data.import_offered {
+                            data.import_offered = true;
+                            storage::save_data(&data);
+                        }
+                    }
+                    IpcCommand::ImportBrowserData { browser, profile, bookmarks, history } => {
+                        let done = proxy.clone();
+                        std::thread::spawn(move || {
+                            let found = if browser == "firefox" {
+                                import::read_firefox()
+                            } else {
+                                import::read_chromium(&browser, &profile, bookmarks, history)
+                            };
+                            let _ = done.send_event(UserEvent::ImportRead(found));
+                        });
+                    }
+                    IpcCommand::ImportPasswords { csv } => {
+                        if let Some(master) = &extra_ui.vault_master {
+                            let mut entries = extra_ui.vault_entries.clone();
+                            let result = vault::add_from_csv(&mut entries, &csv).and_then(|added| {
+                                vault::save_vault(master, &entries)?;
+                                Ok(added)
+                            });
+                            match result {
+                                Ok(added) => {
+                                    extra_ui.vault_entries = entries;
+                                    sync!();
+                                    toast(
+                                        &chrome_webview,
+                                        &format!("Added {added} password(s). Now delete the exported file, because it is not encrypted."),
+                                    );
+                                }
+                                Err(e) => toast(&chrome_webview, &format!("Passwords were not imported: {e}")),
+                            }
                         }
                     }
                     IpcCommand::ToggleVirtualPasskey => {

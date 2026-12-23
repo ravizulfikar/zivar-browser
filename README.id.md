@@ -58,7 +58,7 @@ Semua data berjalan lokal tanpa telemetri — bookmark, sesi container, password
 **Privasi & Keamanan**
 - **AdShield**: pemblokir iklan domain & kosmetik bawaan lengkap dengan penghitung.
 - **Password Vault Lokal & Passkey**: penyimpanan kredensial terenkripsi AES-256-GCM (`vault.enc`) dengan autofill 1-klik, plus dukungan Passkey WebAuthn / FIDO2 (Native OS Windows Hello / Touch ID atau Software Authenticator ES256 lokal).
-- **Import Data Browser**: impor bookmark & riwayat 1-klik dari Google Chrome, Mozilla Firefox, Microsoft Edge, dan Brave.
+- **Import Data Browser**: saat pertama dibuka, Zivar menawarkan impor bookmark & riwayat dari Google Chrome, lengkap dengan pilihan profil. Edge, Brave, dan Firefox ada di Settings. Password dipindahkan lewat file hasil ekspor Chrome (panel Passwords).
 - **Bridge Notifikasi Windows**: meneruskan notifikasi website langsung ke Windows Toast Notification.
 
 ## Instalasi

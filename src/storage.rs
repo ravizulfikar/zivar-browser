@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::RwLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const MAX_HISTORY: usize = 500;
+pub const MAX_HISTORY: usize = 500;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -207,6 +207,9 @@ pub struct PersistedData {
     pub mock_rules: Vec<MockRule>,
     #[serde(default)]
     pub passkeys: Vec<PasskeyRecord>,
+    /// Whether the question about importing from Chrome was answered.
+    #[serde(default)]
+    pub import_offered: bool,
 }
 
 impl Default for PersistedData {
@@ -222,6 +225,7 @@ impl Default for PersistedData {
             containers: default_containers(),
             mock_rules: Vec::new(),
             passkeys: Vec::new(),
+            import_offered: false,
         }
     }
 }
@@ -294,7 +298,6 @@ pub fn container_data_dir(name: &str) -> PathBuf {
 
 /// WebView2 profile that holds a container's cookies and logins. Profile names only allow a few
 /// ASCII characters and ignore case, so the hash keeps "Work", "work" and "Wörk" apart.
-#[cfg(any(target_os = "windows", test))]
 pub fn container_profile_name(name: &str) -> String {
     use sha2::{Digest, Sha256};
     let readable: String = name

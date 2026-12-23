@@ -6,6 +6,7 @@ use aes_gcm::{
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -105,4 +106,79 @@ pub fn save_vault(master: &str, entries: &[VaultEntry]) -> Result<(), String> {
     payload.extend_from_slice(&ciphertext);
 
     fs::write(vault_file_path(), STANDARD.encode(payload)).map_err(|e| e.to_string())
+}
+
+/// Adds the logins from a password file exported by Chrome and other browsers, and returns how
+/// many were new. Logins that are already there stay as they are.
+pub fn add_from_csv(entries: &mut Vec<VaultEntry>, text: &str) -> Result<usize, String> {
+    let mut reader = csv::ReaderBuilder::new()
+        .flexible(true)
+        .from_reader(text.trim_start_matches('\u{feff}').as_bytes());
+    let headers = reader.headers().map_err(|_| "The file cannot be read".to_string())?.clone();
+    let column = |name: &str| headers.iter().position(|h| h.trim().eq_ignore_ascii_case(name));
+    let (Some(url), Some(username), Some(password)) =
+        (column("url"), column("username"), column("password"))
+    else {
+        return Err("This is not a password file exported by a browser".to_string());
+    };
+
+    let mut known: HashSet<(String, String, String)> = entries
+        .iter()
+        .map(|e| (e.domain.clone(), e.username.clone(), e.password.clone()))
+        .collect();
+    let mut next_id = entries.iter().map(|e| e.id).max().unwrap_or(0) + 1;
+    let before = entries.len();
+    for row in reader.records() {
+        let row = row.map_err(|_| "The file is damaged".to_string())?;
+        // Logins of Android apps have no website to use them on.
+        let site = url::Url::parse(row.get(url).unwrap_or_default())
+            .ok()
+            .filter(|u| matches!(u.scheme(), "http" | "https"));
+        let Some(domain) = site.as_ref().and_then(|u| u.host_str()) else { continue };
+        let username = row.get(username).unwrap_or_default();
+        let password = row.get(password).unwrap_or_default();
+        if password.is_empty() {
+            continue;
+        }
+        let login = (domain.to_string(), username.to_string(), password.to_string());
+        if known.insert(login.clone()) {
+            let (domain, username, password) = login;
+            entries.push(VaultEntry { id: next_id, domain, username, password });
+            next_id += 1;
+        }
+    }
+    Ok(entries.len() - before)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chrome_password_file_is_added_once() {
+        let csv = "\u{feff}name,url,username,password,note\r\n\
+            contoh.id,https://contoh.id/login,budi,\"a,\"\"b\"\"\",\r\n\
+            contoh.id,https://contoh.id/lain,budi,\"a,\"\"b\"\"\",\r\n\
+            contoh.id,https://contoh.id/,sari,rahasia,\"dua\nbaris\"\r\n\
+            Aplikasi,android://hash@com.contoh/,budi,x,\r\n\
+            kosong.id,https://kosong.id/,budi,,\r\n";
+        let mut entries = vec![VaultEntry {
+            id: 7,
+            domain: "lama.id".into(),
+            username: "budi".into(),
+            password: "p".into(),
+        }];
+        assert_eq!(add_from_csv(&mut entries, csv), Ok(2));
+        assert_eq!((entries[1].id, entries[1].password.as_str()), (8, "a,\"b\""));
+        assert_eq!((entries[2].id, entries[2].username.as_str()), (9, "sari"));
+        assert_eq!(add_from_csv(&mut entries, csv), Ok(0));
+    }
+
+    #[test]
+    fn other_files_are_refused() {
+        let mut entries = Vec::new();
+        assert!(add_from_csv(&mut entries, "nama,harga\nroti,5000\n").is_err());
+        assert!(add_from_csv(&mut entries, "").is_err());
+        assert!(entries.is_empty());
+    }
 }
