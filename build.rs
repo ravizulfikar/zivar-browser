@@ -17,7 +17,40 @@ fn main() {
         .join("assets")
         .join("icon.ico");
     let ico_escaped = ico_abs.to_string_lossy().replace('\\', "/");
-    let _ = std::fs::write(&rc_file, format!("1 ICON \"{ico_escaped}\"\n"));
+    let version = env::var("CARGO_PKG_VERSION").unwrap();
+    let numbers = format!("{},0", version.replace('.', ","));
+    // Task Manager shows FileDescription as the name of the app.
+    let _ = std::fs::write(
+        &rc_file,
+        format!(
+            r#"1 ICON "{ico_escaped}"
+1 VERSIONINFO
+FILEVERSION {numbers}
+PRODUCTVERSION {numbers}
+FILEOS 0x40004
+FILETYPE 0x1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "Zivar (zivar.my.id)"
+      VALUE "FileDescription", "Zivar Browser"
+      VALUE "FileVersion", "{version}"
+      VALUE "InternalName", "zivar-browser"
+      VALUE "OriginalFilename", "zivar-browser.exe"
+      VALUE "ProductName", "Zivar Browser"
+      VALUE "ProductVersion", "{version}"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END
+"#
+        ),
+    );
 
     embed_icon(&rc_file, &res_obj);
 
