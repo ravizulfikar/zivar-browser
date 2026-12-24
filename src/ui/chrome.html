@@ -3354,7 +3354,7 @@
       if (isNetBlocked(rec)) return ["blocked", false];
       if (rec.error !== undefined) return rec.canceled ? ["canceled", false] : ["failed", true];
       if (rec.status) return [String(rec.status), rec.status >= 400];
-      return [rec.lost ? "" : "pending", false];
+      return [rec.lost || rec.end !== undefined ? "" : "pending", false];
     }
 
     // Puts the panel in its place and tells the app how much room it takes.

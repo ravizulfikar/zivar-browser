@@ -279,25 +279,33 @@ mod windows_only {
         pub tab: u32,
         core: ICoreWebView2,
         receivers: Vec<(ICoreWebView2DevToolsProtocolEventReceiver, i64)>,
+        /// Whether iframes from other sites and workers are watched too.
+        with_frames: bool,
     }
 
-    /// Makes `monitor` watch the given tab, or nothing.
+    /// Makes `monitor` watch the given tab, or nothing. `loading` tells whether its page still loads.
     pub fn follow(
         monitor: &mut Option<Monitor>,
-        tab: Option<(u32, &WebView)>,
+        tab: Option<(u32, &WebView, bool)>,
         proxy: &EventLoopProxy<UserEvent>,
     ) {
-        if monitor.as_ref().map(|m| m.tab) == tab.map(|(id, _)| id) {
+        let Some((id, webview, loading)) = tab else {
+            *monitor = None;
             return;
+        };
+        if monitor.as_ref().is_none_or(|m| m.tab != id) {
+            // Stop the old one first, so that two tabs are never watched at once.
+            *monitor = None;
+            *monitor = Some(Monitor::start(id, webview, proxy));
         }
-        // Stop the old one first, so that two tabs are never watched at once.
-        *monitor = None;
-        *monitor = tab.map(|(id, webview)| Monitor::start(id, webview, proxy));
+        if let Some(monitor) = monitor.as_mut().filter(|m| !m.with_frames && !loading) {
+            monitor.watch_frames();
+        }
     }
 
     impl Monitor {
         fn start(tab: u32, webview: &WebView, proxy: &EventLoopProxy<UserEvent>) -> Self {
-            let mut monitor = Self { tab, core: webview.webview(), receivers: Vec::new() };
+            let mut monitor = Self { tab, core: webview.webview(), receivers: Vec::new(), with_frames: false };
             for event in EVENTS {
                 let proxy = proxy.clone();
                 monitor.listen(event, move |_, session, json| {
@@ -318,19 +326,27 @@ mod windows_only {
                     }
                 });
             }
-            // Iframes from other sites and workers report their requests in sessions of their own.
-            monitor.listen("Target.attachedToTarget", |core, _, json| {
+            watch_requests(&monitor.core, "");
+            monitor
+        }
+
+        /// Iframes from other sites and workers report their requests in sessions of their own.
+        /// Starting this while an iframe begins to load can leave the iframe empty, so it waits
+        /// until the page has loaded. It then stays on for the pages that follow.
+        fn watch_frames(&mut self) {
+            self.with_frames = true;
+            self.listen("Target.attachedToTarget", |core, _, json| {
                 #[derive(Deserialize)]
                 #[serde(rename_all = "camelCase")]
                 struct Attached {
                     session_id: String,
                 }
-                if let Ok(attached) = serde_json::from_str::<Attached>(&json) {
-                    watch_session(core, &attached.session_id);
+                if let Ok(Attached { session_id }) = serde_json::from_str(&json) {
+                    watch_requests(core, &session_id);
+                    call(core, &session_id, "Target.setAutoAttach", &auto_attach(true), |_| {});
                 }
             });
-            watch_session(&monitor.core, "");
-            monitor
+            call(&self.core, "", "Target.setAutoAttach", &auto_attach(true), |_| {});
         }
 
         fn listen(
@@ -378,24 +394,17 @@ mod windows_only {
         }
     }
 
-    /// New iframes and workers wait until `watch_session` lets them run, so that their first
-    /// requests are seen too. Turning this off also releases the ones that still wait.
+    /// New iframes and workers run at once instead of waiting for us, so the very first request of
+    /// a worker can be missed. Making them wait left some of them stuck when the panel closed.
     fn auto_attach(on: bool) -> String {
-        format!(r#"{{"autoAttach":{on},"waitForDebuggerOnStart":{on},"flatten":true}}"#)
+        format!(r#"{{"autoAttach":{on},"waitForDebuggerOnStart":false,"flatten":true}}"#)
     }
 
-    fn watch_session(core: &ICoreWebView2, session: &str) {
+    fn watch_requests(core: &ICoreWebView2, session: &str) {
         let limits = format!(
             r#"{{"maxTotalBufferSize":{MAX_BUFFER_BYTES},"maxResourceBufferSize":{MAX_RESPONSE_BYTES},"maxPostDataSize":{MAX_POST_BYTES}}}"#
         );
         call(core, session, "Network.enable", &limits, |_| {});
-        // Without session support nobody could let them run again.
-        if core.cast::<ICoreWebView2_11>().is_ok() {
-            call(core, session, "Target.setAutoAttach", &auto_attach(true), |_| {});
-        }
-        if !session.is_empty() {
-            call(core, session, "Runtime.runIfWaitingForDebugger", "{}", |_| {});
-        }
     }
 
     /// Calls a DevTools method. `done` gets the answer, which is empty when the call failed.

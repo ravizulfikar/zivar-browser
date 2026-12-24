@@ -5788,7 +5788,8 @@ fn main() -> wry::Result<()> {
         #[cfg(target_os = "windows")]
         {
             let watched = tabs.get(&active_tab).filter(|t| network_open && !t.sleeping);
-            network::follow(&mut network_monitor, watched.map(|t| (t.id, &t.webview)), &proxy);
+            let watched = watched.map(|t| (t.id, &t.webview, t.loading));
+            network::follow(&mut network_monitor, watched, &proxy);
         }
         #[cfg(not(target_os = "windows"))]
         let _ = network_open;
