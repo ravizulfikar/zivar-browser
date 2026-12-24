@@ -69,6 +69,11 @@ fn default_network_panel_width() -> f64 {
     400.0
 }
 
+/// The network panel is easy to miss, so its button starts out in the toolbar.
+fn default_toolbar_tools() -> Vec<String> {
+    vec!["network".to_string()]
+}
+
 fn default_startup() -> String {
     "home".to_string()
 }
@@ -114,6 +119,9 @@ pub struct AppSettings {
     /// Lets AI agents on this computer ask to use the browser.
     #[serde(default)]
     pub agent_access: bool,
+    /// Tools pinned to the toolbar, by their id in chrome.html.
+    #[serde(default = "default_toolbar_tools")]
+    pub toolbar_tools: Vec<String>,
 }
 
 impl Default for AppSettings {
@@ -137,6 +145,7 @@ impl Default for AppSettings {
             network_panel_left: false,
             network_panel_width: default_network_panel_width(),
             agent_access: false,
+            toolbar_tools: default_toolbar_tools(),
         }
     }
 }
@@ -462,6 +471,7 @@ mod tests {
         assert_eq!(data.settings.startup, "home");
         assert!(data.settings.block_popups);
         assert!(!data.settings.agent_access);
+        assert_eq!(data.settings.toolbar_tools, ["network"]);
         assert!(data.session.is_empty() && data.downloads.is_empty());
     }
 
