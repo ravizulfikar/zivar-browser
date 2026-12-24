@@ -715,7 +715,6 @@ enum ContentIpc {
     PasskeyUsed {
         credential_id: String,
     },
-    ErrorPage,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -757,8 +756,6 @@ enum UserEvent {
     #[cfg_attr(target_os = "windows", allow(dead_code))]
     OpenNewTab { opener: u32, url: String },
     AdBlocked,
-    /// One of Zivar's own error pages is on screen in this tab.
-    ErrorPageShown(u32),
     Download(DownloadEvent),
     ImportRead(Result<import::Imported, String>),
     #[cfg(target_os = "windows")]
@@ -767,6 +764,9 @@ enum UserEvent {
     PopupBlocked(String),
     #[cfg(target_os = "windows")]
     HistoryChanged { id: u32, can_go_back: bool, can_go_forward: bool },
+    /// The page now loading in this tab is an error page.
+    #[cfg(target_os = "windows")]
+    ErrorPageShown(u32),
     #[cfg(target_os = "windows")]
     PageCrashed(u32),
     #[cfg(target_os = "windows")]
@@ -918,6 +918,15 @@ fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
 /// WebView2 loads custom schemes through a stand-in http address. This gives the real one back.
 fn public_url(url: String) -> String {
     if url.starts_with("http://rustbrowser.") { NEWTAB_URL.to_string() } else { url }
+}
+
+/// The opposite of `public_url`. wry translates only the first address of a tab, and WebView2
+/// ignores custom schemes that it is asked to open later.
+fn loadable_url(url: &str) -> String {
+    match url.strip_prefix("rustbrowser://") {
+        Some(rest) if cfg!(target_os = "windows") => format!("http://rustbrowser.{rest}"),
+        _ => url.to_string(),
+    }
 }
 
 /// Whether an address without a scheme points to this computer or the local network, where
@@ -1232,7 +1241,7 @@ fn sync_newtab_settings(settings: &storage::AppSettings, tabs: &HashMap<u32, Tab
         *attrs = format!("data-theme=\"{theme}\" data-search=\"{search}\"");
     }
     let script = own_page_settings_script(settings);
-    for tab in tabs.values().filter(|t| t.url == NEWTAB_URL || t.error_page) {
+    for tab in tabs.values().filter(|t| t.url == NEWTAB_URL || t.error_page || t.crashed) {
         let _ = tab.webview.evaluate_script(&script);
     }
 }
@@ -1442,12 +1451,6 @@ fn create_tab(
                     }
                     ContentIpc::PasskeyUsed { credential_id } => {
                         let _ = shortcut_proxy.send_event(UserEvent::PasskeyUsed(credential_id));
-                    }
-                    ContentIpc::ErrorPage => {
-                        // Websites can send messages too, but not from these addresses.
-                        if error_page::is_error_page(&req.uri().to_string()) {
-                            let _ = shortcut_proxy.send_event(UserEvent::ErrorPageShown(id));
-                        }
                     }
                 }
             }
@@ -2369,6 +2372,10 @@ fn main() -> wry::Result<()> {
                         tab.loading = if tab.sleeping { false } else { loading };
                         if loading {
                             tab.error_page = false;
+                        } else if tab.error_page || tab.crashed {
+                            // The tab may have been made before the theme was changed.
+                            let script = own_page_settings_script(&data.settings);
+                            let _ = tab.webview.evaluate_script(&script);
                         }
                         if !loading && !tab.sleeping && !tab.crashed {
                             // An address that turned out to be a download leaves the page as it was.
@@ -2615,11 +2622,10 @@ fn main() -> wry::Result<()> {
                         let _ = chrome_webview.evaluate_script(&script);
                     }
                 }
+                #[cfg(target_os = "windows")]
                 UserEvent::ErrorPageShown(id) => {
                     if let Some(tab) = tabs.get_mut(&id) {
                         tab.error_page = true;
-                        // The tab may have been made before the theme was changed.
-                        let _ = tab.webview.evaluate_script(&own_page_settings_script(&data.settings));
                     }
                 }
                 #[cfg(target_os = "windows")]
@@ -2632,7 +2638,7 @@ fn main() -> wry::Result<()> {
                             if tab.title == "Loading..." {
                                 tab.title.clone_from(&tab.url);
                             }
-                            let _ = tab.webview.load_url(&error_page::crash_url(&tab.url));
+                            let _ = tab.webview.load_url(&loadable_url(&error_page::crash_url(&tab.url)));
                         }
                     }
                 }
@@ -3055,7 +3061,7 @@ fn main() -> wry::Result<()> {
                         if let Some(tab) = tabs.get_mut(&active_tab) {
                             tab.url = target.clone();
                             tab.loading = target != NEWTAB_URL;
-                            let _ = tab.webview.load_url(&target);
+                            let _ = tab.webview.load_url(&loadable_url(&target));
                             let _ = tab.webview.focus();
                         }
                         sync_chrome_ui(
@@ -3359,11 +3365,7 @@ fn main() -> wry::Result<()> {
                     IpcCommand::Reload => {
                         if let Some(tab) = tabs.get_mut(&active_tab) {
                             tab.loading = tab.url != NEWTAB_URL;
-                            if tab.crashed {
-                                let _ = tab.webview.load_url(&tab.url);
-                            } else {
-                                let _ = tab.webview.reload();
-                            }
+                            let _ = tab.webview.reload();
                         }
                         sync_chrome_ui(
                             &chrome_webview,
@@ -3512,7 +3514,7 @@ fn main() -> wry::Result<()> {
                         if let Some(tab) = tabs.get_mut(&active_tab) {
                             tab.url = data.settings.home_url.clone();
                             tab.loading = tab.url != NEWTAB_URL;
-                            let _ = tab.webview.load_url(&tab.url);
+                            let _ = tab.webview.load_url(&loadable_url(&tab.url));
                         }
                         sync_chrome_ui(
                             &chrome_webview,
@@ -5827,5 +5829,7 @@ mod tests {
     fn new_tab_page_keeps_its_own_address() {
         assert_eq!(public_url("http://rustbrowser.newtab/".into()), NEWTAB_URL);
         assert_eq!(public_url("https://a.id/".into()), "https://a.id/");
+        assert_eq!(public_url(loadable_url(NEWTAB_URL)), NEWTAB_URL);
+        assert_eq!(loadable_url("https://example.com/"), "https://example.com/");
     }
 }

@@ -33,6 +33,7 @@
     html[data-theme], html[data-theme] svg { filter: none !important; }
     html[data-theme] { background: var(--bg) !important; }
     html:not([data-zivar]) body { visibility: hidden !important; }
+    html:not([data-frame]) { scrollbar-gutter: stable both-edges; }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
       min-height: 100vh;
@@ -349,7 +350,6 @@
 
   const framed = window.top !== window;
   const crashedUrl = (crashed && new URLSearchParams(location.search).get("url")) || "";
-  const isWebsite = (url) => /^https?:/i.test(url);
   const make = (tag, props, ...children) => {
     const el = Object.assign(document.createElement(tag), props);
     el.append(...children);
@@ -420,9 +420,9 @@
 
   function retry() {
     if (!crashed) return location.reload();
-    if (isWebsite(crashedUrl)) location.replace(crashedUrl);
-    // A web page may not open a file, so Zivar does it.
-    else window.ipc.postMessage(JSON.stringify({ type: "shortcut", action: "reload" }));
+    // The page that crashed comes right before this one, unless it never got to load.
+    if (history.length > 1) history.back();
+    else if (/^https?:/i.test(crashedUrl)) location.replace(crashedUrl);
   }
 
   function show(page, code, host) {
@@ -488,9 +488,9 @@
   }
 
   document.addEventListener("DOMContentLoaded", () => {
-    // Going back to a crash page means going back to the page that crashed.
+    // Reloading a crash page, or going back to it, means the page that crashed.
     const arrival = performance.getEntriesByType("navigation")[0];
-    if (crashed && arrival && arrival.type !== "navigate" && isWebsite(crashedUrl)) return retry();
+    if (crashed && arrival && arrival.type !== "navigate") return retry();
     try {
       let page, code, host;
       if (crashed) {
@@ -500,7 +500,7 @@
         page = {
           broken: "all",
           title: "This page stopped working",
-          text: `${host} crashed or ran out of memory. Your other tabs are fine.`,
+          text: `${host} crashed or ran out of memory.`,
           tips: ["If it keeps happening, close tabs that you don't need"],
         };
       } else {
@@ -531,7 +531,6 @@
       document.head.replaceChildren(style);
       show(page, code, host);
       root.dataset.zivar = "";
-      if (!framed && window.ipc) window.ipc.postMessage(JSON.stringify({ type: "error_page" }));
     } catch (_) {
       style.remove();
     }

@@ -29,10 +29,6 @@ pub fn is_crash_page(url: &str) -> bool {
     url.starts_with("rustbrowser://crash/") || url.starts_with("http://rustbrowser.crash/")
 }
 
-pub fn is_error_page(url: &str) -> bool {
-    url.starts_with("chrome-error://") || is_crash_page(url)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -48,14 +44,12 @@ mod tests {
         let url = crash_url("https://example.com/a?b=c&d=e#f");
         assert_eq!(url, "rustbrowser://crash/?url=https%3A%2F%2Fexample.com%2Fa%3Fb%3Dc%26d%3De%23f");
         assert!(is_crash_page(&url));
+        assert!(is_crash_page(&crate::loadable_url(&url)));
     }
 
     #[test]
-    fn websites_are_not_error_pages() {
-        assert!(is_error_page("chrome-error://chromewebdata/"));
-        assert!(is_error_page("http://rustbrowser.crash/?url=x"));
-        assert!(!is_error_page("http://rustbrowser.crash.example.com/"));
-        assert!(!is_error_page("https://example.com/?chrome-error://"));
+    fn other_pages_are_not_the_crash_page() {
+        assert!(!is_crash_page("http://rustbrowser.crash.example.com/"));
         assert!(!is_crash_page("http://rustbrowser.newtab/"));
     }
 }
