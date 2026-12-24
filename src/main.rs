@@ -757,6 +757,8 @@ enum ContentIpc {
     PageFocused,
     #[cfg(target_os = "windows")]
     NotificationShown { stays: bool },
+    #[cfg(target_os = "windows")]
+    NotificationsClosed,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -848,6 +850,8 @@ enum UserEvent {
     PageFocused(u32),
     #[cfg(target_os = "windows")]
     NotificationShown(u32, bool),
+    #[cfg(target_os = "windows")]
+    NotificationsClosed(u32),
     MemoryTick,
 }
 
@@ -1675,6 +1679,10 @@ fn create_tab(
                     ContentIpc::NotificationShown { stays } => {
                         let _ = shortcut_proxy.send_event(UserEvent::NotificationShown(id, stays));
                     }
+                    #[cfg(target_os = "windows")]
+                    ContentIpc::NotificationsClosed => {
+                        let _ = shortcut_proxy.send_event(UserEvent::NotificationsClosed(id));
+                    }
                 }
             }
         })
@@ -2389,6 +2397,8 @@ fn main() -> wry::Result<()> {
     let notification_pages = push::OpenedPages::watch(&chrome_webview, &proxy);
     #[cfg(target_os = "windows")]
     let mut notification_asks: Vec<push::Ask> = Vec::new();
+    #[cfg(target_os = "windows")]
+    let mut quitting = false;
     // The tab in front and since when.
     #[cfg(target_os = "windows")]
     let mut in_front = (0u32, std::time::Instant::now());
@@ -2607,16 +2617,22 @@ fn main() -> wry::Result<()> {
                     storage::save_data(&data);
                     #[cfg(target_os = "windows")]
                     {
+                        window.set_visible(false);
                         push::hide_notifications(&chrome_webview);
-                        let closing = push.start_closing(&chrome_webview, |container| {
-                            push_webview(container, &chrome_webview, &tabs, active_tab)
-                        });
-                        if closing {
-                            window.set_visible(false);
-                            return;
-                        }
+                        let pages = || tabs.values().filter(|t| t.notifying_until.is_some());
+                        // A paused page could not close its notifications.
+                        pages().for_each(|t| resume_webview(&t.webview, true));
+                        push.close_all(
+                            &chrome_webview,
+                            |container| push_webview(container, &chrome_webview, &tabs, active_tab),
+                            pages(),
+                        );
+                        quitting = true;
                     }
-                    *control_flow = ControlFlow::Exit;
+                    #[cfg(not(target_os = "windows"))]
+                    {
+                        *control_flow = ControlFlow::Exit;
+                    }
                 }
             };
         }
@@ -3060,8 +3076,10 @@ fn main() -> wry::Result<()> {
                 #[cfg(target_os = "windows")]
                 UserEvent::PushDeliver => deliver_push!(),
                 #[cfg(target_os = "windows")]
+                UserEvent::NotificationsClosed(id) => push.page_closed(id),
+                #[cfg(target_os = "windows")]
                 UserEvent::PushClosing => {
-                    if push.is_closed() {
+                    if push.is_closed() && quitting {
                         *control_flow = ControlFlow::Exit;
                     }
                 }
@@ -3852,6 +3870,11 @@ fn main() -> wry::Result<()> {
                                 opener = removed.opener;
                                 if has_active_download(&downloads, id) {
                                     downloading_tabs.push(removed);
+                                } else {
+                                    #[cfg(target_os = "windows")]
+                                    if !tabs.values().any(|t| t.container == removed.container) {
+                                        push.close_container(&chrome_webview, removed);
+                                    }
                                 }
                             }
                             if split_tab == Some(id) {
@@ -5629,6 +5652,11 @@ fn main() -> wry::Result<()> {
                                 let _ = removed.webview.set_visible(false);
                                 if has_active_download(&downloads, tid) {
                                     downloading_tabs.push(removed);
+                                } else {
+                                    #[cfg(target_os = "windows")]
+                                    if !tabs.values().any(|t| t.container == removed.container) {
+                                        push.close_container(&chrome_webview, removed);
+                                    }
                                 }
                             }
                             if split_tab == Some(tid) {

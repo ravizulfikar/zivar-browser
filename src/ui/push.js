@@ -12,10 +12,13 @@
 
   // A click on a notification brings its page to the front, unless the page prevents that.
   const NativeNotification = window.Notification;
+  const shown = new Set();
   if (NativeNotification) {
     window.Notification = new Proxy(NativeNotification, {
       construct(target, args, newTarget) {
         const notification = Reflect.construct(target, args, newTarget);
+        shown.add(notification);
+        notification.addEventListener("close", () => shown.delete(notification));
         send({ type: "notification_shown", stays: notification.requireInteraction });
         notification.addEventListener("click", (event) => {
           setTimeout(() => {
@@ -26,6 +29,15 @@
       },
     });
   }
+
+  // Nobody can answer a notification whose page is gone, and it would keep the browser running.
+  const closeShown = () => shown.forEach((notification) => notification.close());
+  window.addEventListener("pagehide", closeShown);
+  window.chrome.webview.addEventListener("message", (event) => {
+    if (!event.data || !event.data.zivarCloseNotifications) return;
+    closeShown();
+    send({ type: "notifications_closed" });
+  });
 
   if (!window.PushManager || !window.ServiceWorkerRegistration) return;
   const waiting = new Map();
