@@ -499,7 +499,55 @@
 
     .omnibox-wrap {
       flex: 1;
-      min-width: 140px;
+      min-width: max(140px, 40%);
+    }
+
+    .nav-tools {
+      flex-shrink: 1;
+      min-width: 0;
+      gap: 4px;
+    }
+
+    /* Pinned tools that do not fit wrap to a second line, which is cut off */
+    .tool-pins {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 1px;
+      height: 34px;
+      min-width: 0;
+      overflow: hidden;
+    }
+
+    .tools-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      height: 34px;
+      padding: 0 14px 0 12px;
+      border: none;
+      border-radius: 17px;
+      background: var(--hover);
+      color: var(--text);
+      flex-shrink: 0;
+    }
+
+    .tools-btn:hover {
+      background: var(--press);
+    }
+
+    .tools-btn[aria-expanded="true"] {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    @media (max-width: 760px) {
+      body:not(.sidebar-mode) .tools-btn {
+        padding: 0 9px;
+      }
+
+      body:not(.sidebar-mode) .tools-btn span {
+        display: none;
+      }
     }
 
     .omnibox {
@@ -642,8 +690,7 @@
       white-space: nowrap;
     }
 
-    .menu-item[hidden],
-    .qt-btn[hidden] {
+    .menu-item[hidden] {
       display: none;
     }
 
@@ -729,6 +776,98 @@
     #session-menu,
     #tab-menu {
       width: 236px;
+    }
+
+    /* Every tool with a line on what it does */
+    #tools-menu {
+      width: min(792px, var(--win-w, 1000px) - 12px);
+    }
+
+    .tools-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+      gap: 0 6px;
+    }
+
+    .tools-grid h3 {
+      padding: 8px 10px 4px;
+      color: var(--text-muted);
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .tool {
+      position: relative;
+    }
+
+    .tool .menu-item {
+      min-height: 44px;
+      padding-right: 38px;
+    }
+
+    .tool .menu-item b,
+    .tool .menu-item small {
+      display: block;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      font-size: 13px;
+      font-weight: 400;
+      line-height: 17px;
+    }
+
+    .tool .menu-item small {
+      color: var(--text-muted);
+      font-size: 12px;
+      line-height: 16px;
+    }
+
+    .tool .menu-item em {
+      margin-left: 4px;
+      font-style: normal;
+    }
+
+    .tool .menu-item.checked svg {
+      color: var(--accent);
+    }
+
+    .tool-pin {
+      position: absolute;
+      top: 8px;
+      right: 5px;
+      width: 28px;
+      height: 28px;
+      color: var(--text-muted);
+      opacity: 0;
+    }
+
+    .tool:hover .tool-pin,
+    .tool:focus-within .tool-pin,
+    .tool-pin[aria-pressed="true"] {
+      opacity: 1;
+    }
+
+    .tool-pin[aria-pressed="true"] {
+      color: var(--accent);
+    }
+
+    .tool-pin[aria-pressed="true"] svg {
+      fill: currentColor;
+    }
+
+    .tools-foot {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-top: 6px;
+      padding: 6px 4px 0 10px;
+      border-top: 1px solid var(--line);
+      color: var(--text-muted);
+      font-size: 12px;
+    }
+
+    .tools-foot .menu-item {
+      width: auto;
+      margin-left: auto;
     }
 
     #site-menu {
@@ -2036,6 +2175,13 @@
       flex-basis: 100%;
     }
 
+    body.sidebar-mode .nav-tools {
+      order: 11;
+      flex-basis: 100%;
+      flex-direction: row-reverse;
+      justify-content: flex-end;
+    }
+
     body.sidebar-mode .tab,
     body.sidebar-mode .tab.pinned {
       flex: 0 0 34px;
@@ -2084,6 +2230,16 @@
       padding-bottom: 6px;
     }
 
+    body.sidebar-mode #bookmark-bar {
+      height: auto;
+      max-height: 30vh;
+      flex-shrink: 0;
+    }
+
+    body.sidebar-mode .session-bar-label {
+      white-space: normal;
+    }
+
     body.sidebar-collapsed .topbar-shell {
       width: 56px;
     }
@@ -2105,14 +2261,24 @@
       display: none !important;
     }
 
-    body.sidebar-collapsed .nav-bar > .nav-end {
+    body.sidebar-collapsed .nav-bar > .nav-end,
+    body.sidebar-collapsed .nav-bar > .nav-tools {
       display: flex !important;
       flex-direction: column;
     }
 
     body.sidebar-collapsed #sidebar-collapse-btn,
+    body.sidebar-collapsed #tools-btn,
     body.sidebar-collapsed #menu-btn {
       display: inline-flex !important;
+    }
+
+    body.sidebar-collapsed .tools-btn {
+      padding: 0 9px;
+    }
+
+    body.sidebar-collapsed .tools-btn span {
+      display: none;
     }
 
     body.sidebar-collapsed #sidebar-collapse-btn svg {
@@ -2171,95 +2337,16 @@
           </form>
         </div>
 
+        <div class="nav-group nav-tools">
+          <div class="tool-pins" id="tool-pins"></div>
+          <button class="tools-btn" id="tools-btn" title="See everything Zivar can do" aria-label="Tools" aria-haspopup="true" aria-expanded="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><path d="M16.75 13.5V20M13.5 16.75H20"/></svg><span>Tools</span></button>
+        </div>
+
         <div class="nav-group nav-end">
           <button class="icon-btn" id="sidebar-collapse-btn" title="Collapse or expand tabs" aria-label="Collapse or expand tabs" style="display:none;"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg></button>
           <button class="icon-btn" id="downloads-btn" title="Downloads" aria-label="Downloads" style="display:none;"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></svg></button>
           <button class="icon-btn" id="menu-btn" title="Menu" aria-label="Menu" aria-haspopup="menu"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="1.3" fill="currentColor"/><circle cx="12" cy="12" r="1.3" fill="currentColor"/><circle cx="12" cy="19" r="1.3" fill="currentColor"/></svg></button>
         </div>
-      </div>
-
-      <div class="session-bar" id="quicktools-bar">
-        <button class="qt-btn" id="qt-forcedark" title="Force Dark Mode on Bright Sites">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
-          <span>Dark</span>
-        </button>
-        <button class="qt-btn" id="qt-reader" title="Reader Mode (A-/A+, Dark/Sepia/Light)">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
-          <span>Reader</span>
-        </button>
-        <button class="qt-btn" id="qt-bmbar" title="Toggle Bookmarks Bar (Ctrl+Shift+B)">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
-          <span>Bookmarks</span>
-        </button>
-
-        <span class="qt-sep"></span>
-
-        <button class="qt-btn" id="qt-color" title="Interactive Color Eyedropper (Click: BG · Shift+Click: Text · Esc: Cancel)">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m2 22 1-1h3l9-9"/><path d="M3 21v-3l9-9"/><path d="m15 6 3.4-3.4a2.1 2.1 0 1 1 3 3L18 9"/></svg>
-          <span>Color</span>
-        </button>
-        <button class="qt-btn" id="qt-font" title="Font Inspector (Hover: Inspect · Click: Copy CSS · Esc: Exit)">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 7 4 4 20 4 20 7"/><line x1="9" y1="20" x2="15" y2="20"/><line x1="12" y1="4" x2="12" y2="20"/></svg>
-          <span>Font</span>
-        </button>
-        <button class="qt-btn" id="qt-dom" title="DOM Box-Model Inspector (Click: Selector · Shift+Click: XPath · Alt+Click: CSS)">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><rect x="7" y="7" width="10" height="10" rx="1"/></svg>
-          <span>DOM</span>
-        </button>
-        <button class="qt-btn" id="qt-devtools" title="Toggle DevTools (F12)">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
-          <span>DevTools</span>
-        </button>
-        <button class="qt-btn" id="qt-network" title="Watch XHR and fetch requests (Ctrl+Shift+E)">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 20V5M8 5 4 9M8 5l4 4M16 4v15M16 19l-4-4M16 19l4-4"/></svg>
-          <span>Network</span>
-        </button>
-
-        <span class="qt-sep"></span>
-
-        <button class="qt-btn" id="qt-qr" title="Share Active URL via Offline QR Code">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM17 17h4v4h-4z"/></svg>
-          <span>QR</span>
-        </button>
-        <button class="qt-btn" id="qt-shot" title="Save Window Screenshot PNG to Downloads">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
-          <span>Shot</span>
-        </button>
-        <button class="qt-btn" id="qt-uuid" title="Generate UUID v4 & Copy">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="4" y1="9" x2="20" y2="9"/><line x1="4" y1="15" x2="20" y2="15"/><line x1="10" y1="3" x2="8" y2="21"/><line x1="16" y1="3" x2="14" y2="21"/></svg>
-          <span>UUID</span>
-        </button>
-        <button class="qt-btn" id="qt-nanoid" title="Generate 21-char NanoID & Copy">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-          <span>NanoID</span>
-        </button>
-
-        <span class="qt-sep"></span>
-
-        <button class="qt-btn" id="qt-aot" title="Pin Zivar Window Always on Top">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="17" x2="12" y2="22"/><path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"/></svg>
-          <span>Pin Top</span>
-        </button>
-        <button class="qt-btn" id="qt-pip" title="Pop-out Active Video into Picture-in-Picture">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><rect x="12" y="11" width="8" height="7" rx="1" fill="currentColor" fill-opacity="0.25"/></svg>
-          <span>PiP</span>
-        </button>
-        <button class="qt-btn" id="qt-audio" title="Zivar Audio Experience (EQ, Bass Boost, Spatial & 300% Volume)">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
-          <span>Audio FX</span>
-        </button>
-        <button class="qt-btn" id="qt-md" title="Export Active Page to Markdown (.md) & Copy">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
-          <span>Clip .MD</span>
-        </button>
-        <button class="qt-btn" id="qt-sleep-all" title="Hibernate Inactive Tabs to Save RAM">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/><path d="M19 3h4l-4 4h4"/></svg>
-          <span>Save RAM</span>
-        </button>
-
-        <button class="icon-btn" id="qt-close-btn" title="Close QuickTools" style="margin-left:auto;">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
-        </button>
       </div>
 
       <div class="session-bar" id="bookmark-bar"></div>
@@ -2346,13 +2433,15 @@
       <button class="menu-item" role="menuitem" id="m-split"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></svg><span>Split view</span><em></em></button>
       <button class="menu-item" role="menuitem" id="m-sidebar"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg><span>Vertical tabs</span><em></em></button>
       <div class="menu-sep"></div>
-      <button class="menu-item" role="menuitem" id="m-tools"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h9"/></svg><span>Tools bar</span><em></em></button>
+      <button class="menu-item" role="menuitem" id="m-tools"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><path d="M16.75 13.5V20M13.5 16.75H20"/></svg><span>All tools</span></button>
       <button class="menu-item" role="menuitem" id="m-dev"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/></svg><span>Developer panel</span></button>
       <button class="menu-item" role="menuitem" id="m-network"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 20V5M8 5 4 9M8 5l4 4M16 4v15M16 19l-4-4M16 19l4-4"/></svg><span>Network panel</span><kbd>Ctrl+Shift+E</kbd></button>
       <button class="menu-item" role="menuitem" id="m-cmd"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.3-4.3"/></svg><span>All commands</span><kbd>Ctrl+K</kbd></button>
       <div class="menu-sep"></div>
       <button class="menu-item" role="menuitem" id="m-settings"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg><span>Settings</span></button>
     </div>
+
+    <div class="pop" id="tools-menu" role="dialog" aria-label="Tools"></div>
 
     <div class="pop" id="session-menu" role="menu">
       <div class="menu-note">Containers keep separate logins</div>
@@ -2502,7 +2591,9 @@
     const workspaceSelect = document.getElementById("workspace-select");
     const sessionTabBtn = document.getElementById("session-tab-btn");
     const sessionPills = document.getElementById("session-pills");
-    const quicktoolsBar = document.getElementById("quicktools-bar");
+    const toolsBtn = document.getElementById("tools-btn");
+    const toolsMenu = document.getElementById("tools-menu");
+    const toolPins = document.getElementById("tool-pins");
     const qrStrip = document.getElementById("qr-strip");
     const shell = document.querySelector(".topbar-shell");
     const urlDisplay = document.getElementById("url-display");
@@ -2678,8 +2769,8 @@
     let currentPanel = "settings";
     let isDrawerOpen = false;
     let isFindOpen = false;
-    let isQuickToolsOpen = false;
     let isAudioBarOpen = false;
+    let isAudioChanged = false;
     let isBookmarkBarOpen = false;
     let contextTabId = null;
     let isAutocompleteOpen = false;
@@ -2702,6 +2793,7 @@
     window.onWindowState = function (w) {
       win = w;
       document.documentElement.style.setProperty("--win-h", w.height + "px");
+      document.documentElement.style.setProperty("--win-w", w.width + "px");
       document.body.classList.toggle("maximized", !!w.maximized);
       document.getElementById("win-max-btn").title = w.maximized ? "Restore" : "Maximize";
       closePop();
@@ -2826,7 +2918,7 @@
     onMenu("m-forcedark", () => sendIpc({ type: "toggle_force_dark" }));
     onMenu("m-split", () => sendIpc({ type: "toggle_split" }));
     onMenu("m-sidebar", () => sendIpc({ type: "toggle_sidebar" }));
-    onMenu("m-tools", () => toggleQuickTools());
+    onMenu("m-tools", () => toggleToolsMenu());
     onMenu("m-dev", () => window.openPanel("developer"));
     onMenu("m-network", () => toggleNetworkPanel());
     onMenu("m-cmd", () => toggleCmdPalette(true));
@@ -2946,8 +3038,7 @@
     }
 
     function showGeneratedId(val) {
-      try { navigator.clipboard.writeText(val); } catch (_) {}
-      window.onToast("Copied: " + val);
+      copyText(val, "Copied: " + val);
     }
 
     function setChecked(id, isOn) {
@@ -2956,12 +3047,146 @@
       el.querySelector("em").textContent = isOn ? "On" : "";
     }
 
-    function toggleQuickTools(forceState) {
-      isQuickToolsOpen = typeof forceState === "boolean" ? forceState : !isQuickToolsOpen;
-      quicktoolsBar.classList.toggle("open", isQuickToolsOpen);
-      setChecked("m-tools", isQuickToolsOpen);
-      placeFixedPops();
-      syncOverlaySize();
+    // ---- Tools ----
+    // One list feeds the Tools panel and the buttons pinned to the toolbar.
+    // `on` tells whether a tool that can be switched is on.
+    const TOOL_GROUPS = [
+      [
+        ["This page", [
+          { id: "reader", name: "Reader mode", note: "Only the text of an article", icon: '<path d="M3 5h6a3 3 0 0 1 3 3v12a2.5 2.5 0 0 0-2.5-2H3zM21 5h-6a3 3 0 0 0-3 3v12a2.5 2.5 0 0 1 2.5-2H21z"/>', run: () => sendIpc({ type: "toggle_reader_mode" }) },
+          { id: "dark", name: "Dark pages", note: "Dark colors on bright sites", icon: '<path d="M20 14.5A8.5 8.5 0 1 1 9.5 4 6.8 6.8 0 0 0 20 14.5z"/>', on: () => appState.settings.forceDarkMode, run: () => sendIpc({ type: "toggle_force_dark" }) },
+          { id: "qr", name: "QR code", note: "Open this page on a phone", icon: '<rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><path d="M14 14h2v2h-2zM18 18h2v2h-2zM18 14h2M14 20h2"/>', run: () => sendIpc({ type: "generate_qr" }) },
+          { id: "shot", name: "Screenshot", note: "Saves the window as a picture", icon: '<path d="M4 8h3.5L9 5.5h6L16.5 8H20v11H4z"/><circle cx="12" cy="13" r="3.2"/>', run: () => sendIpc({ type: "capture_screenshot" }) },
+          { id: "markdown", name: "Save as Markdown", note: "Page text as an .md file", icon: '<path d="M6 3h8l5 5v13H6zM14 3v5h5M9.5 13h5M9.5 17h5"/>', run: () => { window.onToast("Exporting page to Markdown..."); sendIpc({ type: "export_markdown" }); } },
+        ]],
+        ["Sound and video", [
+          { id: "audio", name: "Audio and video", note: "Volume, equalizer, speed, loop", icon: '<path d="M9 18V6l11-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/>', barOpen: () => isAudioBarOpen, on: () => isAudioBarOpen || isAudioChanged, run: () => toggleAudioBar() },
+          { id: "pip", name: "Picture in picture", note: "Video in a floating window", icon: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M12 12h6v4h-6z"/>', run: () => { window.onToast("Toggling Picture-in-Picture..."); sendIpc({ type: "toggle_pip" }); } },
+        ]],
+      ],
+      [
+        ["Developer", [
+          { id: "network", name: "Network", key: "Ctrl+Shift+E", note: "XHR and fetch, with responses", icon: '<path d="M8 20V5M8 5 4 9M8 5l4 4M16 4v15M16 19l-4-4M16 19l4-4"/>', supported: () => NET_SUPPORTED, on: () => netOpen, run: () => toggleNetworkPanel() },
+          { id: "devtools", name: "DevTools", key: "F12", note: "Elements, console and sources", icon: '<path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/>', run: () => sendIpc({ type: "toggle_devtools" }) },
+          { id: "api", name: "API client", note: "Send requests, like Postman", icon: '<path d="M21 3 10 14M21 3l-7 18-4-7-7-4z"/>', run: () => window.openPanel("api") },
+          { id: "developer", name: "Developer panel", note: "Phone sizes, slow 3G, scripts", icon: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/>', run: () => window.openPanel("developer") },
+          { id: "dom", name: "Element inspector", note: "Copy a selector or XPath", icon: '<path d="M4 9V5a1 1 0 0 1 1-1h4M15 4h4a1 1 0 0 1 1 1v4M9 20H5a1 1 0 0 1-1-1v-4M11 11l9 3.5-4 1.5-1.5 4z"/>', run: () => { window.onToast("Click: copy selector. Shift+click: XPath. Alt+click: CSS. Esc: stop."); sendIpc({ type: "toggle_dom_inspector" }); } },
+          { id: "color", name: "Color picker", note: "Copy a color from the page", icon: '<path d="m3 21 1-4 9-9 3 3-9 9zM12 5l7 7M15 8l2.5-2.5a2.1 2.1 0 0 1 3 3L18 11"/>', run: () => { window.onToast("Click: background color. Shift+click: text color. Esc: stop."); sendIpc({ type: "pick_color" }); } },
+          { id: "font", name: "Font inspector", note: "See which font a text uses", icon: '<path d="M5 7V5h14v2M12 5v14M9 19h6"/>', run: () => { window.onToast("Point at a text to see its font. Click: copy CSS. Esc: stop."); sendIpc({ type: "toggle_font_inspector" }); } },
+          { id: "utils", name: "Dev utilities", note: "JWT, Base64, regex, hashes", icon: '<path d="M14.5 6.5a4 4 0 0 1 5-3l-2.6 2.6 1 2 2 1 2.6-2.6a4 4 0 0 1-5.5 5L9 19.5a2.1 2.1 0 0 1-3-3l8-8a4 4 0 0 1 .5-2z" transform="translate(-1.5 .5)"/>', run: () => window.openPanel("utils") },
+          { id: "uuid", name: "New UUID", note: "Makes one and copies it", icon: '<path d="M5 9h15M4 15h15M10 4 8 20M16 4l-2 16"/>', run: () => showGeneratedId(generateUuidV4()) },
+          { id: "nanoid", name: "New NanoID", note: "Makes one and copies it", icon: '<path d="M13 3 4 14h7l-1 7 9-11h-7z"/>', run: () => showGeneratedId(generateNanoId()) },
+        ]],
+      ],
+      [
+        ["Tabs and window", [
+          { id: "sleep", name: "Save memory", note: "Puts the other tabs to sleep", icon: '<path d="M13 4a8 8 0 1 0 7 11A7 7 0 0 1 13 4zM16 4h5l-5 5h5"/>', run: () => sendIpc({ type: "sleep_inactive_tabs" }) },
+          { id: "split", name: "Split view", note: "Two pages side by side", icon: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/>', on: () => appState.splitTabId != null, run: () => sendIpc({ type: "toggle_split" }) },
+          { id: "vertical", name: "Vertical tabs", note: "Tabs in a column at the left", icon: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>', on: () => appState.settings.sidebarMode, run: () => sendIpc({ type: "toggle_sidebar" }) },
+          { id: "containers", name: "Containers", note: "Several logins for one site", icon: '<path d="m12 3 9 5-9 5-9-5zM3 12.5l9 5 9-5"/>', run: () => window.openPanel("containers") },
+          { id: "bookmarks", name: "Bookmarks bar", key: "Ctrl+Shift+B", note: "A row under the address bar", icon: '<path d="M7 4h10v16l-5-4-5 4z"/>', barOpen: () => appState.settings.showBookmarksBar, on: () => appState.settings.showBookmarksBar, run: () => sendIpc({ type: "toggle_bookmarks_bar" }) },
+          { id: "ontop", name: "Always on top", note: "Keeps Zivar above other apps", icon: '<rect x="8" y="3" width="13" height="11" rx="2"/><path d="M5 9H4.5A1.5 1.5 0 0 0 3 10.5v9A1.5 1.5 0 0 0 4.5 21h10a1.5 1.5 0 0 0 1.5-1.5V18"/>', on: () => appState.alwaysOnTop, run: () => sendIpc({ type: "toggle_always_on_top" }) },
+        ]],
+        ["Privacy", [
+          { id: "adblock", name: "Ad blocker", note: "Stops ads before they load", icon: '<path d="M12 3l7.5 3v5.5c0 4.5-3 8-7.5 9.5-4.5-1.5-7.5-5-7.5-9.5V6z"/>', on: () => appState.settings.adblockEnabled, run: () => sendIpc({ type: "toggle_adblock" }) },
+          { id: "vault", name: "Passwords", note: "Saved and encrypted here", icon: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>', run: () => window.openPanel("vault") },
+        ]],
+      ],
+    ];
+    const TOOLS = new Map();
+    for (const [, tools] of TOOL_GROUPS.flat()) {
+      for (const tool of tools) TOOLS.set(tool.id, tool);
+    }
+    const canUseTool = (tool) => !!tool && (!tool.supported || tool.supported());
+    const toolTitle = (tool) => tool.key ? `${tool.name} (${tool.key})` : tool.name;
+    const PIN_ICON = '<path d="M12 16v5M8 3h8M9 3v6l-3 4v3h12v-3l-3-4V3"/>';
+
+    function runTool(tool) {
+      closePop();
+      // A collapsed sidebar has no room for these bars, so make room and show the bar.
+      if (tool.barOpen && document.body.classList.contains("sidebar-collapsed")) {
+        sendIpc({ type: "toggle_sidebar_collapse" });
+        if (tool.barOpen()) return;
+      }
+      tool.run();
+    }
+
+    function createToolRow(tool) {
+      const row = document.createElement("div");
+      row.className = "tool";
+      row.innerHTML = `<button class="menu-item" data-tool="${tool.id}">${icon(tool.icon)}<span><b>${tool.name}<em></em></b><small>${tool.note}</small></span></button>`
+        + `<button class="icon-btn tool-pin" data-pin="${tool.id}">${icon(PIN_ICON, 15)}</button>`;
+      row.firstChild.title = toolTitle(tool) + "\n" + tool.note;
+      row.firstChild.addEventListener("click", () => runTool(tool));
+      row.lastChild.addEventListener("click", () => {
+        const pinned = appState.settings.toolbarTools;
+        sendIpc({ type: "set_toolbar_tools", tools: pinned.includes(tool.id) ? pinned.filter((id) => id !== tool.id) : [...pinned, tool.id] });
+      });
+      return row;
+    }
+
+    // Filled the first time it opens.
+    function fillToolsMenu() {
+      const grid = document.createElement("div");
+      grid.className = "tools-grid";
+      for (const column of TOOL_GROUPS) {
+        const box = document.createElement("div");
+        for (const [name, tools] of column) {
+          const heading = document.createElement("h3");
+          heading.textContent = name;
+          box.append(heading, ...tools.filter(canUseTool).map(createToolRow));
+        }
+        grid.appendChild(box);
+      }
+      const foot = document.createElement("div");
+      foot.className = "tools-foot";
+      foot.innerHTML = `<span>Pin a tool to keep it in the toolbar.</span><button class="menu-item"><span>Search all commands</span><kbd>Ctrl+K</kbd></button>`;
+      foot.lastChild.addEventListener("click", () => toggleCmdPalette(true));
+      toolsMenu.append(grid, foot);
+    }
+
+    function toggleToolsMenu() {
+      if (!appState) return;
+      if (!toolsMenu.firstChild) fillToolsMenu();
+      syncTools();
+      togglePop(toolsMenu, { anchor: toolsBtn, alignRight: !document.body.classList.contains("sidebar-mode") });
+    }
+    toolsBtn.addEventListener("click", toggleToolsMenu);
+
+    // Shows which tools are pinned and which are on.
+    function syncTools() {
+      const pinned = appState.settings.toolbarTools;
+      if (toolPins.dataset.ids !== pinned.join()) {
+        toolPins.dataset.ids = pinned.join();
+        toolPins.replaceChildren(...pinned.map((id) => TOOLS.get(id)).filter(canUseTool).map((tool) => {
+          const btn = document.createElement("button");
+          btn.className = "icon-btn";
+          btn.dataset.tool = tool.id;
+          btn.title = toolTitle(tool);
+          btn.setAttribute("aria-label", tool.name);
+          btn.innerHTML = icon(tool.icon, 18);
+          btn.addEventListener("click", () => runTool(tool));
+          return btn;
+        }));
+      }
+      for (const btn of toolsMenu.querySelectorAll("[data-pin]")) {
+        const isPinned = pinned.includes(btn.dataset.pin);
+        btn.setAttribute("aria-pressed", isPinned);
+        btn.title = isPinned ? "Remove from the toolbar" : "Pin to the toolbar";
+        btn.setAttribute("aria-label", btn.title + ": " + TOOLS.get(btn.dataset.pin).name);
+      }
+      for (const btn of document.querySelectorAll("[data-tool]")) {
+        const tool = TOOLS.get(btn.dataset.tool);
+        if (!tool.on) continue;
+        const isOn = !!tool.on();
+        btn.setAttribute("aria-pressed", isOn);
+        if (btn.parentElement === toolPins) {
+          btn.classList.toggle("active", isOn);
+        } else {
+          btn.classList.toggle("checked", isOn);
+          btn.querySelector("em").textContent = isOn ? "On" : "";
+        }
+      }
     }
 
     function renderSessionBar() {
@@ -3026,27 +3251,14 @@
     sessionTabBtn.addEventListener("click", toggleSessionMenu);
     onMenu("session-incognito-btn", () => sendIpc({ type: "new_tab", incognito: true }));
     onMenu("session-manage-btn", () => window.openPanel("containers"));
-    document.getElementById("qt-close-btn").addEventListener("click", () => toggleQuickTools(false));
     document.getElementById("qt-zoom-out").addEventListener("click", () => sendIpc({ type: "zoom", delta: -0.1 }));
     document.getElementById("qt-zoom-reset").addEventListener("click", () => sendIpc({ type: "zoom", delta: 0.0 }));
     document.getElementById("qt-zoom-in").addEventListener("click", () => sendIpc({ type: "zoom", delta: 0.1 }));
-    document.getElementById("qt-forcedark").addEventListener("click", () => sendIpc({ type: "toggle_force_dark" }));
-    document.getElementById("qt-reader").addEventListener("click", () => sendIpc({ type: "toggle_reader_mode" }));
-    document.getElementById("qt-color").addEventListener("click", () => { window.onToast("Eyedropper active · Click page (Esc to cancel)"); sendIpc({ type: "pick_color" }); });
-    document.getElementById("qt-font").addEventListener("click", () => { window.onToast("Font Inspector active · Hover & Click page"); sendIpc({ type: "toggle_font_inspector" }); });
-    document.getElementById("qt-dom").addEventListener("click", () => { window.onToast("DOM Inspector active · Click: Selector · Shift: XPath"); sendIpc({ type: "toggle_dom_inspector" }); });
-    document.getElementById("qt-qr").addEventListener("click", () => sendIpc({ type: "generate_qr" }));
-    document.getElementById("qt-shot").addEventListener("click", () => { window.onToast("Capturing screenshot..."); sendIpc({ type: "capture_screenshot" }); });
     document.getElementById("qr-copy-btn").addEventListener("click", () => {
       if (lastQrData) {
-        try { navigator.clipboard.writeText(lastQrData.url); } catch (_) {}
-        window.onToast("Link copied");
+        copyText(lastQrData.url, "Link copied");
       }
     });
-    document.getElementById("qt-uuid").addEventListener("click", () => showGeneratedId(generateUuidV4()));
-    document.getElementById("qt-nanoid").addEventListener("click", () => showGeneratedId(generateNanoId()));
-    document.getElementById("qt-aot").addEventListener("click", () => sendIpc({ type: "toggle_always_on_top" }));
-    document.getElementById("qt-pip").addEventListener("click", () => { window.onToast("Toggling Picture-in-Picture..."); sendIpc({ type: "toggle_pip" }); });
     const audioBar = document.getElementById("audio-bar");
     const afVol = document.getElementById("af-vol");
     const afBass = document.getElementById("af-bass");
@@ -3072,8 +3284,8 @@
       document.getElementById("af-bass-v").textContent = (bass > 0 ? "+" : "") + bass + "dB";
       document.getElementById("af-mid-v").textContent = (mid > 0 ? "+" : "") + mid + "dB";
       document.getElementById("af-treble-v").textContent = (treble > 0 ? "+" : "") + treble + "dB";
-      const isModified = vol !== 100 || bass !== 0 || mid !== 0 || treble !== 0 || afCompressor;
-      document.getElementById("qt-audio").classList.toggle("active", isAudioBarOpen || isModified);
+      isAudioChanged = vol !== 100 || bass !== 0 || mid !== 0 || treble !== 0 || afCompressor;
+      syncTools();
       sendIpc({
         type: "apply_audio_fx",
         volume: vol / 100.0,
@@ -3087,11 +3299,10 @@
     function toggleAudioBar(forceState) {
       isAudioBarOpen = typeof forceState === "boolean" ? forceState : !isAudioBarOpen;
       audioBar.classList.toggle("open", isAudioBarOpen);
-      document.getElementById("qt-audio").classList.toggle("active", isAudioBarOpen);
+      syncTools();
       syncOverlaySize();
     }
 
-    document.getElementById("qt-audio").addEventListener("click", () => toggleAudioBar());
     document.getElementById("audio-close-btn").addEventListener("click", () => toggleAudioBar(false));
     document.querySelectorAll("[data-audio-preset]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -3228,10 +3439,6 @@
     document.getElementById("amb-vol").addEventListener("input", (e) => {
       if (ambGain) ambGain.gain.value = (Number(e.target.value) / 100) * 0.28;
     });
-    document.getElementById("qt-md").addEventListener("click", () => { window.onToast("Exporting page to Markdown..."); sendIpc({ type: "export_markdown" }); });
-    document.getElementById("qt-sleep-all").addEventListener("click", () => sendIpc({ type: "sleep_inactive_tabs" }));
-    document.getElementById("qt-bmbar").addEventListener("click", () => sendIpc({ type: "toggle_bookmarks_bar" }));
-    document.getElementById("qt-devtools").addEventListener("click", () => sendIpc({ type: "toggle_devtools" }));
     const onTabMenu = (id, type) => onMenu(id, () => { if (contextTabId !== null) sendIpc({ type, id: contextTabId }); });
     onMenu("tm-reload", () => sendIpc({ type: "reload" }));
     onTabMenu("tm-pin", "toggle_pin_tab");
@@ -3331,7 +3538,7 @@
     let netSelected = null;
     let netTab = null;
 
-    for (const id of ["m-network", "qt-network"]) document.getElementById(id).hidden = !NET_SUPPORTED;
+    document.getElementById("m-network").hidden = !NET_SUPPORTED;
 
     const netKey = (tab, session, id) => tab + "/" + session + "/" + id;
     // The page asks for the script of a worker, but the worker's session gets the answer.
@@ -3387,7 +3594,7 @@
         netWidth = appState.settings.networkPanelWidth;
       }
       netPanel.classList.toggle("open", netOpen);
-      document.getElementById("qt-network").classList.toggle("active", netOpen);
+      syncTools();
       netTab = appState.activeTabId;
       if (netOpen && isDrawerOpen) toggleDrawer(false);
       removeNetRecords(() => true);
@@ -3637,7 +3844,7 @@
     };
 
     // navigator.clipboard is missing here, because this page has no https address.
-    function copyText(text) {
+    function copyText(text, done = "Copied") {
       const box = document.createElement("textarea");
       box.value = text;
       box.style.cssText = "position:fixed;top:0;opacity:0;user-select:text;";
@@ -3645,10 +3852,9 @@
       box.select();
       const ok = document.execCommand("copy");
       box.remove();
-      window.onToast(ok ? "Copied" : "Could not copy");
+      window.onToast(ok ? done : "Could not copy");
     }
 
-    onMenu("qt-network", toggleNetworkPanel);
     on("net-close", toggleNetworkPanel);
     on("net-clear", () => removeNetRecords((rec) => rec.tab === netTab));
     on("net-reload", () => sendIpc({ type: "reload" }));
@@ -3926,8 +4132,8 @@
         { label: "Toggle Font Inspector", badge: "Design", run: () => sendIpc({ type: "toggle_font_inspector" }) },
         { label: "Share URL via QR Code", badge: "Share", run: () => sendIpc({ type: "generate_qr" }) },
         { label: "Capture Window Screenshot", badge: "Capture", run: () => sendIpc({ type: "capture_screenshot" }) },
-        { label: "Generate UUID v4 (Copy)", badge: "ID", run: () => { toggleQuickTools(true); showGeneratedId(generateUuidV4()); } },
-        { label: "Generate NanoID (Copy)", badge: "ID", run: () => { toggleQuickTools(true); showGeneratedId(generateNanoId()); } },
+        { label: "Generate UUID v4 (Copy)", badge: "ID", run: () => showGeneratedId(generateUuidV4()) },
+        { label: "Generate NanoID (Copy)", badge: "ID", run: () => showGeneratedId(generateNanoId()) },
         { label: "Toggle Always-on-Top Window", badge: "Window", run: () => sendIpc({ type: "toggle_always_on_top" }) },
         { label: "Picture-in-Picture (PiP) Video", badge: "Media", run: () => sendIpc({ type: "toggle_pip" }) },
         { label: "Audio Experience (EQ, Visualizer, Speed, Loop & Ambience)", badge: "Media", run: () => toggleAudioBar(true) },
@@ -4681,8 +4887,7 @@
             b.addEventListener("click", () => { pmState.codeLang = b.dataset.clang; renderDrawer(); });
           });
           document.getElementById("pm-copy-code").addEventListener("click", () => {
-            navigator.clipboard.writeText(out.textContent);
-            window.onToast("Copied " + pmState.codeLang.toUpperCase() + " snippet");
+            copyText(out.textContent, "Copied " + pmState.codeLang.toUpperCase() + " snippet");
           });
         }
 
@@ -4703,8 +4908,7 @@
           b.addEventListener("click", () => { pmState.resTab = b.dataset.restab; renderDrawer(); });
         });
         document.getElementById("pm-copy-res").addEventListener("click", () => {
-          navigator.clipboard.writeText(resEl.textContent);
-          window.onToast("Response copied");
+          copyText(resEl.textContent, "Response copied");
         });
         document.getElementById("pm-new-btn").addEventListener("click", () => {
           pmState.name = "Untitled Request";
@@ -4830,7 +5034,7 @@
         document.getElementById("u-b64-dec").addEventListener("click", () => { try { cOut.textContent = decodeURIComponent(escape(atob(cIn.value.trim()))); } catch (e) { cOut.textContent = e.message; } });
         document.getElementById("u-url-enc").addEventListener("click", () => { cOut.textContent = encodeURIComponent(cIn.value); });
         document.getElementById("u-url-dec").addEventListener("click", () => { try { cOut.textContent = decodeURIComponent(cIn.value); } catch (e) { cOut.textContent = e.message; } });
-        document.getElementById("u-codec-copy").addEventListener("click", () => { navigator.clipboard.writeText(cOut.textContent); window.onToast("Copied output"); });
+        document.getElementById("u-codec-copy").addEventListener("click", () => { copyText(cOut.textContent, "Copied output"); });
         const tsIn = document.getElementById("u-ts-in");
         const tsOut = document.getElementById("u-ts-out");
         const renderTs = () => {
@@ -4845,8 +5049,7 @@
           const now = Math.floor(Date.now() / 1000);
           tsIn.value = String(now);
           renderTs();
-          navigator.clipboard.writeText(String(now));
-          window.onToast("Copied Unix timestamp: " + now);
+          copyText(String(now), "Copied Unix timestamp: " + now);
         });
         const rxPat = document.getElementById("u-rx-pat");
         const rxFlg = document.getElementById("u-rx-flg");
@@ -4879,21 +5082,14 @@
 
         const hashIn = document.getElementById("u-hash-in");
         const hashOut = document.getElementById("u-hash-out");
-        const computeHash = async (algo) => {
-          try {
-            const bytes = new TextEncoder().encode(hashIn.value);
-            const buf = await crypto.subtle.digest(algo, bytes);
-            const hex = Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
-            hashOut.textContent = `${algo}: ${hex}`;
-          } catch (err) {
-            hashOut.textContent = "Hash Error: " + err.message;
-          }
-        };
+        // crypto.subtle is missing here, because this page has no https address.
+        const computeHash = (algo) => sendIpc({ type: "hash_text", algo, text: hashIn.value });
+        window.onTextHashed = (algo, hex) => { hashOut.textContent = `${algo}: ${hex}`; };
         document.getElementById("u-hash-256").addEventListener("click", () => computeHash("SHA-256"));
         document.getElementById("u-hash-512").addEventListener("click", () => computeHash("SHA-512"));
         document.getElementById("u-hash-copy").addEventListener("click", () => {
           const val = hashOut.textContent.replace(/^SHA-\d+:\s*/, "").trim();
-          if (val) { navigator.clipboard.writeText(val); window.onToast("Copied hash digest"); }
+          if (val) { copyText(val, "Copied hash digest"); }
         });
 
         document.getElementById("u-diff-run").addEventListener("click", () => {
@@ -5075,7 +5271,7 @@
               row.querySelector(".list-title").textContent = entry.domain;
               row.querySelector(".list-sub").textContent = entry.username;
               row.querySelector(".v-fill").addEventListener("click", () => { toggleDrawer(false); sendIpc({ type: "autofill_vault", id: entry.id }); });
-              row.querySelector(".v-copy").addEventListener("click", () => { navigator.clipboard.writeText(entry.password); window.onToast("Password copied to clipboard"); });
+              row.querySelector(".v-copy").addEventListener("click", () => { copyText(entry.password, "Password copied to clipboard"); });
               row.querySelector(".v-del").addEventListener("click", () => sendIpc({ type: "delete_vault_entry", id: entry.id }));
               vList.appendChild(row);
             }
@@ -5419,9 +5615,6 @@
         showAddress(switchedTab);
         lastActiveTabId = state.activeTabId;
         document.getElementById("qt-zoom-reset").textContent = Math.round((activeTab.zoom || 1.0) * 100) + "%";
-        document.getElementById("qt-forcedark").classList.toggle("active", !!state.settings.forceDarkMode);
-        document.getElementById("qt-bmbar").classList.toggle("active", !!state.settings.showBookmarksBar);
-        document.getElementById("qt-aot").classList.toggle("active", !!state.alwaysOnTop);
 
         const isLoading = !!activeTab.loading;
         document.getElementById("load-bar").classList.toggle("active", isLoading);
@@ -5438,8 +5631,9 @@
         if (shieldEl.dataset.kind !== kind) {
           shieldEl.dataset.kind = kind;
           shieldEl.innerHTML = icon({ secure: ICONS.lock, internal: ICONS.search }[kind] || ICONS.info) + (kind === "insecure" ? "<span>Not secure</span>" : "");
-          urlForm.style.setProperty("--url-left", shieldEl.offsetWidth + 4 + "px");
         }
+        // It has no width while the sidebar is collapsed.
+        if (shieldEl.offsetWidth) urlForm.style.setProperty("--url-left", shieldEl.offsetWidth + 4 + "px");
         const isBookmarked = state.bookmarks.some((b) => b.url === activeTab.url);
         bookmarkBtn.classList.toggle("bookmarked", isBookmarked);
         const poly = bookmarkBtn.querySelector("polygon");
@@ -5454,6 +5648,7 @@
         else if (currentPanel === "history") renderHistoryList(document.getElementById("history-list"));
       }
       renderBookmarkBar();
+      syncTools();
       syncNetTab();
       syncOverlaySize();
     };
