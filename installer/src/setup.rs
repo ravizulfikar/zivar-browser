@@ -1,6 +1,6 @@
 //! Puts Zivar on the computer and takes it off again. Nothing here knows about the window.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::{OsStr, OsString, c_void};
 use std::fs;
 use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -11,11 +11,19 @@ use std::ptr::null_mut;
 use std::thread;
 use std::time::Duration;
 
-use windows_sys::Win32::System::Com::CoTaskMemFree;
+use windows_sys::Win32::System::Com::StructuredStorage::PROPVARIANT;
+use windows_sys::Win32::System::Com::{
+    COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+};
 use windows_sys::Win32::System::Registry::{
     HKEY_CURRENT_USER, REG_DWORD, REG_SZ, RegDeleteTreeW, RegSetKeyValueW,
 };
+use windows_sys::Win32::System::Variant::VT_LPWSTR;
+use windows_sys::Win32::UI::Shell::PropertiesSystem::{
+    GPS_READWRITE, SHGetPropertyStoreFromParsingName,
+};
 use windows_sys::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Programs, SHGetKnownFolderPath};
+use windows_sys::Win32::Foundation::PROPERTYKEY;
 use windows_sys::core::GUID;
 
 use crate::identity;
@@ -98,10 +106,15 @@ pub fn install(desktop: bool, text: &Text, progress: &dyn Fn(u32)) -> Result<boo
         shortcuts.push(known_folder(&FOLDERID_Desktop));
     }
     let mut all_made = true;
-    for folder in shortcuts {
-        all_made &= folder.is_some_and(|f| create_shortcut(&f.join(SHORTCUT_NAME), &browser, &icon));
+    for folder in &shortcuts {
+        all_made &= folder
+            .as_ref()
+            .is_some_and(|f| create_shortcut(&f.join(SHORTCUT_NAME), &browser, &icon));
     }
-    let _ = identity::add(&dir);
+    let app_id = identity::add(&dir).map_or("", |()| identity::APP_ID);
+    for folder in shortcuts.into_iter().chain([pinned_folder()]).flatten() {
+        set_shortcut_app_id(&folder.join(SHORTCUT_NAME), app_id);
+    }
     progress(95);
     // Makes Explorer pick up a changed icon.
     let _ = hidden("ie4uinit.exe").arg("-show").status();
@@ -214,7 +227,7 @@ fn register(dir: &Path, uninstaller: &Path, icon: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn set_value(name: &str, kind: u32, data: *const core::ffi::c_void, size: usize) -> io::Result<()> {
+fn set_value(name: &str, kind: u32, data: *const c_void, size: usize) -> io::Result<()> {
     let (key, name) = (to_wide(UNINSTALL_KEY), to_wide(name));
     let code = unsafe {
         RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), kind, data, size as u32)
@@ -239,6 +252,68 @@ fn create_shortcut(link: &Path, target: &Path, icon: &Path) -> bool {
         .status()
         .is_ok_and(|status| status.success())
         && link.exists()
+}
+
+/// Where Windows keeps the shortcuts that the person pinned to the taskbar.
+fn pinned_folder() -> Option<PathBuf> {
+    let appdata = PathBuf::from(std::env::var_os("APPDATA")?);
+    Some(appdata.join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"))
+}
+
+/// The taskbar puts a window on its pinned button only if both have the same app ID, and the
+/// package changes the ID of the window. An empty ID stands for the path of the program.
+fn set_shortcut_app_id(link: &Path, app_id: &str) -> bool {
+    /// The start of the function table that every `IPropertyStore` has.
+    #[repr(C)]
+    struct PropertyStoreVtbl {
+        query_interface: usize,
+        add_ref: usize,
+        release: unsafe extern "system" fn(*mut c_void) -> u32,
+        get_count: usize,
+        get_at: usize,
+        get_value: usize,
+        set_value:
+            unsafe extern "system" fn(*mut c_void, *const PROPERTYKEY, *const PROPVARIANT) -> i32,
+        commit: unsafe extern "system" fn(*mut c_void) -> i32,
+    }
+    const PKEY_APP_USER_MODEL_ID: PROPERTYKEY = PROPERTYKEY {
+        fmtid: GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3),
+        pid: 5,
+    };
+    const IID_IPROPERTYSTORE: GUID = GUID::from_u128(0x886d8eeb_8cf2_4446_8d02_cdba1dbdcf99);
+
+    if !link.exists() {
+        return false;
+    }
+    let mut id = to_wide(app_id);
+    unsafe {
+        let ready = CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED as u32) >= 0;
+        let mut store: *mut c_void = null_mut();
+        let opened = SHGetPropertyStoreFromParsingName(
+            to_wide(link).as_ptr(),
+            null_mut(),
+            GPS_READWRITE,
+            &IID_IPROPERTYSTORE,
+            &mut store,
+        ) >= 0;
+        let mut saved = false;
+        if opened && !store.is_null() {
+            let vtbl = &**store.cast::<*const PropertyStoreVtbl>();
+            // An empty value removes the ID.
+            let mut value: PROPVARIANT = std::mem::zeroed();
+            if !app_id.is_empty() {
+                value.Anonymous.Anonymous.vt = VT_LPWSTR;
+                value.Anonymous.Anonymous.Anonymous.pwszVal = id.as_mut_ptr();
+            }
+            saved = (vtbl.set_value)(store, &PKEY_APP_USER_MODEL_ID, &value) >= 0
+                && (vtbl.commit)(store) >= 0;
+            (vtbl.release)(store);
+        }
+        if ready {
+            CoUninitialize();
+        }
+        saved
+    }
 }
 
 /// The desktop can live elsewhere, for example inside OneDrive.

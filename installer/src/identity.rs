@@ -13,18 +13,21 @@ static LOGOS: [(&str, &[u8]); 3] = [
     ("logo50.png", include_bytes!("../../identity/logo50.png")),
     ("logo150.png", include_bytes!("../../identity/logo150.png")),
 ];
+/// The app ID that the package gives to the windows of Zivar. Windows derives the middle part
+/// from the publisher in the manifest, so it changes together with that.
+pub const APP_ID: &str = "Zivar.Browser_183bee6fqxqky!App";
 const FOLDER: &str = "identity";
 const MANIFEST_NAME: &str = "AppxManifest.xml";
 
 /// Windows accepts a package without a certificate only in Developer Mode. Elsewhere this
-/// does nothing and the WebView2 processes keep their own group.
+/// is an error and the WebView2 processes keep their own group.
 pub fn add(install_dir: &Path) -> io::Result<()> {
     const SCRIPT: &str = "$ErrorActionPreference = 'Stop'; \
         Get-AppxPackage Zivar.Browser | Remove-AppxPackage; \
         $key = 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\AppModelUnlock'; \
         $mode = Get-ItemProperty $key -ErrorAction SilentlyContinue; \
-        if ($mode.AllowDevelopmentWithoutDevLicense -eq 1) { \
-            Add-AppxPackage -Register $env:ZIVAR_MANIFEST -ExternalLocation $env:ZIVAR_DIR }";
+        if ($mode.AllowDevelopmentWithoutDevLicense -ne 1) { exit 1 }; \
+        Add-AppxPackage -Register $env:ZIVAR_MANIFEST -ExternalLocation $env:ZIVAR_DIR";
     let folder = install_dir.join(FOLDER);
     let manifest = folder.join(MANIFEST_NAME);
     fs::create_dir_all(&folder)?;
