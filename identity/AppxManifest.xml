@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Gives the installed Zivar a package identity. Without one, Windows 11 lists the WebView2
+     processes in Task Manager as a program of their own. The installer fills in {VERSION}.
+     Name, Publisher and the application Id must match app.manifest. -->
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10" xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10" xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10" xmlns:desktop6="http://schemas.microsoft.com/appx/manifest/desktop/windows10/6" xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities" IgnorableNamespaces="uap uap10 desktop6 rescap">
+  <Identity Name="Zivar.Browser" Publisher="CN=Zivar" Version="{VERSION}.0" ProcessorArchitecture="x64"/>
+  <Properties>
+    <DisplayName>Zivar Browser</DisplayName>
+    <PublisherDisplayName>Zivar (zivar.my.id)</PublisherDisplayName>
+    <Logo>logo50.png</Logo>
+    <uap10:AllowExternalContent>true</uap10:AllowExternalContent>
+    <!-- Keeps bookmarks and passwords in the real AppData folder, not in a copy that Windows
+         deletes together with the package. -->
+    <desktop6:FileSystemWriteVirtualization>disabled</desktop6:FileSystemWriteVirtualization>
+    <desktop6:RegistryWriteVirtualization>disabled</desktop6:RegistryWriteVirtualization>
+  </Properties>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26300.0"/>
+  </Dependencies>
+  <Resources>
+    <Resource Language="en-us"/>
+  </Resources>
+  <Applications>
+    <Application Id="App" Executable="zivar-browser.exe" uap10:TrustLevel="mediumIL" uap10:RuntimeBehavior="win32App">
+      <uap:VisualElements DisplayName="Zivar Browser" Description="Zivar Browser" BackgroundColor="transparent" Square150x150Logo="logo150.png" Square44x44Logo="logo44.png" AppListEntry="none"/>
+    </Application>
+  </Applications>
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust"/>
+    <rescap:Capability Name="unvirtualizedResources"/>
+  </Capabilities>
+</Package>
