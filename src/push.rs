@@ -8,7 +8,7 @@ use crate::push_service::{Client, Event, Incoming, Keys, decode, new_channel_id}
 use crate::storage;
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use tao::event_loop::EventLoopProxy;
@@ -119,6 +119,9 @@ pub struct Push {
     /// Subscriptions that wait for an address from the push server.
     registering: HashMap<String, (Page, Subscription)>,
     workers: HashMap<Option<String>, Workers>,
+    /// The service workers that showed a notification since the start, as container and scope.
+    shown: HashSet<(Option<String>, String)>,
+    closing: Option<Closing>,
 }
 
 fn file_path() -> std::path::PathBuf {
@@ -143,6 +146,8 @@ impl Push {
             client: None,
             registering: HashMap::new(),
             workers: HashMap::new(),
+            shown: HashSet::new(),
+            closing: None,
         };
         push.connect_if_needed();
         push
@@ -201,7 +206,13 @@ impl Push {
             .position(|s| in_scope && !tab.incognito && s.is_for(container, &request.scope));
 
         match request.op.as_str() {
-            "enabled" => Some(value(page, self.enabled.into())),
+            // Asked right before a page shows a notification through its service worker.
+            "enabled" => {
+                if in_scope && self.enabled {
+                    self.shown.insert((page.container.clone(), request.scope));
+                }
+                Some(value(page, self.enabled.into()))
+            }
             "get" => {
                 let found = found.map(|i| self.saved.subscriptions[i].describe());
                 Some(value(page, found.into()))
@@ -366,6 +377,7 @@ impl Push {
                 continue;
             };
             let messages = std::mem::take(&mut subscription.waiting);
+            self.shown.insert((container.clone(), subscription.scope.clone()));
             let (core, proxy) = (workers.core.clone(), self.proxy.clone());
             let (origin, channel) = (subscription.origin.clone(), subscription.channel.clone());
             may_notify(&workers.core, &subscription.origin, move |allowed| {
@@ -416,10 +428,113 @@ impl Push {
         }
     }
 
+    /// Closes the notifications of service workers before Zivar quits. They outlive their pages and
+    /// would keep WebView2 running for good. `false` when there are none. Otherwise
+    /// `UserEvent::PushClosing` follows until `is_closed` says that Zivar can quit.
+    pub fn start_closing<'a>(
+        &mut self,
+        toolbar: &WebView,
+        webview_of: impl Fn(Option<&str>) -> Option<&'a WebView>,
+    ) -> bool {
+        if self.shown.is_empty() {
+            return false;
+        }
+        self.client = None;
+        let mut left = HashSet::new();
+        for (container, scope) in self.shown.drain() {
+            // Only a running service worker can close its notifications.
+            if let Some(webview) = webview_of(container.as_deref()) {
+                let core = webview.webview();
+                let params = serde_json::json!({ "scopeURL": scope }).to_string();
+                call(&core, "ServiceWorker.enable", "{}", |_| {});
+                call(&core, "ServiceWorker.startWorker", &params, |_| {});
+                left.insert(scope);
+            }
+        }
+        self.closing = Some(Closing {
+            core: toolbar.webview(),
+            left: Rc::new(RefCell::new(left)),
+            asked: Rc::default(),
+            until: Instant::now() + CLOSE_WITHIN,
+        });
+        let _ = self.proxy.send_event(UserEvent::PushClosing);
+        true
+    }
+
+    pub fn is_closed(&self) -> bool {
+        let Some(closing) = &self.closing else { return false };
+        if closing.left.borrow().is_empty() || Instant::now() >= closing.until {
+            return true;
+        }
+        closing.ask_new_workers();
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            let _ = proxy.send_event(UserEvent::PushClosing);
+        });
+        false
+    }
+
     /// Lets go of a webview that is about to close.
     pub fn release(&mut self, webview: &WebView) {
         let core = webview.webview();
         self.workers.retain(|_, workers| workers.core != core);
+    }
+}
+
+/// How long quitting may take when notifications have to be closed first.
+const CLOSE_WITHIN: Duration = Duration::from_millis(2500);
+
+struct Closing {
+    core: ICoreWebView2,
+    /// The scopes that did not confirm yet.
+    left: Rc<RefCell<HashSet<String>>>,
+    /// The service workers that were asked already.
+    asked: Rc<RefCell<HashSet<String>>>,
+    until: Instant,
+}
+
+impl Closing {
+    fn ask_new_workers(&self) {
+        const CLOSE_ALL: &str = "registration.getNotifications().then((all) => { all.forEach((n) => n.close()); return registration.scope; })";
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Targets {
+            target_infos: Vec<Target>,
+        }
+        let (core, left, asked) =
+            (self.core.clone(), Rc::clone(&self.left), Rc::clone(&self.asked));
+        call(&self.core, "Target.getTargets", "{}", move |answer| {
+            let Ok(Targets { target_infos }) = serde_json::from_str(&answer) else { return };
+            for target in target_infos.into_iter().filter(|t| t.kind == "service_worker") {
+                if !asked.borrow_mut().insert(target.target_id.clone()) {
+                    continue;
+                }
+                let attach =
+                    serde_json::json!({ "targetId": target.target_id, "flatten": true }).to_string();
+                let (worker, left) = (core.clone(), Rc::clone(&left));
+                call(&core, "Target.attachToTarget", &attach, move |answer| {
+                    let answer: serde_json::Value = serde_json::from_str(&answer).unwrap_or_default();
+                    let Some(session) = answer["sessionId"].as_str() else { return };
+                    let run = serde_json::json!({
+                        "expression": CLOSE_ALL, "awaitPromise": true, "returnByValue": true,
+                    });
+                    crate::network::call(
+                        &worker,
+                        session,
+                        "Runtime.evaluate",
+                        &run.to_string(),
+                        move |answer| {
+                            let answer: serde_json::Value =
+                                serde_json::from_str(&answer).unwrap_or_default();
+                            if let Some(scope) = answer["result"]["value"].as_str() {
+                                left.borrow_mut().remove(scope);
+                            }
+                        },
+                    );
+                });
+            }
+        });
     }
 }
 
@@ -775,9 +890,9 @@ fn hide_new_window(browser_process: u32) {
     }
 }
 
-/// Closes notifications that are still on the screen when Zivar quits. They would keep WebView2
-/// running, and a click on one would open its page in a window without Zivar.
-pub fn close_notifications(toolbar: &WebView) {
+/// Takes the notifications off the screen when Zivar quits. A click on one that stays would open
+/// its page in a window without Zivar. This only hides them, see `Push::start_closing`.
+pub fn hide_notifications(toolbar: &WebView) {
     use windows::Win32::Foundation::{LPARAM, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
     let mut browser_process = 0u32;

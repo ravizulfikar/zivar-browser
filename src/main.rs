@@ -829,6 +829,9 @@ enum UserEvent {
     Push(push_service::Event),
     #[cfg(target_os = "windows")]
     PushDeliver,
+    /// Zivar quits as soon as the notifications on the screen are closed.
+    #[cfg(target_os = "windows")]
+    PushClosing,
     /// The site of this subscription may no longer show notifications.
     #[cfg(target_os = "windows")]
     PushRevoked(String),
@@ -1369,6 +1372,22 @@ fn show_notification_asks(chrome_webview: &WebView, asks: &[push::Ask]) {
     if let Ok(json) = serde_json::to_string(asks) {
         let _ = chrome_webview.evaluate_script(&format!("window.onNotificationAsks({json});"));
     }
+}
+
+/// A webview that reaches the service workers of a container. The toolbar shares its profile with
+/// normal tabs, but a container needs one of its own tabs.
+#[cfg(target_os = "windows")]
+fn push_webview<'a>(
+    container: Option<&str>,
+    toolbar: &'a WebView,
+    tabs: &'a HashMap<u32, Tab>,
+    active_tab: u32,
+) -> Option<&'a WebView> {
+    let Some(container) = container else { return Some(toolbar) };
+    tabs.values()
+        .filter(|t| t.container.as_deref() == Some(container))
+        .min_by_key(|t| (t.sleeping, t.id != active_tab))
+        .map(|t| &t.webview)
 }
 
 #[cfg(target_os = "windows")]
@@ -2514,17 +2533,11 @@ fn main() -> wry::Result<()> {
                 }
             };
         }
-        // The toolbar shares its profile with normal tabs. A container needs one of its own tabs.
         #[cfg(target_os = "windows")]
         macro_rules! deliver_push {
             () => {
-                push.deliver(|container| match container {
-                    None => Some(&chrome_webview),
-                    Some(name) => tabs
-                        .values()
-                        .filter(|t| t.container.as_deref() == Some(name))
-                        .min_by_key(|t| (t.sleeping, t.id != active_tab))
-                        .map(|t| &t.webview),
+                push.deliver(|container| {
+                    push_webview(container, &chrome_webview, &tabs, active_tab)
                 })
             };
         }
@@ -2593,7 +2606,16 @@ fn main() -> wry::Result<()> {
                     data.session = session_tabs(&tabs, &tab_order, active_tab);
                     storage::save_data(&data);
                     #[cfg(target_os = "windows")]
-                    push::close_notifications(&chrome_webview);
+                    {
+                        push::hide_notifications(&chrome_webview);
+                        let closing = push.start_closing(&chrome_webview, |container| {
+                            push_webview(container, &chrome_webview, &tabs, active_tab)
+                        });
+                        if closing {
+                            window.set_visible(false);
+                            return;
+                        }
+                    }
                     *control_flow = ControlFlow::Exit;
                 }
             };
@@ -3037,6 +3059,12 @@ fn main() -> wry::Result<()> {
                 }
                 #[cfg(target_os = "windows")]
                 UserEvent::PushDeliver => deliver_push!(),
+                #[cfg(target_os = "windows")]
+                UserEvent::PushClosing => {
+                    if push.is_closed() {
+                        *control_flow = ControlFlow::Exit;
+                    }
+                }
                 #[cfg(target_os = "windows")]
                 UserEvent::PushRevoked(channel) => push.revoked(&channel),
                 #[cfg(target_os = "windows")]
