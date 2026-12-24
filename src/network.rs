@@ -255,12 +255,12 @@ pub use windows_only::{Monitor, follow, request_body, take_updates};
 mod windows_only {
     use super::*;
     use crate::UserEvent;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use tao::event_loop::EventLoopProxy;
     use webview2_com::Microsoft::Web::WebView2::Win32::*;
     use webview2_com::{
         CallDevToolsProtocolMethodCompletedHandler, DevToolsProtocolEventReceivedEventHandler,
-        take_pwstr,
+        NavigationStartingEventHandler, take_pwstr,
     };
     use windows::core::{HSTRING, Interface, PWSTR};
     use wry::{WebView, WebViewExtWindows};
@@ -279,33 +279,27 @@ mod windows_only {
         pub tab: u32,
         core: ICoreWebView2,
         receivers: Vec<(ICoreWebView2DevToolsProtocolEventReceiver, i64)>,
-        /// Whether iframes from other sites and workers are watched too.
-        with_frames: bool,
+        navigation_token: i64,
     }
 
-    /// Makes `monitor` watch the given tab, or nothing. `loading` tells whether its page still loads.
+    /// Makes `monitor` watch the given tab, or nothing.
     pub fn follow(
         monitor: &mut Option<Monitor>,
-        tab: Option<(u32, &WebView, bool)>,
+        tab: Option<(u32, &WebView)>,
         proxy: &EventLoopProxy<UserEvent>,
     ) {
-        let Some((id, webview, loading)) = tab else {
-            *monitor = None;
+        if monitor.as_ref().map(|m| m.tab) == tab.map(|(id, _)| id) {
             return;
-        };
-        if monitor.as_ref().is_none_or(|m| m.tab != id) {
-            // Stop the old one first, so that two tabs are never watched at once.
-            *monitor = None;
-            *monitor = Some(Monitor::start(id, webview, proxy));
         }
-        if let Some(monitor) = monitor.as_mut().filter(|m| !m.with_frames && !loading) {
-            monitor.watch_frames();
-        }
+        // Stop the old one first, so that two tabs are never watched at once.
+        *monitor = None;
+        *monitor = tab.map(|(id, webview)| Monitor::start(id, webview, proxy));
     }
 
     impl Monitor {
         fn start(tab: u32, webview: &WebView, proxy: &EventLoopProxy<UserEvent>) -> Self {
-            let mut monitor = Self { tab, core: webview.webview(), receivers: Vec::new(), with_frames: false };
+            let core = webview.webview();
+            let mut monitor = Self { tab, core, receivers: Vec::new(), navigation_token: 0 };
             for event in EVENTS {
                 let proxy = proxy.clone();
                 monitor.listen(event, move |_, session, json| {
@@ -327,14 +321,14 @@ mod windows_only {
                 });
             }
             watch_requests(&monitor.core, "");
+            monitor.watch_frames_of_next_page();
             monitor
         }
 
         /// Iframes from other sites and workers report their requests in sessions of their own.
-        /// Starting this while an iframe begins to load can leave the iframe empty, so it waits
-        /// until the page has loaded. It then stays on for the pages that follow.
-        fn watch_frames(&mut self) {
-            self.with_frames = true;
+        /// Turning this on while an iframe begins to load can leave the iframe empty for good, so
+        /// it waits until the page is being replaced. It then stays on for the pages that follow.
+        fn watch_frames_of_next_page(&mut self) {
             self.listen("Target.attachedToTarget", |core, _, json| {
                 #[derive(Deserialize)]
                 #[serde(rename_all = "camelCase")]
@@ -346,7 +340,14 @@ mod windows_only {
                     call(core, &session_id, "Target.setAutoAttach", &auto_attach(true), |_| {});
                 }
             });
-            call(&self.core, "", "Target.setAutoAttach", &auto_attach(true), |_| {});
+            let is_on = Cell::new(false);
+            let handler = NavigationStartingEventHandler::create(Box::new(move |core, _| {
+                if let Some(core) = core.filter(|_| !is_on.replace(true)) {
+                    call(&core, "", "Target.setAutoAttach", &auto_attach(true), |_| {});
+                }
+                Ok(())
+            }));
+            let _ = unsafe { self.core.add_NavigationStarting(&handler, &mut self.navigation_token) };
         }
 
         fn listen(
@@ -388,6 +389,7 @@ mod windows_only {
             for (receiver, token) in &self.receivers {
                 let _ = unsafe { receiver.remove_DevToolsProtocolEventReceived(*token) };
             }
+            let _ = unsafe { self.core.remove_NavigationStarting(self.navigation_token) };
             // Detaching also ends the watch in iframes and workers.
             call(&self.core, "", "Target.setAutoAttach", &auto_attach(false), |_| {});
             call(&self.core, "", "Network.disable", "{}", |_| {});
