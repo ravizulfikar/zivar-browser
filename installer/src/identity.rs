@@ -49,9 +49,6 @@ pub fn remove(install_dir: &Path) {
         .args(["-NoProfile", "-NonInteractive", "-Command"])
         .arg("Get-AppxPackage Zivar.Browser | Remove-AppxPackage")
         .status();
-    let folder = install_dir.join(FOLDER);
-    for name in LOGOS.iter().map(|(name, _)| *name).chain([MANIFEST_NAME]) {
-        let _ = fs::remove_file(folder.join(name));
-    }
-    let _ = fs::remove_dir(folder);
+    // Windows adds a folder of its own in here, so removing only our files is not enough.
+    let _ = fs::remove_dir_all(install_dir.join(FOLDER));
 }
