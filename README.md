@@ -41,7 +41,7 @@ Everything runs locally with zero telemetry — your bookmarks, containers, encr
 - **Multi-Session Containers**: Firefox-style isolated cookie & storage sessions per tab (`Personal`, `Work`, `Shopping`, `Banking`, plus custom containers) and Incognito mode.
 - **Workspaces & Split View**: group tabs by workspace, view 2 pages side-by-side (50/50 Split View), or switch between minimal Top Bar and collapsible Vertical Sidebar.
 - **Tab Management**: middle-click (scroll click) to close, right-click tab actions (Pin, Mute, Sleep/Hibernate to save RAM, Duplicate, Close Others, Move Workspace), and reopen closed tab (`Ctrl+Shift+T`).
-- **QuickTools & Productivity**: Command Palette (`Ctrl+K`), Bookmarks Bar (`Ctrl+Shift+B`), Reader Mode, Force Dark Mode, Always-on-Top window pin, Offline QR Code Share, Window Screenshot, Page-to-Markdown Clipper, UUID v4 & NanoID generators.
+- **Tools & Productivity**: a Tools button that lists every feature with a short explanation, one-click pinning to the toolbar, Command Palette (`Ctrl+K`), Bookmarks Bar (`Ctrl+Shift+B`), Reader Mode, Force Dark Mode, Always-on-Top window pin, Offline QR Code Share, Window Screenshot, Page-to-Markdown Clipper, UUID v4 & NanoID generators.
 
 **Multimedia & Audio Experience**
 - **Built-in Audio FX Studio**: 6 one-click DSP presets (`Flat`, `Bass Boost`, `Cinema`, `Vocal`, `Lo-Fi`, `Night`), **0–300% Volume Booster**, 3-Band live EQ (`Bass`, `Mid`, `High`), and anti-clipping compressor.
@@ -54,6 +54,7 @@ Everything runs locally with zero telemetry — your bookmarks, containers, encr
 - **Inspectors & Design Tools**: DOM Box-Model Inspector (Copy CSS Selector / XPath / Computed CSS), Interactive Crosshair Color Eyedropper, Font Inspector, CSS Layout Outlines, and Responsive Viewport Simulator (`Mobile`, `Tablet`, `Laptop`, `Desktop`).
 - **Network & Storage Debugging**: Network Panel beside the page that lists XHR/fetch requests with status, time, response, sent data, and headers (Windows), Live Console & `fetch()` Inspector, Fetch/XHR Header Injector & JSON Response Mock, Network Throttling Simulator (`Fast 3G`, `Slow 3G`, `Offline`), Userscripts/Custom CSS per domain, and Cookie & `localStorage` Editor.
 - **Offline Dev Utilities**: JWT Decoder, Base64/URL Codec, Unix Timestamp Converter, Regex Tester, SHA-256/512 Hash Generator, and JSON Diff.
+- **AI agents (MCP)**: Claude Code, Claude Desktop, Cursor and other MCP programs can open, read, click and type in Zivar (Windows). Off by default, only for programs on this computer, and each one needs your permission. Agents work in their own container without your sign-ins, unless you share a tab. Set it up under menu > AI agents.
 
 **Privacy & Security**
 - **AdShield**: built-in domain & cosmetic adblocker with live blocked counter.

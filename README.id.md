@@ -41,7 +41,7 @@ Semua data berjalan lokal tanpa telemetri — bookmark, sesi container, password
 - **Multi-Session Container**: sesi cookie & storage terisolasi per tab ala Firefox (`Personal`, `Work`, `Shopping`, `Banking`, plus container kustom) serta mode Incognito.
 - **Workspace & Split View**: kelompokkan tab per workspace, buka 2 halaman berdampingan (Split View 50/50), atau ganti mode Top Bar minimalis dan Vertical Sidebar.
 - **Manajemen Tab**: klik tengah (scroll-click) untuk menutup tab, klik kanan tab (Pin, Mute, Sleep/Hibernasi untuk hemat RAM, Duplicate, Close Others, Pindah Workspace), dan buka ulang tab tertutup (`Ctrl+Shift+T`).
-- **QuickTools & Produktivitas**: Command Palette (`Ctrl+K`), Bookmarks Bar (`Ctrl+Shift+B`), Reader Mode, Force Dark Mode, Always-on-Top, QR Code Share offline, Screenshot Window, Page-to-Markdown Clipper, serta generator UUID v4 & NanoID.
+- **Tools & Produktivitas**: tombol Tools yang menampilkan semua fitur beserta penjelasan singkat, sematkan fitur ke toolbar dengan 1 klik, Command Palette (`Ctrl+K`), Bookmarks Bar (`Ctrl+Shift+B`), Reader Mode, Force Dark Mode, Always-on-Top, QR Code Share offline, Screenshot Window, Page-to-Markdown Clipper, serta generator UUID v4 & NanoID.
 
 **Multimedia & Audio Experience**
 - **Audio FX Studio Bawaan**: 6 preset DSP 1-klik (`Flat`, `Bass Boost`, `Cinema`, `Vocal`, `Lo-Fi`, `Night`), **Volume Booster 0–300%**, Live EQ 3-Band (`Bass`, `Mid`, `High`), dan limiter anti-clipping.
@@ -54,6 +54,7 @@ Semua data berjalan lokal tanpa telemetri — bookmark, sesi container, password
 - **Inspector & Desain**: DOM Box-Model Inspector (copy CSS Selector / XPath / Computed CSS), Color Eyedropper crosshair interaktif, Font Inspector, CSS Layout Outlines, dan Responsive Viewport Simulator (`Mobile`, `Tablet`, `Laptop`, `Desktop`).
 - **Debugging Network & Storage**: Panel Jaringan di samping halaman yang mencatat permintaan XHR/fetch beserta status, waktu, respons, data terkirim, dan header (Windows), Live Console & `fetch()` Inspector, Fetch/XHR Header Injector & JSON Response Mock, Simulator Throttling (`Fast 3G`, `Slow 3G`, `Offline`), Userscript/Custom CSS per domain, serta Cookie & `localStorage` Editor.
 - **Offline Dev Utils**: JWT Decoder, Base64/URL Codec, Unix Timestamp Converter, Regex Tester, Hash Generator (`SHA-256` / `SHA-512`), dan JSON Diff.
+- **Agent AI (MCP)**: Claude Code, Claude Desktop, Cursor, dan program MCP lain bisa membuka, membaca, mengeklik, dan mengetik di Zivar (Windows). Mati secara bawaan, hanya untuk program di komputer ini, dan setiap program perlu izin Anda. Agent bekerja di container sendiri tanpa login Anda, kecuali Anda membagikan sebuah tab. Atur di menu > AI agents.
 
 **Privasi & Keamanan**
 - **AdShield**: pemblokir iklan domain & kosmetik bawaan lengkap dengan penghitung.

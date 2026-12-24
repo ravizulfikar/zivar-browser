@@ -16,6 +16,7 @@
     window.Notification = new Proxy(NativeNotification, {
       construct(target, args, newTarget) {
         const notification = Reflect.construct(target, args, newTarget);
+        send({ type: "notification_shown", stays: notification.requireInteraction });
         notification.addEventListener("click", (event) => {
           setTimeout(() => {
             if (!event.defaultPrevented) send({ type: "focus_tab" });

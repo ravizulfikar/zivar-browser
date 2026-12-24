@@ -15,11 +15,12 @@ use tao::event_loop::EventLoopProxy;
 use url::Url;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
-    CallDevToolsProtocolMethodCompletedHandler, DevToolsProtocolEventReceivedEventHandler,
+    DevToolsProtocolEventReceivedEventHandler,
     GetNonDefaultPermissionSettingsCompletedHandler, NotificationReceivedEventHandler,
     PermissionRequestedEventHandler,
     SetPermissionStateCompletedHandler, take_pwstr,
 };
+use windows::Win32::Foundation::HWND;
 use windows::core::{BOOL, HSTRING, Interface, PWSTR};
 use wry::{WebView, WebViewExtWindows};
 
@@ -111,6 +112,8 @@ impl Drop for Workers {
 pub struct Push {
     proxy: EventLoopProxy<UserEvent>,
     saved: Saved,
+    /// How many undelivered messages `push.json` holds.
+    waiting_in_file: usize,
     enabled: bool,
     client: Option<Client>,
     /// Subscriptions that wait for an address from the push server.
@@ -134,6 +137,7 @@ impl Push {
         }
         let mut push = Self {
             proxy: proxy.clone(),
+            waiting_in_file: saved.subscriptions.iter().map(|s| s.waiting.len()).sum(),
             saved,
             enabled,
             client: None,
@@ -377,9 +381,11 @@ impl Push {
                 }
             });
         }
-        if !lost.is_empty() {
-            self.forget(|s| lost.contains(&s.channel));
-        } else if self.saved.subscriptions.iter().any(|s| !s.waiting.is_empty()) {
+        self.forget(|s| lost.contains(&s.channel));
+        // Also when nothing waits any more, or the next start would deliver the same again.
+        let waiting: usize = self.saved.subscriptions.iter().map(|s| s.waiting.len()).sum();
+        if waiting != self.waiting_in_file {
+            self.waiting_in_file = waiting;
             self.save();
         }
     }
@@ -451,14 +457,7 @@ pub fn answer(webview: &WebView, reply: &Reply) {
 }
 
 fn call(core: &ICoreWebView2, method: &str, params: &str, done: impl FnOnce(String) + 'static) {
-    let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
-        move |result, answer| {
-            done(if result.is_ok() { answer } else { String::new() });
-            Ok(())
-        },
-    ));
-    let (method, params) = (HSTRING::from(method), HSTRING::from(params));
-    let _ = unsafe { core.CallDevToolsProtocolMethod(&method, &params, &handler) };
+    crate::network::call(core, "", method, params, done);
 }
 
 fn watch_workers(core: ICoreWebView2, proxy: &EventLoopProxy<UserEvent>) -> Workers {
@@ -713,9 +712,10 @@ impl OpenedPages {
         Self { receivers: receiver.into_iter().collect(), containers }
     }
 
-    /// Learns which profile a container uses, from one of its tabs.
+    /// Learns which profile a container uses, from one of its tabs. The name changes when all tabs
+    /// of the container were closed in between, so this is asked again for every page.
     pub fn learn_container(&self, webview: &WebView, container: &str) {
-        if self.receivers.is_empty() || self.containers.borrow().values().any(|c| c == container) {
+        if self.receivers.is_empty() {
             return;
         }
         let (names, container) = (Rc::clone(&self.containers), container.to_string());
@@ -762,35 +762,61 @@ fn page_without_tab(json: &str) -> Option<Target> {
 
 /// The window can come up shortly after its page was closed, so it is hidden the moment it shows.
 fn hide_new_window(browser_process: u32) {
-    use windows::Win32::Foundation::{HWND, LPARAM};
-    use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetClassNameW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
-        SW_HIDE, ShowWindowAsync,
-    };
-
-    unsafe extern "system" fn hide(window: HWND, browser_process: LPARAM) -> BOOL {
-        let (mut process, mut class, mut title) = (0u32, [0u16; 32], [0u16; 32]);
-        unsafe {
-            GetWindowThreadProcessId(window, Some(&mut process));
-            if process as isize == browser_process.0 && IsWindowVisible(window).as_bool() {
-                let class_len = GetClassNameW(window, &mut class).max(0) as usize;
-                let title_len = GetWindowTextW(window, &mut title).max(0) as usize;
-                let class = String::from_utf16_lossy(&class[..class_len]);
-                let title = String::from_utf16_lossy(&title[..title_len]);
-                // The notifications themselves have no title.
-                if class == "Chrome_WidgetWin_1" && title == "Untitled" {
-                    let _ = ShowWindowAsync(window, SW_HIDE);
-                }
+    use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindowAsync};
+    let start = Instant::now();
+    while start.elapsed() < HIDE_FOR {
+        for (window, title) in browser_windows(browser_process) {
+            // The notifications themselves have no title.
+            if title == "Untitled" {
+                let _ = unsafe { ShowWindowAsync(window, SW_HIDE) };
             }
         }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Closes notifications that are still on the screen when Zivar quits. They would keep WebView2
+/// running, and a click on one would open its page in a window without Zivar.
+pub fn close_notifications(toolbar: &WebView) {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+    let mut browser_process = 0u32;
+    let _ = unsafe { toolbar.webview().BrowserProcessId(&mut browser_process) };
+    for (window, _) in browser_windows(browser_process) {
+        let _ = unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+/// The visible windows that WebView2 made itself, with their titles. Tabs are not among them,
+/// because they are inside Zivar's window.
+fn browser_windows(browser_process: u32) -> Vec<(HWND, String)> {
+    use windows::Win32::Foundation::LPARAM;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetClassNameW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
+    };
+
+    unsafe extern "system" fn collect(window: HWND, list: LPARAM) -> BOOL {
+        let list = unsafe { &mut *(list.0 as *mut Vec<HWND>) };
+        list.push(window);
         true.into()
     }
 
-    let start = Instant::now();
-    while start.elapsed() < HIDE_FOR {
-        let _ = unsafe { EnumWindows(Some(hide), LPARAM(browser_process as isize)) };
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    let mut windows: Vec<HWND> = Vec::new();
+    let _ = unsafe { EnumWindows(Some(collect), LPARAM(&raw mut windows as isize)) };
+    windows
+        .into_iter()
+        .filter_map(|window| {
+            let (mut process, mut class, mut title) = (0u32, [0u16; 32], [0u16; 32]);
+            unsafe { GetWindowThreadProcessId(window, Some(&mut process)) };
+            if process != browser_process || !unsafe { IsWindowVisible(window) }.as_bool() {
+                return None;
+            }
+            let class_len = unsafe { GetClassNameW(window, &mut class) }.max(0) as usize;
+            let title_len = unsafe { GetWindowTextW(window, &mut title) }.max(0) as usize;
+            (String::from_utf16_lossy(&class[..class_len]) == "Chrome_WidgetWin_1")
+                .then(|| (window, String::from_utf16_lossy(&title[..title_len])))
+        })
+        .collect()
 }
 
 #[cfg(test)]
