@@ -631,6 +631,7 @@ enum IpcCommand {
     AddContainer { name: String, color: String },
     DeleteContainer { name: String },
     ToggleBookmarksBar,
+    SetToolbarTools { tools: Vec<String> },
     DuplicateTab { id: u32 },
     CloseOtherTabs { id: u32 },
     MoveTabToWorkspace { id: u32, workspace: String },
@@ -4794,6 +4795,24 @@ fn main() -> wry::Result<()> {
                     }
                     IpcCommand::ToggleBookmarksBar => {
                         data.settings.show_bookmarks_bar = !data.settings.show_bookmarks_bar;
+                        storage::save_data(&data);
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
+                    }
+                    IpcCommand::SetToolbarTools { tools } => {
+                        data.settings.toolbar_tools = tools;
                         storage::save_data(&data);
                         sync_chrome_ui(
                             &chrome_webview,
