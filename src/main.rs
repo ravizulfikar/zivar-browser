@@ -5,6 +5,10 @@ mod downloads;
 mod import;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod network;
+#[cfg(target_os = "windows")]
+mod push;
+#[cfg(target_os = "windows")]
+mod push_service;
 mod storage;
 #[cfg(target_os = "windows")]
 mod tab_events;
@@ -40,6 +44,10 @@ use wry::{WebViewBuilderExtWindows, WebViewExtWindows};
 /// Set while a page or the whole window is in full screen, which hides the toolbar.
 static FULLSCREEN: AtomicBool = AtomicBool::new(false);
 static NOTIFICATIONS_ENABLED: AtomicBool = AtomicBool::new(true);
+
+fn notifications_enabled() -> bool {
+    NOTIFICATIONS_ENABLED.load(Ordering::Relaxed)
+}
 
 const TOPBAR_HEIGHT: f64 = 84.0;
 const SIDEBAR_WIDTH: f64 = 260.0;
@@ -475,6 +483,8 @@ const DEV_INSPECTOR_JS: &str = r#"
 })();
 "#;
 
+/// Stands in for notifications where the web view has none. WebView2 shows them itself.
+#[cfg(not(target_os = "windows"))]
 const NOTIFICATION_BRIDGE_JS: &str = r#"
 (function() {
   if (window.__zivarNotifBridge) return;
@@ -597,6 +607,9 @@ enum IpcCommand {
     ToggleReaderMode,
     ToggleAdblock,
     ToggleNotifications,
+    ListNotificationSites,
+    SetNotificationSite { origin: String, container: Option<String>, allowed: Option<bool> },
+    AnswerNotificationAsk { id: u32, allowed: Option<bool> },
     SetUserAgent {
         #[serde(alias = "userAgent")]
         user_agent: String,
@@ -724,6 +737,13 @@ enum ContentIpc {
     PasskeyUsed {
         credential_id: String,
     },
+    #[cfg(target_os = "windows")]
+    Push(push::PageRequest),
+    /// The person clicked a notification of this page.
+    #[cfg(target_os = "windows")]
+    FocusTab,
+    #[cfg(target_os = "windows")]
+    PageFocused,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -786,6 +806,28 @@ enum UserEvent {
     NetworkActivity,
     #[cfg(target_os = "windows")]
     NetworkBody { tab: u32, session: String, id: String, body: network::Body },
+    #[cfg(target_os = "windows")]
+    PushRequest { tab: u32, address: String, request: push::PageRequest },
+    #[cfg(target_os = "windows")]
+    PushPermission { page: push::Page, scope: String, key: String, allowed: bool },
+    #[cfg(target_os = "windows")]
+    Push(push_service::Event),
+    #[cfg(target_os = "windows")]
+    PushDeliver,
+    /// The site of this subscription may no longer show notifications.
+    #[cfg(target_os = "windows")]
+    PushRevoked(String),
+    #[cfg(target_os = "windows")]
+    NotificationAsk(push::Ask),
+    #[cfg(target_os = "windows")]
+    NotificationSites(Option<String>, Vec<push::Site>),
+    /// A service worker opened this page after a click on its notification.
+    #[cfg(target_os = "windows")]
+    NotificationPage { url: String, container: Option<String> },
+    #[cfg(target_os = "windows")]
+    FocusTab(u32),
+    #[cfg(target_os = "windows")]
+    PageFocused(u32),
     MemoryTick,
 }
 
@@ -1250,6 +1292,29 @@ fn show_import_offer(chrome_webview: &WebView, offer: &import::ImportOffer) {
     }
 }
 
+/// Shows the questions of sites that want to send notifications, each with its own tab.
+#[cfg(target_os = "windows")]
+fn show_notification_asks(chrome_webview: &WebView, asks: &[push::Ask]) {
+    if let Ok(json) = serde_json::to_string(asks) {
+        let _ = chrome_webview.evaluate_script(&format!("window.onNotificationAsks({json});"));
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn is_window_in_front(window: &Window) -> bool {
+    use tao::platform::windows::WindowExtWindows;
+    let front = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+    front.0 as isize == window.hwnd()
+}
+
+#[cfg(target_os = "windows")]
+fn show_window(window: &Window) {
+    if window.is_minimized() {
+        window.set_minimized(false);
+    }
+    window.set_focus();
+}
+
 /// Applies theme and search engine to the new tab page, including the ones already open.
 fn sync_newtab_settings(settings: &storage::AppSettings, tabs: &HashMap<u32, Tab>) {
     let clean = |s: &str| -> String { s.chars().filter(char::is_ascii_alphanumeric).collect() };
@@ -1384,7 +1449,10 @@ fn create_tab(
     let mut init_script = String::from(CONTENT_SHORTCUT_JS);
     init_script.push_str(DEV_INSPECTOR_JS);
     init_script.push_str(PASSKEY_BRIDGE_JS);
-    if NOTIFICATIONS_ENABLED.load(Ordering::Relaxed) {
+    #[cfg(target_os = "windows")]
+    init_script.push_str(push::PAGE_JS);
+    #[cfg(not(target_os = "windows"))]
+    if notifications_enabled() {
         init_script.push_str(NOTIFICATION_BRIDGE_JS);
     }
     if adblock_flag.load(Ordering::Relaxed) {
@@ -1465,6 +1533,20 @@ fn create_tab(
                     ContentIpc::PasskeyUsed { credential_id } => {
                         let _ = shortcut_proxy.send_event(UserEvent::PasskeyUsed(credential_id));
                     }
+                    #[cfg(target_os = "windows")]
+                    ContentIpc::Push(request) => {
+                        let address = req.uri().to_string();
+                        let _ = shortcut_proxy
+                            .send_event(UserEvent::PushRequest { tab: id, address, request });
+                    }
+                    #[cfg(target_os = "windows")]
+                    ContentIpc::FocusTab => {
+                        let _ = shortcut_proxy.send_event(UserEvent::FocusTab(id));
+                    }
+                    #[cfg(target_os = "windows")]
+                    ContentIpc::PageFocused => {
+                        let _ = shortcut_proxy.send_event(UserEvent::PageFocused(id));
+                    }
                 }
             }
         })
@@ -1486,8 +1568,12 @@ fn create_tab(
             true
         })
         .with_permission_handler(|kind| match kind {
+            // `push::attach` asks the person, which takes longer than an answer from here may.
+            #[cfg(target_os = "windows")]
+            PermissionKind::Notifications => PermissionResponse::Default,
+            #[cfg(not(target_os = "windows"))]
             PermissionKind::Notifications => {
-                if NOTIFICATIONS_ENABLED.load(Ordering::Relaxed) {
+                if notifications_enabled() {
                     PermissionResponse::Allow
                 } else {
                     PermissionResponse::Deny
@@ -1537,6 +1623,7 @@ fn create_tab(
         tab_events::attach(&webview, id, proxy);
         let may_be_only_download = opener.is_some() && !filled_by_opener;
         downloads::attach(&webview, id, proxy, next_download_id, may_be_only_download);
+        push::attach(&webview, id, incognito, proxy);
     }
 
     Ok(Tab {
@@ -2150,6 +2237,19 @@ fn main() -> wry::Result<()> {
     let mut network_open = false;
     #[cfg(target_os = "windows")]
     let mut network_monitor: Option<network::Monitor> = None;
+    #[cfg(target_os = "windows")]
+    let mut push = push::Push::load(
+        &data.settings.push_server,
+        data.settings.notifications_enabled,
+        &proxy,
+    );
+    #[cfg(target_os = "windows")]
+    let notification_pages = push::OpenedPages::watch(&chrome_webview, &proxy);
+    #[cfg(target_os = "windows")]
+    let mut notification_asks: Vec<push::Ask> = Vec::new();
+    // The tab in front and since when.
+    #[cfg(target_os = "windows")]
+    let mut in_front = (0u32, std::time::Instant::now());
 
     let first_tabs = if restore_session {
         data.session.clone()
@@ -2276,6 +2376,59 @@ fn main() -> wry::Result<()> {
                 let _ = proxy.send_event(UserEvent::IpcMessage($command));
             };
         }
+        #[cfg(target_os = "windows")]
+        if in_front.0 != active_tab {
+            in_front = (active_tab, std::time::Instant::now());
+        }
+        #[cfg(target_os = "windows")]
+        macro_rules! answer_push {
+            ($reply:expr) => {
+                if let Some(reply) = $reply {
+                    if let Some(tab) = tabs.get(&reply.0.tab) {
+                        push::answer(&tab.webview, &reply);
+                    }
+                }
+            };
+        }
+        // The toolbar shares its profile with normal tabs. A container needs one of its own tabs.
+        #[cfg(target_os = "windows")]
+        macro_rules! deliver_push {
+            () => {
+                push.deliver(|container| match container {
+                    None => Some(&chrome_webview),
+                    Some(name) => tabs
+                        .values()
+                        .filter(|t| t.container.as_deref() == Some(name))
+                        .min_by_key(|t| (t.sleeping, t.id != active_tab))
+                        .map(|t| &t.webview),
+                })
+            };
+        }
+        // Drops the questions of a tab that closed or went to another page.
+        #[cfg(target_os = "windows")]
+        macro_rules! drop_asks {
+            ($tab:expr) => {
+                if notification_asks.iter().any(|ask| ask.tab == $tab) {
+                    for ask in notification_asks.extract_if(.., |ask| ask.tab == $tab) {
+                        push::answer_ask(ask.id, None);
+                    }
+                    show_notification_asks(&chrome_webview, &notification_asks);
+                }
+            };
+        }
+        #[cfg(target_os = "windows")]
+        macro_rules! bring_forward {
+            ($tab:expr) => {
+                let id = $tab;
+                if let Some(tab) = tabs.get(&id) {
+                    if tab.workspace != active_workspace {
+                        active_workspace = tab.workspace.clone();
+                    }
+                    send!(IpcCommand::SwitchTab { id });
+                    show_window(&window);
+                }
+            };
+        }
         // Follows both ways into full screen: a page's video, and F11 for the whole window.
         macro_rules! update_fullscreen {
             () => {
@@ -2380,6 +2533,15 @@ fn main() -> wry::Result<()> {
                     }
                 }
                 UserEvent::PageLoading(id, loading) => {
+                    #[cfg(target_os = "windows")]
+                    if loading {
+                        drop_asks!(id);
+                    } else if let Some(tab) = tabs.get(&id) {
+                        if let Some(container) = &tab.container {
+                            notification_pages.learn_container(&tab.webview, container);
+                            deliver_push!();
+                        }
+                    }
                     #[cfg(target_os = "windows")]
                     if loading && network_monitor.as_ref().is_some_and(|m| m.tab == id) {
                         let url = tabs.get(&id).and_then(|t| t.webview.url().ok());
@@ -2716,7 +2878,79 @@ fn main() -> wry::Result<()> {
                         sync!();
                     }
                 },
+                #[cfg(target_os = "windows")]
+                UserEvent::PushRequest { tab, address, request } => {
+                    if let Some(tab) = tabs.get(&tab) {
+                        answer_push!(push.request(tab, &address, request));
+                    }
+                }
+                #[cfg(target_os = "windows")]
+                UserEvent::PushPermission { page, scope, key, allowed } => {
+                    answer_push!(push.subscribe(page, scope, key, allowed));
+                }
+                #[cfg(target_os = "windows")]
+                UserEvent::Push(event) => {
+                    let (reply, has_messages) = push.received(event);
+                    answer_push!(reply);
+                    if has_messages {
+                        deliver_push!();
+                    }
+                }
+                #[cfg(target_os = "windows")]
+                UserEvent::PushDeliver => deliver_push!(),
+                #[cfg(target_os = "windows")]
+                UserEvent::PushRevoked(channel) => push.revoked(&channel),
+                #[cfg(target_os = "windows")]
+                UserEvent::NotificationAsk(ask) => {
+                    if tabs.contains_key(&ask.tab) {
+                        notification_asks.push(ask);
+                        show_notification_asks(&chrome_webview, &notification_asks);
+                    } else {
+                        push::answer_ask(ask.id, None);
+                    }
+                }
+                #[cfg(target_os = "windows")]
+                UserEvent::NotificationSites(container, sites) => {
+                    if let Ok(json) = serde_json::to_string(&(container, sites)) {
+                        let _ = chrome_webview
+                            .evaluate_script(&format!("window.onNotificationSites(...{json});"));
+                    }
+                }
+                #[cfg(target_os = "windows")]
+                UserEvent::NotificationPage { url, container } => {
+                    let container = container.filter(|c| data.containers.iter().any(|k| k.name == *c));
+                    let open = tabs
+                        .values()
+                        .find(|t| !t.incognito && t.container == container && t.url == url)
+                        .map(|t| t.id);
+                    if let Some(id) = open {
+                        bring_forward!(id);
+                    } else {
+                        if let Some(container) = container {
+                            send!(IpcCommand::NewContainerTab { container, url: Some(url) });
+                        } else {
+                            send!(IpcCommand::NewTab { url: Some(url), incognito: Some(false) });
+                        }
+                        show_window(&window);
+                    }
+                }
+                #[cfg(target_os = "windows")]
+                UserEvent::FocusTab(id) => {
+                    bring_forward!(id);
+                }
+                #[cfg(target_os = "windows")]
+                UserEvent::PageFocused(id) => {
+                    // Switching tabs also focuses a page, but by then it is the tab in front. A
+                    // late event from the tab before must not undo the switch.
+                    let settled = in_front.1.elapsed() > std::time::Duration::from_millis(500);
+                    let hidden = id != active_tab && Some(id) != split_tab;
+                    if (hidden && settled) || (!hidden && !is_window_in_front(&window)) {
+                        bring_forward!(id);
+                    }
+                }
                 UserEvent::MemoryTick => {
+                    #[cfg(target_os = "windows")]
+                    deliver_push!();
                     let newly_blocked = adblock::take_blocked_requests();
                     blocked_count += newly_blocked;
                     let mut changed = newly_blocked > 0;
@@ -3227,6 +3461,11 @@ fn main() -> wry::Result<()> {
                                 if !removed.incognito && removed.has_page && removed.url != NEWTAB_URL {
                                     closed_tabs.push(removed.session());
                                 }
+                                #[cfg(target_os = "windows")]
+                                {
+                                    drop_asks!(removed.id);
+                                    push.release(&removed.webview);
+                                }
                                 let _ = removed.webview.set_visible(false);
                                 opener = removed.opener;
                                 if has_active_download(&downloads, id) {
@@ -3485,6 +3724,8 @@ fn main() -> wry::Result<()> {
                     IpcCommand::ClearBrowsingData => {
                         // The interface shares its profile with normal tabs, so this clears theirs.
                         let cleared = chrome_webview.clear_all_browsing_data().is_ok();
+                        #[cfg(target_os = "windows")]
+                        push.forget_profile(None);
                         data.history.clear();
                         downloads.retain(|d| d.state == downloads::ACTIVE);
                         save_downloads!();
@@ -3851,12 +4092,14 @@ fn main() -> wry::Result<()> {
                         data.settings.notifications_enabled = !data.settings.notifications_enabled;
                         NOTIFICATIONS_ENABLED
                             .store(data.settings.notifications_enabled, Ordering::Relaxed);
-                        let flag_js = format!(
-                            "window.__zivarNotifEnabled = {};",
-                            data.settings.notifications_enabled
-                        );
+                        #[cfg(target_os = "windows")]
+                        push.set_enabled(data.settings.notifications_enabled);
+                        #[cfg(not(target_os = "windows"))]
                         for tab in tabs.values() {
-                            let _ = tab.webview.evaluate_script(&flag_js);
+                            let _ = tab.webview.evaluate_script(&format!(
+                                "window.__zivarNotifEnabled = {};",
+                                data.settings.notifications_enabled
+                            ));
                         }
                         storage::save_data(&data);
                         sync_chrome_ui(
@@ -3874,6 +4117,52 @@ fn main() -> wry::Result<()> {
                             blocked_count,
                         );
                     }
+                    #[cfg(target_os = "windows")]
+                    IpcCommand::ListNotificationSites => {
+                        let read = |webview: &WebView, container: Option<String>| {
+                            let (proxy, name) = (proxy.clone(), container.clone());
+                            push::read_sites(&webview.webview(), container, move |sites| {
+                                let _ = proxy.send_event(UserEvent::NotificationSites(name, sites));
+                            });
+                        };
+                        read(&chrome_webview, None);
+                        let mut seen = std::collections::HashSet::new();
+                        for tab in tabs.values() {
+                            if let Some(name) = tab.container.as_ref().filter(|c| seen.insert(*c)) {
+                                read(&tab.webview, Some(name.clone()));
+                            }
+                        }
+                    }
+                    #[cfg(target_os = "windows")]
+                    IpcCommand::SetNotificationSite { origin, container, allowed } => {
+                        let webview = match &container {
+                            None => Some(&chrome_webview),
+                            Some(_) => tabs
+                                .values()
+                                .find(|t| t.container == container)
+                                .map(|t| &t.webview),
+                        };
+                        if let Some(webview) = webview {
+                            let proxy = proxy.clone();
+                            push::set_site(&webview.webview(), &origin, allowed, move || {
+                                let _ = proxy
+                                    .send_event(UserEvent::IpcMessage(IpcCommand::ListNotificationSites));
+                            });
+                        }
+                    }
+                    #[cfg(target_os = "windows")]
+                    IpcCommand::AnswerNotificationAsk { id, allowed } => {
+                        push::answer_ask(id, allowed);
+                        notification_asks.retain(|ask| ask.id != id);
+                        show_notification_asks(&chrome_webview, &notification_asks);
+                        if let Some(tab) = tabs.get(&active_tab) {
+                            let _ = tab.webview.focus();
+                        }
+                    }
+                    #[cfg(not(target_os = "windows"))]
+                    IpcCommand::ListNotificationSites
+                    | IpcCommand::SetNotificationSite { .. }
+                    | IpcCommand::AnswerNotificationAsk { .. } => {}
                     IpcCommand::SetUserAgent { user_agent } => {
                         data.settings.user_agent = user_agent;
                         storage::save_data(&data);
@@ -4776,6 +5065,8 @@ fn main() -> wry::Result<()> {
                     }
                     IpcCommand::DeleteContainer { name } => {
                         data.containers.retain(|c| c.name != name);
+                        #[cfg(target_os = "windows")]
+                        push.forget_profile(Some(&name));
                         storage::save_data(&data);
                         sync_chrome_ui(
                             &chrome_webview,
@@ -4903,6 +5194,11 @@ fn main() -> wry::Result<()> {
                             if let Some(removed) = tabs.remove(&tid) {
                                 if !removed.incognito && removed.has_page && removed.url != NEWTAB_URL {
                                     closed_tabs.push(removed.session());
+                                }
+                                #[cfg(target_os = "windows")]
+                                {
+                                    drop_asks!(removed.id);
+                                    push.release(&removed.webview);
                                 }
                                 let _ = removed.webview.set_visible(false);
                                 if has_active_download(&downloads, tid) {

@@ -860,6 +860,21 @@
       color: var(--text-muted);
     }
 
+    .notify-ask {
+      width: 360px;
+      padding: 18px;
+    }
+
+    .notify-ask h2 {
+      font-size: 15px;
+    }
+
+    .notify-ask strong {
+      color: var(--text);
+      font-weight: 600;
+      overflow-wrap: anywhere;
+    }
+
     .import-choices {
       display: grid;
       gap: 2px;
@@ -1445,6 +1460,27 @@
     .setting-card:has(+ .setting-card) {
       border-bottom-left-radius: 0;
       border-bottom-right-radius: 0;
+    }
+
+    .notif-sites {
+      display: block;
+      min-height: 0;
+    }
+
+    .notif-sites[hidden] {
+      display: none;
+    }
+
+    .notif-site {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      min-height: 40px;
+    }
+
+    .notif-site span {
+      overflow-wrap: anywhere;
     }
 
     [id$="-list"] > .list-row + .list-row {
@@ -2411,6 +2447,16 @@
       </div>
     </div>
 
+    <div class="pop import-card notify-ask" id="notify-ask" role="dialog" aria-labelledby="notify-ask-title">
+      <h2 id="notify-ask-title">Allow notifications?</h2>
+      <p><strong id="notify-ask-site"></strong> wants to send you notifications, also while its page is closed.</p>
+      <div class="import-actions">
+        <button class="pill-btn" data-answer="later">Not now</button>
+        <button class="pill-btn" data-answer="block">Block</button>
+        <button class="pill-btn primary" data-answer="allow">Allow</button>
+      </div>
+    </div>
+
     <div class="pop toast" id="toast" role="status"></div>
 
     <div class="drawer" id="drawer">
@@ -2673,6 +2719,75 @@
       closeImportCard();
     });
 
+    // ---- Sites that want to send notifications ----
+    // Each question belongs to a tab and shows only while that tab is in front.
+    const notifyAsk = document.getElementById("notify-ask");
+    let notifyAsks = [];
+
+    function siteName(origin) {
+      return origin.replace(/^https:\/\//, "");
+    }
+
+    function renderNotifyAsk() {
+      const ask = appState && notifyAsks.find((a) => a.tab === appState.activeTabId);
+      const id = ask ? String(ask.id) : "";
+      if ((notifyAsk.dataset.ask || "") === id) return;
+      notifyAsk.dataset.ask = id;
+      notifyAsk.classList.toggle("open", !!ask);
+      if (ask) document.getElementById("notify-ask-site").textContent = siteName(ask.origin);
+      placeFixedPops();
+      syncOverlaySize();
+    }
+
+    window.onNotificationAsks = function (asks) {
+      notifyAsks = asks;
+      renderNotifyAsk();
+    };
+
+    function answerNotifyAsk(answer) {
+      const allowed = answer === "later" ? null : answer === "allow";
+      sendIpc({ type: "answer_notification_ask", id: Number(notifyAsk.dataset.ask), allowed });
+    }
+
+    notifyAsk.addEventListener("click", (e) => {
+      const button = e.target.closest("[data-answer]");
+      if (button) answerNotifyAsk(button.dataset.answer);
+    });
+    notifyAsk.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      answerNotifyAsk("later");
+    });
+
+    // One list for normal tabs and one for every container with an open tab.
+    const notifySites = new Map();
+    window.onNotificationSites = function (container, sites) {
+      notifySites.set(container, sites);
+      const list = document.getElementById("notif-sites");
+      if (!list) return;
+      list.querySelectorAll(".notif-site").forEach((row) => {
+        if (row.dataset.container === (container || "")) row.remove();
+      });
+      for (const site of sites) {
+        const row = document.createElement("div");
+        row.className = "notif-site";
+        row.dataset.container = container || "";
+        const name = document.createElement("span");
+        name.textContent = siteName(site.origin) + (container ? ` (${container})` : "");
+        const choice = document.createElement("select");
+        choice.setAttribute("aria-label", `Notifications from ${siteName(site.origin)}`);
+        choice.append(new Option("Allowed", "allow"), new Option("Blocked", "block"), new Option("Ask again", "ask"));
+        choice.value = site.allowed ? "allow" : "block";
+        choice.addEventListener("change", () => {
+          const allowed = choice.value === "ask" ? null : choice.value === "allow";
+          sendIpc({ type: "set_notification_site", origin: site.origin, container: container || null, allowed });
+        });
+        row.append(name, choice);
+        list.append(row);
+      }
+      list.hidden = !list.querySelector(".notif-site");
+    };
+
     let appState = null;
     let lastActiveTabId = null;
     let currentPanel = "settings";
@@ -2775,6 +2890,7 @@
     function placeFixedPops() {
       if (isFindOpen) placePop(findBar, { right: 20, top: popTop() });
       if (importCard.classList.contains("open")) placePop(importCard, { left: (win.width - importCard.offsetWidth) / 2, top: (win.height - importCard.offsetHeight) / 2 });
+      if (notifyAsk.classList.contains("open")) placePop(notifyAsk, { left: appState.settings.sidebarMode ? 300 : 12, top: popTop() });
       if (toastEl.classList.contains("open")) placePop(toastEl, { right: 20, top: popTop() + (isFindOpen ? 54 : 0) });
     }
 
@@ -5167,9 +5283,10 @@
             <button class="switch" role="switch" aria-checked="${s.adblockEnabled}" id="adblock-toggle"></button>
           </div>
           <div class="setting-card">
-            <div><div class="list-title">Notifications</div><div class="list-sub">Let websites show desktop notifications</div></div>
+            <div><div class="list-title">Notifications</div><div class="list-sub">Websites ask first. Messages from their servers arrive while Zivar is running.</div></div>
             <button class="switch" role="switch" aria-checked="${s.notificationsEnabled !== false}" id="notif-toggle"></button>
           </div>
+          <div class="setting-card notif-sites" id="notif-sites" hidden></div>
           <div class="setting-card">
             <div><div class="list-title">Save memory</div><div class="list-sub">Pause hidden tabs and put idle ones to sleep after 3 minutes</div></div>
             <button class="switch" role="switch" aria-checked="${s.ecoRamMode !== false}" id="eco-ram-toggle"></button>
@@ -5225,6 +5342,8 @@
         });
         document.getElementById("bmbar-toggle").addEventListener("click", () => sendIpc({ type: "toggle_bookmarks_bar" }));
         document.getElementById("adblock-toggle").addEventListener("click", () => sendIpc({ type: "toggle_adblock" }));
+        notifySites.forEach((sites, container) => window.onNotificationSites(container, sites));
+        sendIpc({ type: "list_notification_sites" });
         document.getElementById("notif-toggle").addEventListener("click", () => sendIpc({ type: "toggle_notifications" }));
         document.getElementById("eco-ram-toggle").addEventListener("click", () => sendIpc({ type: "toggle_eco_ram_mode" }));
         drawerBody.querySelectorAll("[data-imp]").forEach((btn) => {
@@ -5418,6 +5537,7 @@
         if (switchedTab) closeAutocomplete();
         showAddress(switchedTab);
         lastActiveTabId = state.activeTabId;
+        renderNotifyAsk();
         document.getElementById("qt-zoom-reset").textContent = Math.round((activeTab.zoom || 1.0) * 100) + "%";
         document.getElementById("qt-forcedark").classList.toggle("active", !!state.settings.forceDarkMode);
         document.getElementById("qt-bmbar").classList.toggle("active", !!state.settings.showBookmarksBar);
