@@ -65,6 +65,10 @@ fn default_home_url() -> String {
     crate::DEFAULT_HOME_URL.to_string()
 }
 
+fn default_network_panel_width() -> f64 {
+    400.0
+}
+
 fn default_startup() -> String {
     "home".to_string()
 }
@@ -103,6 +107,10 @@ pub struct AppSettings {
     /// Empty for the system's own Downloads folder.
     #[serde(default)]
     pub download_dir: String,
+    #[serde(default)]
+    pub network_panel_left: bool,
+    #[serde(default = "default_network_panel_width")]
+    pub network_panel_width: f64,
 }
 
 impl Default for AppSettings {
@@ -123,6 +131,8 @@ impl Default for AppSettings {
             startup: default_startup(),
             block_popups: true,
             download_dir: String::new(),
+            network_panel_left: false,
+            network_panel_width: default_network_panel_width(),
         }
     }
 }
