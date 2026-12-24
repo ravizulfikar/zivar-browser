@@ -54,6 +54,7 @@ Everything runs locally with zero telemetry — your bookmarks, containers, encr
 - **Inspectors & Design Tools**: DOM Box-Model Inspector (Copy CSS Selector / XPath / Computed CSS), Interactive Crosshair Color Eyedropper, Font Inspector, CSS Layout Outlines, and Responsive Viewport Simulator (`Mobile`, `Tablet`, `Laptop`, `Desktop`).
 - **Network & Storage Debugging**: Network Panel beside the page that lists XHR/fetch requests with status, time, response, sent data, and headers (Windows), Live Console & `fetch()` Inspector, Fetch/XHR Header Injector & JSON Response Mock, Network Throttling Simulator (`Fast 3G`, `Slow 3G`, `Offline`), Userscripts/Custom CSS per domain, and Cookie & `localStorage` Editor.
 - **Offline Dev Utilities**: JWT Decoder, Base64/URL Codec, Unix Timestamp Converter, Regex Tester, SHA-256/512 Hash Generator, and JSON Diff.
+- **AI agents (MCP)**: Claude Code, Claude Desktop, Cursor and other MCP programs can open, read, click and type in Zivar (Windows). Off by default, only for programs on this computer, and each one needs your permission. Agents work in their own container without your sign-ins, unless you share a tab. Set it up under menu > AI agents.
 
 **Privacy & Security**
 - **AdShield**: built-in domain & cosmetic adblocker with live blocked counter.

@@ -116,6 +116,9 @@ pub struct AppSettings {
     pub network_panel_left: bool,
     #[serde(default = "default_network_panel_width")]
     pub network_panel_width: f64,
+    /// Lets AI agents on this computer ask to use the browser.
+    #[serde(default)]
+    pub agent_access: bool,
     /// Tools pinned to the toolbar, by their id in chrome.html.
     #[serde(default = "default_toolbar_tools")]
     pub toolbar_tools: Vec<String>,
@@ -141,6 +144,7 @@ impl Default for AppSettings {
             download_dir: String::new(),
             network_panel_left: false,
             network_panel_width: default_network_panel_width(),
+            agent_access: false,
             toolbar_tools: default_toolbar_tools(),
         }
     }
@@ -466,6 +470,7 @@ mod tests {
         assert_eq!(data.bookmarks.len(), 1);
         assert_eq!(data.settings.startup, "home");
         assert!(data.settings.block_popups);
+        assert!(!data.settings.agent_access);
         assert_eq!(data.settings.toolbar_tools, ["network"]);
         assert!(data.session.is_empty() && data.downloads.is_empty());
     }

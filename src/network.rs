@@ -249,7 +249,7 @@ fn read_body(json: &str) -> Body {
 }
 
 #[cfg(target_os = "windows")]
-pub use windows_only::{Monitor, follow, request_body, take_updates};
+pub use windows_only::{Monitor, call, follow, request_body, take_updates};
 
 #[cfg(target_os = "windows")]
 mod windows_only {
@@ -410,7 +410,7 @@ mod windows_only {
     }
 
     /// Calls a DevTools method. `done` gets the answer, which is empty when the call failed.
-    fn call(
+    pub fn call(
         core: &ICoreWebView2,
         session: &str,
         method: &str,

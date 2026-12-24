@@ -54,6 +54,7 @@ Semua data berjalan lokal tanpa telemetri — bookmark, sesi container, password
 - **Inspector & Desain**: DOM Box-Model Inspector (copy CSS Selector / XPath / Computed CSS), Color Eyedropper crosshair interaktif, Font Inspector, CSS Layout Outlines, dan Responsive Viewport Simulator (`Mobile`, `Tablet`, `Laptop`, `Desktop`).
 - **Debugging Network & Storage**: Panel Jaringan di samping halaman yang mencatat permintaan XHR/fetch beserta status, waktu, respons, data terkirim, dan header (Windows), Live Console & `fetch()` Inspector, Fetch/XHR Header Injector & JSON Response Mock, Simulator Throttling (`Fast 3G`, `Slow 3G`, `Offline`), Userscript/Custom CSS per domain, serta Cookie & `localStorage` Editor.
 - **Offline Dev Utils**: JWT Decoder, Base64/URL Codec, Unix Timestamp Converter, Regex Tester, Hash Generator (`SHA-256` / `SHA-512`), dan JSON Diff.
+- **Agent AI (MCP)**: Claude Code, Claude Desktop, Cursor, dan program MCP lain bisa membuka, membaca, mengeklik, dan mengetik di Zivar (Windows). Mati secara bawaan, hanya untuk program di komputer ini, dan setiap program perlu izin Anda. Agent bekerja di container sendiri tanpa login Anda, kecuali Anda membagikan sebuah tab. Atur di menu > AI agents.
 
 **Privasi & Keamanan**
 - **AdShield**: pemblokir iklan domain & kosmetik bawaan lengkap dengan penghitung.
