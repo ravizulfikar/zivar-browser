@@ -378,8 +378,10 @@ mod windows_only {
         }
     }
 
+    /// New iframes and workers wait until `watch_session` lets them run, so that their first
+    /// requests are seen too. Turning this off also releases the ones that still wait.
     fn auto_attach(on: bool) -> String {
-        format!(r#"{{"autoAttach":{on},"waitForDebuggerOnStart":false,"flatten":true}}"#)
+        format!(r#"{{"autoAttach":{on},"waitForDebuggerOnStart":{on},"flatten":true}}"#)
     }
 
     fn watch_session(core: &ICoreWebView2, session: &str) {
@@ -387,7 +389,13 @@ mod windows_only {
             r#"{{"maxTotalBufferSize":{MAX_BUFFER_BYTES},"maxResourceBufferSize":{MAX_RESPONSE_BYTES},"maxPostDataSize":{MAX_POST_BYTES}}}"#
         );
         call(core, session, "Network.enable", &limits, |_| {});
-        call(core, session, "Target.setAutoAttach", &auto_attach(true), |_| {});
+        // Without session support nobody could let them run again.
+        if core.cast::<ICoreWebView2_11>().is_ok() {
+            call(core, session, "Target.setAutoAttach", &auto_attach(true), |_| {});
+        }
+        if !session.is_empty() {
+            call(core, session, "Runtime.runIfWaitingForDebugger", "{}", |_| {});
+        }
     }
 
     /// Calls a DevTools method. `done` gets the answer, which is empty when the call failed.
