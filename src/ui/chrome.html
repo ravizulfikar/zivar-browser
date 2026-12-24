@@ -901,6 +901,52 @@
       display: none;
     }
 
+    #agent-card h2 {
+      overflow-wrap: anywhere;
+    }
+
+    #agent-card p + p {
+      margin-top: 10px;
+    }
+
+    #agent-menu {
+      width: 300px;
+    }
+
+    .agent-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 6px 6px 6px 10px;
+    }
+
+    .agent-row span {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .copy-block {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+    }
+
+    .copy-block pre {
+      flex: 1;
+      min-width: 0;
+      margin: 0;
+      padding: 10px 12px;
+      border-radius: 6px;
+      background: var(--bg-input);
+      font: 12px/1.5 Consolas, monospace;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      user-select: text;
+    }
+
     .pill-btn:disabled {
       opacity: 0.5;
     }
@@ -2173,6 +2219,7 @@
 
         <div class="nav-group nav-end">
           <button class="icon-btn" id="sidebar-collapse-btn" title="Collapse or expand tabs" aria-label="Collapse or expand tabs" style="display:none;"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg></button>
+          <button class="icon-btn active" id="agent-btn" aria-haspopup="menu" style="display:none;"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="8" width="14" height="11" rx="3"/><path d="M12 8V4M9.5 13v1M14.5 13v1M2.5 12.5v2.5M21.5 12.5v2.5"/></svg></button>
           <button class="icon-btn" id="downloads-btn" title="Downloads" aria-label="Downloads" style="display:none;"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></svg></button>
           <button class="icon-btn" id="menu-btn" title="Menu" aria-label="Menu" aria-haspopup="menu"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="1.3" fill="currentColor"/><circle cx="12" cy="12" r="1.3" fill="currentColor"/><circle cx="12" cy="19" r="1.3" fill="currentColor"/></svg></button>
         </div>
@@ -2349,6 +2396,7 @@
       <button class="menu-item" role="menuitem" id="m-tools"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h9"/></svg><span>Tools bar</span><em></em></button>
       <button class="menu-item" role="menuitem" id="m-dev"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/></svg><span>Developer panel</span></button>
       <button class="menu-item" role="menuitem" id="m-network"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 20V5M8 5 4 9M8 5l4 4M16 4v15M16 19l-4-4M16 19l4-4"/></svg><span>Network panel</span><kbd>Ctrl+Shift+E</kbd></button>
+      <button class="menu-item" role="menuitem" id="m-agents"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="8" width="14" height="11" rx="3"/><path d="M12 8V4M9.5 13v1M14.5 13v1M2.5 12.5v2.5M21.5 12.5v2.5"/></svg><span>AI agents</span></button>
       <button class="menu-item" role="menuitem" id="m-cmd"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.3-4.3"/></svg><span>All commands</span><kbd>Ctrl+K</kbd></button>
       <div class="menu-sep"></div>
       <button class="menu-item" role="menuitem" id="m-settings"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg><span>Settings</span></button>
@@ -2368,6 +2416,7 @@
       <button class="menu-item" role="menuitem" id="tm-pin"><span>Pin</span></button>
       <button class="menu-item" role="menuitem" id="tm-mute"><span>Mute</span></button>
       <button class="menu-item" role="menuitem" id="tm-sleep"><span>Sleep to save memory</span></button>
+      <button class="menu-item" role="menuitem" id="tm-agent"><span></span></button>
       <div id="tm-workspaces"></div>
       <div class="menu-sep"></div>
       <button class="menu-item" role="menuitem" id="tm-close"><span>Close</span><kbd>Ctrl+W</kbd></button>
@@ -2411,6 +2460,22 @@
       </div>
     </div>
 
+    <div class="pop" id="agent-menu">
+      <div id="agent-rows"></div>
+      <div class="menu-sep"></div>
+      <button class="menu-item" id="agent-settings"><span>AI agent settings</span></button>
+    </div>
+
+    <div class="pop import-card" id="agent-card" role="dialog" aria-labelledby="agent-title">
+      <h2 id="agent-title"></h2>
+      <p>It can open websites in its own tabs, read them, click and type. It does not get your sign-ins or your other tabs, unless you share a tab with it.</p>
+      <p>The program chose this name itself. Allow it only if you just asked an AI agent to use the browser.</p>
+      <div class="import-actions">
+        <button class="pill-btn" id="agent-deny">Don't allow</button>
+        <button class="pill-btn primary" id="agent-allow">Allow</button>
+      </div>
+    </div>
+
     <div class="pop toast" id="toast" role="status"></div>
 
     <div class="drawer" id="drawer">
@@ -2422,6 +2487,7 @@
           <button class="drawer-tab" data-panel="downloads"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></svg><span>Downloads</span><span class="drawer-nav-count" id="nav-count-dl"></span></button>
           <button class="drawer-tab" data-panel="vault"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg><span>Passwords</span><span class="drawer-nav-count" id="nav-count-vault"></span></button>
           <button class="drawer-tab" data-panel="containers"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 9 5-9 5-9-5zM3 13l9 5 9-5"/></svg><span>Containers</span><span class="drawer-nav-count" id="nav-count-ctr"></span></button>
+          <button class="drawer-tab" data-panel="agents"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="8" width="14" height="11" rx="3"/><path d="M12 8V4M9.5 13v1M14.5 13v1M2.5 12.5v2.5M21.5 12.5v2.5"/></svg><span>AI agents</span></button>
           <button class="drawer-tab" data-panel="developer"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/></svg><span>Developer</span><span class="drawer-nav-count" id="nav-count-dev"></span></button>
           <button class="drawer-tab" data-panel="api"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M12 5l7 7-7 7"/></svg><span>API client</span></button>
           <button class="drawer-tab" data-panel="utils"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h9"/></svg><span>Dev utilities</span></button>
@@ -2673,6 +2739,57 @@
       closeImportCard();
     });
 
+    // ---- AI agents ----
+    const agentCard = document.getElementById("agent-card");
+    const agentBtn = document.getElementById("agent-btn");
+    let askedAgent = null;
+
+    // Follows the agents that ask to come in and the ones that are in.
+    function renderAgents() {
+      const sessions = appState.agents.sessions;
+      const asking = sessions.find((a) => !a.allowed) || null;
+      if ((askedAgent && askedAgent.id) !== (asking && asking.id)) {
+        askedAgent = asking;
+        agentCard.classList.toggle("open", !!asking);
+        if (asking) {
+          document.getElementById("agent-title").textContent = `Let “${asking.name}” use Zivar?`;
+          // The card appears by itself, so a click meant for something else must not allow it.
+          const allow = document.getElementById("agent-allow");
+          allow.disabled = true;
+          setTimeout(() => { allow.disabled = false; }, 800);
+          placeFixedPops();
+        }
+      }
+      const inside = sessions.filter((a) => a.allowed);
+      agentBtn.style.display = inside.length ? "" : "none";
+      agentBtn.title = inside.length === 1 ? inside[0].name + " can use Zivar" : inside.length + " AI agents can use Zivar";
+      agentBtn.setAttribute("aria-label", agentBtn.title);
+      document.getElementById("agent-rows").replaceChildren(...inside.map((agent) => agentRow(agent, "agent-row")));
+      if (!inside.length && openMenu === document.getElementById("agent-menu")) closePop(true);
+    }
+
+    function agentRow(agent, className) {
+      const row = document.createElement("div");
+      row.className = className;
+      row.innerHTML = `<span></span><button class="pill-btn">Stop</button>`;
+      row.firstChild.textContent = agent.name;
+      row.lastChild.addEventListener("click", () => sendIpc({ type: "stop_agent", session: agent.id }));
+      return row;
+    }
+
+    function answerAgent(allow) {
+      if (askedAgent) sendIpc({ type: "answer_agent", session: askedAgent.id, allow });
+    }
+
+    // What to give an agent's program so that it finds Zivar.
+    function agentSetup() {
+      const program = appState.agents.program;
+      return {
+        claude: `claude mcp add --scope user zivar -- "${program}" --mcp`,
+        json: JSON.stringify({ mcpServers: { zivar: { command: program, args: ["--mcp"] } } }, null, 2),
+      };
+    }
+
     let appState = null;
     let lastActiveTabId = null;
     let currentPanel = "settings";
@@ -2775,6 +2892,7 @@
     function placeFixedPops() {
       if (isFindOpen) placePop(findBar, { right: 20, top: popTop() });
       if (importCard.classList.contains("open")) placePop(importCard, { left: (win.width - importCard.offsetWidth) / 2, top: (win.height - importCard.offsetHeight) / 2 });
+      if (agentCard.classList.contains("open")) placePop(agentCard, { left: (win.width - agentCard.offsetWidth) / 2, top: (win.height - agentCard.offsetHeight) / 2 });
       if (toastEl.classList.contains("open")) placePop(toastEl, { right: 20, top: popTop() + (isFindOpen ? 54 : 0) });
     }
 
@@ -2829,8 +2947,17 @@
     onMenu("m-tools", () => toggleQuickTools());
     onMenu("m-dev", () => window.openPanel("developer"));
     onMenu("m-network", () => toggleNetworkPanel());
+    onMenu("m-agents", () => window.openPanel("agents"));
     onMenu("m-cmd", () => toggleCmdPalette(true));
     onMenu("m-settings", () => window.openPanel("settings"));
+    agentBtn.addEventListener("click", () => togglePop(document.getElementById("agent-menu"), { anchor: agentBtn, alignRight: true }));
+    onMenu("agent-settings", () => window.openPanel("agents"));
+    on("agent-deny", () => answerAgent(false));
+    on("agent-allow", () => answerAgent(true));
+    onMenu("tm-agent", () => {
+      const tab = appState.tabs.find((t) => t.id === contextTabId);
+      if (tab) sendIpc({ type: "share_tab_with_agent", id: tab.id, share: !tab.agent });
+    });
     downloadsBtn.addEventListener("click", () => {
       if (isDrawerOpen && currentPanel === "downloads") toggleDrawer(false);
       else window.openPanel("downloads");
@@ -2879,6 +3006,10 @@
       const isShown = tab.id === appState.activeTabId || tab.id === appState.splitTabId;
       document.getElementById("tm-sleep").style.display = isShown || tab.sleeping ? "none" : "";
       document.getElementById("tm-reload").style.display = tab.id === appState.activeTabId ? "" : "none";
+      // An agent's own tabs are always open to it.
+      const canShare = appState.settings.agentAccess && tab.container !== "AI agent" && ["secure", "insecure", "local"].includes(siteInfo(tab.url).kind);
+      document.getElementById("tm-agent").style.display = canShare ? "" : "none";
+      setLabel("tm-agent", tab.agent ? "Stop AI agents using this tab" : "Let AI agents use this tab");
       const wrap = document.getElementById("tm-workspaces");
       wrap.innerHTML = "";
       for (const ws of appState.workspaces || []) {
@@ -3915,6 +4046,7 @@
         { label: "Toggle AdBlocker", badge: "Privacy", run: () => sendIpc({ type: "toggle_adblock" }) },
         { label: "Toggle Web Notifications Permission", badge: "Site", run: () => sendIpc({ type: "toggle_notifications" }) },
         { label: "Toggle Developer Tools (F12)", badge: "Dev", run: () => sendIpc({ type: "toggle_devtools" }) },
+        { label: "AI Agents (MCP)", badge: "Dev", run: () => window.openPanel("agents") },
         ...(NET_SUPPORTED ? [{ label: "Toggle Network Panel: XHR & Fetch (Ctrl+Shift+E)", badge: "Dev", run: () => toggleNetworkPanel() }] : []),
         { label: "Viewport: Mobile (390×844)", badge: "Dev", run: () => sendIpc({ type: "set_viewport", preset: "mobile" }) },
         { label: "Viewport: Tablet (768×1024)", badge: "Dev", run: () => sendIpc({ type: "set_viewport", preset: "tablet" }) },
@@ -4015,6 +4147,7 @@
       history: ["History", ""],
       downloads: ["Downloads", ""],
       vault: ["Passwords and passkeys", "Encrypted on this computer with your master password."],
+      agents: ["AI agents", "Programs such as Claude Code can use Zivar for you, over the Model Context Protocol (MCP)."],
       settings: ["Settings", ""],
     };
 
@@ -5108,6 +5241,44 @@
             pkList.appendChild(row);
           }
         }
+      } else if (currentPanel === "agents") {
+        const on = appState.settings.agentAccess;
+        const { supported, taken, sessions } = appState.agents;
+        drawerBody.innerHTML = `
+          <div class="setting-card">
+            <div><div class="list-title">Let AI agents use Zivar</div><div class="list-sub" id="agent-sub">Only programs on this computer, and only after you allow each one</div></div>
+            <button class="switch" role="switch" aria-checked="${on}" aria-label="Let AI agents use Zivar" id="agent-toggle"></button>
+          </div>
+          <div class="dev-section" id="agent-connected">
+            <div><div class="list-title">Connected now</div></div>
+            <div id="agent-list" style="display:flex;flex-direction:column;gap:6px;"></div>
+          </div>
+          <div class="dev-section" id="agent-setup">
+            <div><div class="list-title">Connect Claude Code</div><div class="list-sub">Run this once in a terminal, then ask Claude Code to open a website in Zivar</div></div>
+            <div class="copy-block"><pre id="agent-claude"></pre><button class="pill-btn" id="agent-claude-copy">Copy</button></div>
+            <div><div class="list-title">Connect another program</div><div class="list-sub">For Claude Desktop, Cursor and others that read an MCP settings file</div></div>
+            <div class="copy-block"><pre id="agent-json"></pre><button class="pill-btn" id="agent-json-copy">Copy</button></div>
+          </div>
+          <div class="dev-section">
+            <div><div class="list-title">What an agent gets</div></div>
+            <div class="list-sub">Its own tabs in the “AI agent” container. They are not signed in to your accounts. You can sign in there yourself, if you want an agent to use an account.</div>
+            <div class="list-sub">To let it use a page where you are signed in, right-click that tab and choose “Let AI agents use this tab”. This counts for that website only and ends when the agent leaves.</div>
+            <div class="list-sub">Never your saved passwords, history, files or other tabs. A website can try to trick an agent, so watch what it does with accounts that matter.</div>
+          </div>
+        `;
+        const toggle = document.getElementById("agent-toggle");
+        toggle.disabled = !supported;
+        toggle.addEventListener("click", () => sendIpc({ type: "toggle_agent_access" }));
+        if (!supported) document.getElementById("agent-sub").textContent = "Only on Windows for now";
+        else if (on && taken) document.getElementById("agent-sub").textContent = "Another Zivar window already answers AI agents. Close it, then turn this off and on.";
+        document.getElementById("agent-setup").style.display = on ? "" : "none";
+        document.getElementById("agent-connected").style.display = sessions.some((a) => a.allowed) ? "" : "none";
+        document.getElementById("agent-list").replaceChildren(...sessions.filter((a) => a.allowed).map((agent) => agentRow(agent, "list-row")));
+        const setup = agentSetup();
+        for (const name of ["claude", "json"]) {
+          document.getElementById("agent-" + name).textContent = setup[name];
+          document.getElementById(`agent-${name}-copy`).addEventListener("click", () => copyText(setup[name]));
+        }
       } else if (currentPanel === "settings") {
         const s = appState.settings;
         drawerBody.innerHTML = `
@@ -5357,11 +5528,11 @@
         const title = tab.title || "New Tab";
         const titleEl = el.children[1];
         if (titleEl.textContent !== title) titleEl.textContent = title;
-        el.title = title + (tab.container ? "\nContainer: " + tab.container : "") + (tab.sleeping ? "\nSleeping to save memory" : "");
+        el.title = title + (tab.container ? "\nContainer: " + tab.container : "") + (tab.sleeping ? "\nSleeping to save memory" : "") + (tab.agent ? "\nAI agents can use this tab" : "");
 
         const iconEl = el.children[0];
-        iconEl.classList.toggle("in-container", !!tab.container);
-        iconEl.style.setProperty("--container", tab.containerColor || "var(--accent)");
+        iconEl.classList.toggle("in-container", !!tab.container || tab.agent);
+        iconEl.style.setProperty("--container", tab.agent ? "#a78bfa" : tab.containerColor || "var(--accent)");
         if (tab.loading || tab.incognito) {
           const mark = tab.loading ? "loading" : "incognito";
           if (iconEl.dataset.icon !== mark) {
@@ -5453,6 +5624,7 @@
         else if (currentPanel === "developer") renderDevLogs();
         else if (currentPanel === "history") renderHistoryList(document.getElementById("history-list"));
       }
+      renderAgents();
       renderBookmarkBar();
       syncNetTab();
       syncOverlaySize();

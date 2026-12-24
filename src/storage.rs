@@ -111,6 +111,9 @@ pub struct AppSettings {
     pub network_panel_left: bool,
     #[serde(default = "default_network_panel_width")]
     pub network_panel_width: f64,
+    /// Lets AI agents on this computer ask to use the browser.
+    #[serde(default)]
+    pub agent_access: bool,
 }
 
 impl Default for AppSettings {
@@ -133,6 +136,7 @@ impl Default for AppSettings {
             download_dir: String::new(),
             network_panel_left: false,
             network_panel_width: default_network_panel_width(),
+            agent_access: false,
         }
     }
 }
@@ -457,6 +461,7 @@ mod tests {
         assert_eq!(data.bookmarks.len(), 1);
         assert_eq!(data.settings.startup, "home");
         assert!(data.settings.block_popups);
+        assert!(!data.settings.agent_access);
         assert!(data.session.is_empty() && data.downloads.is_empty());
     }
 
