@@ -52,7 +52,7 @@ Semua data berjalan lokal tanpa telemetri — bookmark, sesi container, password
 **Developer & API Studio**
 - **API Studio ala Postman**: HTTP client bebas CORS dengan sidebar **Collections**, **Params** (otomatis sinkron ke URL), **Auth** (`Bearer`, `Basic`, `API Key`), **Headers**, **Body** (`JSON` + Beautify, **GraphQL** Query + Variables, `Raw`), **Code Generator** (`cURL`, `fetch()`, `Axios`), serta panel response ber-tab (`Pretty`, `Raw`, `Headers`).
 - **Inspector & Desain**: DOM Box-Model Inspector (copy CSS Selector / XPath / Computed CSS), Color Eyedropper crosshair interaktif, Font Inspector, CSS Layout Outlines, dan Responsive Viewport Simulator (`Mobile`, `Tablet`, `Laptop`, `Desktop`).
-- **Debugging Network & Storage**: Live Console & `fetch()` Inspector, Fetch/XHR Header Injector & JSON Response Mock, Simulator Throttling (`Fast 3G`, `Slow 3G`, `Offline`), Userscript/Custom CSS per domain, serta Cookie & `localStorage` Editor.
+- **Debugging Network & Storage**: Panel Jaringan di samping halaman yang mencatat permintaan XHR/fetch beserta status, waktu, respons, data terkirim, dan header (Windows), Live Console & `fetch()` Inspector, Fetch/XHR Header Injector & JSON Response Mock, Simulator Throttling (`Fast 3G`, `Slow 3G`, `Offline`), Userscript/Custom CSS per domain, serta Cookie & `localStorage` Editor.
 - **Offline Dev Utils**: JWT Decoder, Base64/URL Codec, Unix Timestamp Converter, Regex Tester, Hash Generator (`SHA-256` / `SHA-512`), dan JSON Diff.
 
 **Privasi & Keamanan**
@@ -94,6 +94,7 @@ Download dari [halaman release terbaru](https://github.com/ravizulfikar/zivar-br
 | `F11` | Layar Penuh |
 | `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Zoom In / Out / Reset |
 | `F12` | Buka / Tutup Developer Tools |
+| `Ctrl + Shift + E` | Buka / Tutup Panel Jaringan (Windows) |
 
 ## Build dari Source
 

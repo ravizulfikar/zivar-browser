@@ -642,6 +642,11 @@
       white-space: nowrap;
     }
 
+    .menu-item[hidden],
+    .qt-btn[hidden] {
+      display: none;
+    }
+
     .menu-item:hover,
     .menu-item:focus-visible {
       background: var(--hover);
@@ -715,6 +720,10 @@
 
     #app-menu {
       width: 292px;
+    }
+
+    #app-menu .menu-item {
+      min-height: 30px;
     }
 
     #session-menu,
@@ -1662,6 +1671,324 @@
       user-select: text;
     }
 
+    /* Network panel, docked beside the page */
+    .net-panel {
+      display: none;
+      flex-direction: column;
+      position: fixed;
+      bottom: 0;
+      z-index: 10;
+      background: var(--bg-panel);
+      font-size: 12px;
+    }
+
+    .net-panel.open {
+      display: flex;
+    }
+
+    .drawer.open ~ .net-panel {
+      display: none;
+    }
+
+    .net-resize {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 0;
+      width: 5px;
+      z-index: 1;
+      border-left: 1px solid var(--border);
+      cursor: ew-resize;
+      touch-action: none;
+    }
+
+    .net-panel.left .net-resize {
+      left: auto;
+      right: 0;
+      border-left: none;
+      border-right: 1px solid var(--border);
+    }
+
+    .net-resize:hover,
+    .net-resize.dragging {
+      border-color: var(--accent);
+      box-shadow: inset 1px 0 0 var(--accent);
+    }
+
+    .net-panel.left .net-resize:hover,
+    .net-panel.left .net-resize.dragging {
+      box-shadow: inset -1px 0 0 var(--accent);
+    }
+
+    .net-head,
+    .net-tools,
+    .net-foot {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+      padding: 0 8px 0 14px;
+    }
+
+    .net-head {
+      height: 42px;
+    }
+
+    .net-head h2 {
+      flex: 1;
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .net-panel .icon-btn {
+      width: 28px;
+      height: 28px;
+    }
+
+    .net-tools {
+      padding-bottom: 8px;
+    }
+
+    .net-tools input {
+      flex: 1;
+      min-width: 0;
+      height: 28px;
+      padding: 0 10px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--bg-input);
+      color: var(--text);
+      user-select: text;
+    }
+
+    .net-tools input:focus {
+      border-color: var(--accent);
+    }
+
+    .net-tabs {
+      display: flex;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+
+    .net-tabs button {
+      height: 28px;
+      padding: 0 10px;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--text-muted);
+      white-space: nowrap;
+    }
+
+    .net-tabs button:hover {
+      background: var(--hover);
+    }
+
+    .net-tabs button[aria-pressed="true"] {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    .net-list {
+      flex: 1 1 0;
+      min-height: 80px;
+      overflow: hidden auto;
+      scrollbar-width: thin;
+      border-top: 1px solid var(--line);
+    }
+
+    .net-row {
+      display: grid;
+      grid-template-columns: 46px minmax(0, 1fr) auto 58px;
+      align-items: center;
+      gap: 8px;
+      width: 100%;
+      height: 28px;
+      padding: 0 12px 0 14px;
+      border: none;
+      background: transparent;
+      color: var(--text);
+      text-align: left;
+      white-space: nowrap;
+    }
+
+    .net-row[hidden] {
+      display: none;
+    }
+
+    .net-row:hover {
+      background: var(--hover);
+    }
+
+    .net-row[aria-current="true"] {
+      background: var(--accent-soft);
+    }
+
+    .net-method,
+    .net-time,
+    .net-row .net-status {
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .net-method {
+      font-size: 11px;
+    }
+
+    .net-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .net-name span {
+      margin-left: 8px;
+      color: var(--text-muted);
+    }
+
+    .net-time {
+      text-align: right;
+    }
+
+    .net-panel .bad {
+      color: var(--danger);
+    }
+
+    .net-empty {
+      padding: 28px 24px;
+      color: var(--text-muted);
+      line-height: 1.55;
+      text-align: center;
+    }
+
+    .net-empty .pill-btn {
+      margin-top: 14px;
+    }
+
+    .net-detail {
+      display: none;
+      flex: 1.3 1 0;
+      flex-direction: column;
+      min-height: 0;
+      border-top: 1px solid var(--border);
+    }
+
+    .net-detail.open {
+      display: flex;
+    }
+
+    /* A low window has room for the list or the details, not for both */
+    @media (max-height: 520px) {
+      .net-list:has(+ .net-detail.open) {
+        display: none;
+      }
+    }
+
+    .net-summary {
+      display: flex;
+      flex-shrink: 0;
+      padding: 8px 8px 8px 14px;
+      line-height: 1.5;
+    }
+
+    .net-summary > div {
+      flex: 1;
+      min-width: 0;
+      padding-top: 3px;
+    }
+
+    .net-summary .icon-btn {
+      color: var(--text-muted);
+    }
+
+    .net-url {
+      max-height: 54px;
+      overflow-y: auto;
+      overflow-wrap: anywhere;
+      user-select: text;
+      scrollbar-width: thin;
+    }
+
+    .net-facts {
+      margin-top: 2px;
+      color: var(--text-muted);
+    }
+
+    .net-detail .net-tabs {
+      align-items: center;
+      padding: 0 8px 6px 8px;
+    }
+
+    .net-content {
+      flex: 1;
+      min-height: 0;
+      overflow: auto;
+      padding: 8px 14px 14px;
+      background: var(--bg-input);
+      scrollbar-width: thin;
+    }
+
+    .net-content pre {
+      font-family: Consolas, monospace;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      user-select: text;
+    }
+
+    .net-content h3 {
+      margin: 14px 0 4px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .net-content h3:first-child {
+      margin-top: 0;
+    }
+
+    .net-content dl {
+      display: grid;
+      grid-template-columns: minmax(80px, 36%) 1fr;
+      gap: 4px 12px;
+    }
+
+    .net-content dt {
+      color: var(--text-muted);
+    }
+
+    .net-content dt,
+    .net-content dd {
+      overflow-wrap: anywhere;
+      user-select: text;
+    }
+
+    .net-note {
+      color: var(--text-muted);
+      line-height: 1.5;
+    }
+
+    .net-foot {
+      height: 32px;
+      padding-right: 14px;
+      border-top: 1px solid var(--line);
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .net-foot output {
+      flex: 1;
+    }
+
+    .net-foot label {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .net-foot input {
+      accent-color: var(--accent);
+    }
+
     /* Vertical tabs */
     body.sidebar-mode .chrome {
       flex-direction: row;
@@ -1879,6 +2206,10 @@
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
           <span>DevTools</span>
         </button>
+        <button class="qt-btn" id="qt-network" title="Watch XHR and fetch requests (Ctrl+Shift+E)">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 20V5M8 5 4 9M8 5l4 4M16 4v15M16 19l-4-4M16 19l4-4"/></svg>
+          <span>Network</span>
+        </button>
 
         <span class="qt-sep"></span>
 
@@ -2013,6 +2344,7 @@
       <div class="menu-sep"></div>
       <button class="menu-item" role="menuitem" id="m-tools"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h9"/></svg><span>Tools bar</span><em></em></button>
       <button class="menu-item" role="menuitem" id="m-dev"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/></svg><span>Developer panel</span></button>
+      <button class="menu-item" role="menuitem" id="m-network"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 20V5M8 5 4 9M8 5l4 4M16 4v15M16 19l-4-4M16 19l4-4"/></svg><span>Network panel</span><kbd>Ctrl+Shift+E</kbd></button>
       <button class="menu-item" role="menuitem" id="m-cmd"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.3-4.3"/></svg><span>All commands</span><kbd>Ctrl+K</kbd></button>
       <div class="menu-sep"></div>
       <button class="menu-item" role="menuitem" id="m-settings"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg><span>Settings</span></button>
@@ -2107,6 +2439,45 @@
         <div class="drawer-body" id="drawer-body"></div>
       </div>
     </div>
+
+    <section class="net-panel" id="net-panel" aria-label="Network">
+      <div class="net-resize" id="net-resize"></div>
+      <div class="net-head">
+        <h2>Network</h2>
+        <button class="icon-btn" id="net-clear" title="Clear the list" aria-label="Clear the list"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="m6 6 12 12"/></svg></button>
+        <button class="icon-btn" id="net-side"></button>
+        <button class="icon-btn" id="net-close" title="Close (Ctrl+Shift+E)" aria-label="Close"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+      </div>
+      <div class="net-tools">
+        <input id="net-filter" type="text" placeholder="Filter by address or method" aria-label="Filter requests" spellcheck="false" />
+        <div class="net-tabs" id="net-kinds">
+          <button data-kind="xhr" aria-pressed="true" title="Requests made by scripts: XHR and fetch">XHR</button>
+          <button data-kind="all" aria-pressed="false" title="Every request, with pages, scripts and images">All</button>
+        </div>
+      </div>
+      <div class="net-list" id="net-list">
+        <div class="net-empty" id="net-empty"><p></p><button class="pill-btn" id="net-reload">Reload page</button></div>
+      </div>
+      <div class="net-detail" id="net-detail">
+        <div class="net-summary">
+          <div><div class="net-url" id="net-url"></div><div class="net-facts" id="net-facts"></div></div>
+          <button class="icon-btn" id="net-copy-url" title="Copy address" aria-label="Copy address"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M15 9V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3"/></svg></button>
+          <button class="icon-btn" id="net-back" title="Close details (Esc)" aria-label="Close details"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+        </div>
+        <div class="net-tabs" id="net-views">
+          <button data-view="response" aria-pressed="true">Response</button>
+          <button data-view="request" aria-pressed="false">Request</button>
+          <button data-view="headers" aria-pressed="false">Headers</button>
+          <span style="flex:1"></span>
+          <button id="net-copy">Copy</button>
+        </div>
+        <div class="net-content" id="net-content" tabindex="0"></div>
+      </div>
+      <div class="net-foot">
+        <output id="net-count"></output>
+        <label title="Keep the list when the page changes"><input type="checkbox" id="net-keep" /> Keep log</label>
+      </div>
+    </section>
   </div>
 
   <script>
@@ -2343,7 +2714,7 @@
           overlays.push([r.left, r.top, r.width, r.height]);
         }
       }
-      const msg = { type: "set_chrome_layout", height: shell.offsetHeight, full: isDrawerOpen, overlays };
+      const msg = { type: "set_chrome_layout", height: shell.offsetHeight, full: isDrawerOpen, side: placeNetPanel(), overlays };
       const key = JSON.stringify(msg);
       if (key === lastLayout) return;
       lastLayout = key;
@@ -2453,6 +2824,7 @@
     onMenu("m-sidebar", () => sendIpc({ type: "toggle_sidebar" }));
     onMenu("m-tools", () => toggleQuickTools());
     onMenu("m-dev", () => window.openPanel("developer"));
+    onMenu("m-network", () => toggleNetworkPanel());
     onMenu("m-cmd", () => toggleCmdPalette(true));
     onMenu("m-settings", () => window.openPanel("settings"));
     downloadsBtn.addEventListener("click", () => {
@@ -2937,6 +3309,405 @@
       });
     });
 
+    // ---- Network panel ----
+    // Lists the requests of the tab in front. The app watches a tab only while this is open.
+    const NET_SUPPORTED = navigator.userAgent.includes("Windows");
+    // The oldest go first. Pictures and scripts must not push out the XHR requests.
+    const NET_MAX = { xhr: 300, other: 200 };
+    const netEl = (name) => document.getElementById("net-" + name);
+    const netPanel = netEl("panel");
+    const netList = netEl("list");
+    let netRecords = [];
+    let netByKey = new Map();
+    let netOpen = false;
+    let netLeft = false;
+    let netWidth = 0;
+    let netKind = "xhr";
+    let netView = "response";
+    let netSelected = null;
+    let netTab = null;
+
+    for (const id of ["m-network", "qt-network"]) document.getElementById(id).hidden = !NET_SUPPORTED;
+
+    const netKey = (tab, session, id) => tab + "/" + session + "/" + id;
+    const isXhr = (rec) => rec.kind === "XHR" || rec.kind === "Fetch";
+    const netTime = (rec) => {
+      if (rec.end === undefined) return "";
+      const ms = (rec.end - rec.at) * 1000;
+      return ms < 1000 ? Math.round(ms) + " ms" : (ms / 1000).toFixed(2) + " s";
+    };
+    const netSize = (n) => n < 1024 ? Math.round(n) + " B" : n < 1048576 ? (n / 1024).toFixed(1) + " KB" : (n / 1048576).toFixed(1) + " MB";
+
+    // The state of a request in one or two words, and whether it is bad news.
+    function netStatus(rec) {
+      if (rec.error !== undefined) return rec.canceled ? ["canceled", false] : ["failed", true];
+      // What the ad blocker answers instead of the site.
+      if (rec.status === 403 && rec.statusText === "Blocked") return ["blocked", false];
+      if (rec.status) return [String(rec.status), rec.status >= 400];
+      return [rec.lost ? "" : "pending", false];
+    }
+
+    // Puts the panel in its place and tells the app how much room it takes.
+    function placeNetPanel() {
+      if (!netOpen) return null;
+      const vertical = document.body.classList.contains("sidebar-mode");
+      const start = vertical ? shell.offsetWidth : 0;
+      const width = Math.round(Math.min(Math.max(netWidth, 280), Math.max(win.width - start - 240, 200)));
+      netPanel.classList.toggle("left", netLeft);
+      netPanel.style.top = (vertical ? 0 : shell.offsetHeight) + "px";
+      netPanel.style.width = width + "px";
+      netPanel.style.left = netLeft ? start + "px" : "auto";
+      netPanel.style.right = netLeft ? "auto" : "0";
+      return { left: netLeft, width };
+    }
+
+    function saveNetPanel() {
+      const to = netLeft ? "right" : "left";
+      netEl("side").innerHTML = icon('<rect x="3" y="4" width="18" height="16" rx="2"/>' + (netLeft ? '<path d="M15 4v16"/>' : '<path d="M9 4v16"/>'));
+      netEl("side").title = "Move to the " + to;
+      netEl("side").setAttribute("aria-label", "Move to the " + to);
+      sendIpc({ type: "set_network_panel", open: netOpen, left: netLeft, width: netWidth });
+    }
+
+    function toggleNetworkPanel() {
+      if (!NET_SUPPORTED || !appState) return;
+      netOpen = !netOpen;
+      if (!netWidth) {
+        netLeft = !!appState.settings.networkPanelLeft;
+        netWidth = appState.settings.networkPanelWidth;
+      }
+      netPanel.classList.toggle("open", netOpen);
+      document.getElementById("qt-network").classList.toggle("active", netOpen);
+      netTab = appState.activeTabId;
+      if (netOpen && isDrawerOpen) toggleDrawer(false);
+      removeNetRecords(() => true);
+      saveNetPanel();
+      syncOverlaySize();
+    }
+    window.toggleNetworkPanel = toggleNetworkPanel;
+
+    function removeNetRecords(drop) {
+      forgetNetRecords(drop);
+      filterNetList();
+    }
+
+    function forgetNetRecords(drop) {
+      netRecords = netRecords.filter((rec) => {
+        if (!drop(rec)) return true;
+        rec.row.remove();
+        netByKey.delete(rec.key);
+        if (rec === netSelected) selectNetRecord(null);
+        return false;
+      });
+    }
+
+    // Follows the tab in front, and forgets tabs that were closed.
+    function syncNetTab() {
+      if (!netOpen) return;
+      const open = new Set(appState.tabs.map((t) => t.id));
+      if (netRecords.some((rec) => !open.has(rec.tab))) removeNetRecords((rec) => !open.has(rec.tab));
+      if (netTab === appState.activeTabId) return;
+      netTab = appState.activeTabId;
+      selectNetRecord(null);
+      for (const rec of netRecords) {
+        if (rec.tab === netTab || rec.lost) continue;
+        // The app stopped watching that tab, so the rest of the answer never arrives.
+        rec.lost = true;
+        drawNetRow(rec);
+      }
+      filterNetList();
+    }
+
+    function addNetRecord(u) {
+      const key = netKey(u.tab, u.session, u.id);
+      const before = netByKey.get(key);
+      if (before) {
+        // The same id again means that the site sent the request on to another address.
+        before.redirected = true;
+        before.key = key + "/" + before.at;
+        netByKey.set(before.key, before);
+      }
+      const rec = { ...u, key, name: u.url, host: "", resHeaders: {} };
+      try {
+        const url = new URL(u.url);
+        const path = url.pathname.replace(/\/$/, "");
+        rec.name = (path.slice(path.lastIndexOf("/") + 1) || url.pathname || u.url) + url.search;
+        rec.host = url.host;
+      } catch (_) {}
+      const row = rec.row = document.createElement("button");
+      row.className = "net-row";
+      row.innerHTML = `<span class="net-method"></span><span class="net-name"></span><span class="net-status"></span><span class="net-time"></span>`;
+      row.children[0].textContent = u.method;
+      row.children[1].textContent = rec.name;
+      const page = appState.tabs.find((t) => t.id === u.tab);
+      if (rec.host && page && siteInfo(page.url).host !== rec.host.replace(/:\d+$/, "")) {
+        const host = document.createElement("span");
+        host.textContent = rec.host;
+        row.children[1].appendChild(host);
+      }
+      row.title = u.url.slice(0, 500);
+      row.addEventListener("click", () => selectNetRecord(rec === netSelected ? null : rec));
+      netByKey.set(key, rec);
+      netRecords.push(rec);
+      netList.appendChild(row);
+
+      const sameKind = netRecords.filter((r) => isXhr(r) === isXhr(rec));
+      if (sameKind.length > (isXhr(rec) ? NET_MAX.xhr : NET_MAX.other)) {
+        const oldest = sameKind[0];
+        forgetNetRecords((r) => r === oldest);
+      }
+      return rec;
+    }
+
+    function drawNetRow(rec) {
+      const [text, bad] = netStatus(rec);
+      const status = rec.row.children[2];
+      status.textContent = text;
+      status.classList.toggle("bad", bad);
+      rec.row.children[3].textContent = netTime(rec);
+    }
+
+    window.onNetworkUpdates = function (updates) {
+      if (!netOpen) return;
+      const atEnd = netList.scrollHeight - netList.scrollTop - netList.clientHeight < 40;
+      const changed = new Set();
+      for (const u of updates) {
+        let rec = netByKey.get(netKey(u.tab, u.session, u.id));
+        if (u.step === "sent") rec = addNetRecord(u);
+        else if (!rec) continue;
+        else if (u.step === "answered") {
+          Object.assign(rec, { status: u.status, statusText: u.statusText, mime: u.mime, resHeaders: u.headers, cached: u.cached });
+        } else {
+          rec.end = u.at;
+          if (u.step === "finished") rec.bytes = u.bytes;
+          else Object.assign(rec, { error: u.error, canceled: u.canceled });
+        }
+        changed.add(rec);
+      }
+      changed.forEach(drawNetRow);
+      filterNetList();
+      if (atEnd) netList.scrollTop = netList.scrollHeight;
+      if (changed.has(netSelected)) drawNetDetail();
+    };
+
+    // A new page starts a new list. Its own first requests can arrive before this call.
+    window.onNetworkPageChanged = function (tab, url) {
+      if (!netOpen || netEl("keep").checked) return;
+      const bare = (u) => u.split("#")[0];
+      const page = netRecords.findLast((r) => r.tab === tab && !r.session && r.kind === "Document" && bare(r.url) === bare(url));
+      const loader = page && page.loader;
+      removeNetRecords((r) => r.tab === tab && !(loader && r.loader === loader));
+    };
+
+    function filterNetList() {
+      const words = netEl("filter").value.trim().toLowerCase().split(/\s+/);
+      const belongs = (r) => r.tab === netTab && (netKind === "all" || isXhr(r));
+      const anyInTab = netRecords.some(belongs);
+      let shown = 0;
+      let bytes = 0;
+      for (const rec of netRecords) {
+        const text = (rec.method + " " + rec.url).toLowerCase();
+        const show = belongs(rec) && words.every((w) => text.includes(w));
+        if (rec.row.hidden === show) rec.row.hidden = !show;
+        if (!show) continue;
+        shown++;
+        bytes += rec.bytes || 0;
+      }
+      const empty = netEl("empty");
+      empty.hidden = shown > 0;
+      empty.firstElementChild.textContent = anyInTab ? "No request matches this filter."
+        : netKind === "xhr" ? "XHR and fetch requests appear here as the page makes them. Reload to also see the ones made while it loads."
+        : "Requests appear here as the page makes them. Reload to also see the ones made while it loads.";
+      netEl("reload").hidden = anyInTab;
+      netEl("count").textContent = shown + (shown === 1 ? " request" : " requests") + (bytes ? ", " + netSize(bytes) : "");
+    }
+
+    function selectNetRecord(rec) {
+      if (netSelected) {
+        netSelected.row.removeAttribute("aria-current");
+        // Bodies can be large, so only the open one stays in memory.
+        delete netSelected.answer;
+      }
+      netSelected = rec;
+      netEl("detail").classList.toggle("open", !!rec);
+      if (!rec) {
+        netEl("content").replaceChildren();
+        return;
+      }
+      rec.row.setAttribute("aria-current", "true");
+      drawNetDetail();
+      netEl("content").scrollTop = 0;
+      rec.row.scrollIntoView({ block: "nearest" });
+    }
+
+    // Indents JSON without changing its numbers, which JSON.parse would round.
+    function indentJson(text) {
+      try {
+        JSON.parse(text);
+      } catch (_) {
+        return text;
+      }
+      let out = "";
+      let depth = 0;
+      const line = () => "\n" + "  ".repeat(depth);
+      for (const [token] of text.matchAll(/"(?:[^"\\]|\\.)*"|[{[]\s*[}\]]|[{}[\],:]|[^\s{}[\],:"]+/g)) {
+        if (token === "{" || token === "[") { depth++; out += token + line(); }
+        else if (token === "}" || token === "]") { depth--; out += line() + token; }
+        else if (token === ",") out += token + line();
+        else if (token === ":") out += ": ";
+        else out += /^[{[]/.test(token) ? token.replace(/\s+/, "") : token;
+      }
+      return out;
+    }
+
+    const netNote = (text) => Object.assign(document.createElement("p"), { className: "net-note", textContent: text });
+    const netPre = (text) => Object.assign(document.createElement("pre"), { textContent: indentJson(text) });
+    function netFields(title, entries) {
+      const dl = document.createElement("dl");
+      for (const [name, value] of entries) {
+        dl.append(Object.assign(document.createElement("dt"), { textContent: name }), Object.assign(document.createElement("dd"), { textContent: value }));
+      }
+      return [Object.assign(document.createElement("h3"), { textContent: title }), dl];
+    }
+
+    function netResponseNodes(rec) {
+      if (rec.error !== undefined) return [netNote(rec.canceled ? "The page canceled this request." : "No response. " + rec.error)];
+      if (rec.redirected) return [netNote("The site sent this request on to another address. See the next request.")];
+      if (rec.lost) return [netNote("Zivar keeps responses only for the tab in front. Reload the page to see this one again.")];
+      if (rec.end === undefined) return [netNote("Waiting for the response.")];
+      if (!rec.answer) {
+        rec.answer = { waiting: true };
+        sendIpc({ type: "get_network_body", tab: rec.tab, session: rec.session, id: rec.id });
+      }
+      const { waiting, missing, binary, cut, text } = rec.answer;
+      if (waiting) return [netNote("Loading the response.")];
+      if (missing) return [netNote("Zivar no longer has this response. It was empty, too large to keep, or from an earlier page.")];
+      if (binary) return [netNote("This response is a file" + (rec.mime ? " (" + rec.mime + ")" : "") + ", not text.")];
+      if (!text) return [netNote("The response is empty.")];
+      return cut ? [netNote("Only the start is shown, because the response is long."), netPre(text)] : [netPre(text)];
+    }
+
+    function netRequestNodes(rec) {
+      const nodes = [];
+      let query = [];
+      try { query = [...new URL(rec.url).searchParams]; } catch (_) {}
+      if (query.length) nodes.push(...netFields("Address parameters", query));
+      if (rec.body !== null) {
+        nodes.push(Object.assign(document.createElement("h3"), { textContent: "Sent data" }), netPre(rec.body));
+      } else if (rec.bodyMissing) {
+        nodes.push(netNote("The sent data is a file or too long to show."));
+      }
+      return nodes.length ? nodes : [netNote("This request sent no data.")];
+    }
+
+    function drawNetDetail() {
+      const rec = netSelected;
+      const [status, bad] = netStatus(rec);
+      netEl("url").textContent = rec.method + " " + rec.url;
+      const facts = [
+        status + (rec.statusText && status === String(rec.status) ? " " + rec.statusText : ""),
+        netTime(rec),
+        rec.cached ? "from cache" : rec.bytes ? netSize(rec.bytes) : "",
+        rec.mime || "",
+      ].filter(Boolean);
+      netEl("facts").textContent = facts.join(", ");
+      netEl("facts").classList.toggle("bad", bad);
+      for (const btn of netEl("views").querySelectorAll("[data-view]")) btn.setAttribute("aria-pressed", btn.dataset.view === netView);
+      netEl("content").replaceChildren(...(netView === "response" ? netResponseNodes(rec)
+        : netView === "request" ? netRequestNodes(rec)
+        : [...netFields("Response headers", Object.entries(rec.resHeaders)), ...netFields("Request headers", Object.entries(rec.headers))]));
+    }
+
+    window.onNetworkBody = function (tab, session, id, answer) {
+      const rec = netByKey.get(netKey(tab, session, id));
+      if (!rec || rec !== netSelected) return;
+      rec.answer = answer;
+      drawNetDetail();
+    };
+
+    // navigator.clipboard is missing here, because this page has no https address.
+    function copyText(text) {
+      const box = document.createElement("textarea");
+      box.value = text;
+      box.style.cssText = "position:fixed;top:0;opacity:0;user-select:text;";
+      document.body.appendChild(box);
+      box.select();
+      const ok = document.execCommand("copy");
+      box.remove();
+      window.onToast(ok ? "Copied" : "Could not copy");
+    }
+
+    onMenu("qt-network", toggleNetworkPanel);
+    on("net-close", toggleNetworkPanel);
+    on("net-clear", () => removeNetRecords((rec) => rec.tab === netTab));
+    on("net-reload", () => sendIpc({ type: "reload" }));
+    on("net-side", () => {
+      netLeft = !netLeft;
+      saveNetPanel();
+      syncOverlaySize();
+    });
+    on("net-back", () => selectNetRecord(null));
+    on("net-copy-url", () => copyText(netSelected.url));
+    on("net-copy", () => {
+      const lines = (headers) => Object.entries(headers).map(([k, v]) => k + ": " + v).join("\n");
+      copyText(netView === "headers" ? lines(netSelected.resHeaders) + "\n\n" + lines(netSelected.headers)
+        : netView === "request" && netSelected.body !== null ? netSelected.body
+        : netView === "response" && netSelected.answer && netSelected.answer.text ? netSelected.answer.text
+        : netEl("content").innerText);
+    });
+    netEl("filter").addEventListener("input", filterNetList);
+    for (const btn of netEl("kinds").children) {
+      btn.addEventListener("click", () => {
+        netKind = btn.dataset.kind;
+        for (const b of netEl("kinds").children) b.setAttribute("aria-pressed", b === btn);
+        filterNetList();
+      });
+    }
+    for (const btn of netEl("views").querySelectorAll("[data-view]")) {
+      btn.addEventListener("click", () => {
+        netView = btn.dataset.view;
+        drawNetDetail();
+        netEl("content").scrollTop = 0;
+      });
+    }
+    netPanel.addEventListener("keydown", (e) => {
+      if (!netSelected || e.target.closest("input, #net-content")) return;
+      if (e.key === "Escape") {
+        netSelected.row.focus();
+        selectNetRecord(null);
+      } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const shown = netRecords.filter((r) => !r.row.hidden);
+        const next = shown[shown.indexOf(netSelected) + (e.key === "ArrowDown" ? 1 : -1)];
+        if (!next) return;
+        selectNetRecord(next);
+        next.row.focus();
+      }
+    });
+    netEl("resize").addEventListener("pointerdown", (e) => {
+      const grip = e.currentTarget;
+      grip.setPointerCapture(e.pointerId);
+      grip.classList.add("dragging");
+      let frame = 0;
+      const start = netPanel.getBoundingClientRect();
+      const move = (ev) => {
+        netWidth = Math.max(280, Math.round(netLeft ? ev.clientX - start.left : start.right - ev.clientX));
+        // The page is laid out again on every step, so take one step per frame.
+        frame = frame || requestAnimationFrame(() => {
+          frame = 0;
+          syncOverlaySize();
+        });
+      };
+      const end = () => {
+        grip.classList.remove("dragging");
+        grip.removeEventListener("pointermove", move);
+        netWidth = netPanel.offsetWidth;
+        saveNetPanel();
+      };
+      grip.addEventListener("pointermove", move);
+      grip.addEventListener("lostpointercapture", end, { once: true });
+    });
+
     // Omnibox & Autocomplete (Full Keyboard Navigation)
     let acItems = [];
     let acIndex = -1;
@@ -3133,6 +3904,7 @@
         { label: "Toggle AdBlocker", badge: "Privacy", run: () => sendIpc({ type: "toggle_adblock" }) },
         { label: "Toggle Web Notifications Permission", badge: "Site", run: () => sendIpc({ type: "toggle_notifications" }) },
         { label: "Toggle Developer Tools (F12)", badge: "Dev", run: () => sendIpc({ type: "toggle_devtools" }) },
+        ...(NET_SUPPORTED ? [{ label: "Toggle Network Panel: XHR & Fetch (Ctrl+Shift+E)", badge: "Dev", run: () => toggleNetworkPanel() }] : []),
         { label: "Viewport: Mobile (390×844)", badge: "Dev", run: () => sendIpc({ type: "set_viewport", preset: "mobile" }) },
         { label: "Viewport: Tablet (768×1024)", badge: "Dev", run: () => sendIpc({ type: "set_viewport", preset: "tablet" }) },
         { label: "Viewport: Desktop (Full)", badge: "Dev", run: () => sendIpc({ type: "set_viewport", preset: "desktop" }) },
@@ -4671,6 +5443,7 @@
         else if (currentPanel === "history") renderHistoryList(document.getElementById("history-list"));
       }
       renderBookmarkBar();
+      syncNetTab();
       syncOverlaySize();
     };
 
@@ -4687,6 +5460,9 @@
       } else if (mod && e.shiftKey && (code === "KeyB" || k === "b")) {
         e.preventDefault();
         sendIpc({ type: "toggle_bookmarks_bar" });
+      } else if (mod && e.shiftKey && !e.altKey && (code === "KeyE" || k === "e")) {
+        e.preventDefault();
+        toggleNetworkPanel();
       } else if (mod && !e.altKey && (code === "KeyK" || k === "k")) {
         e.preventDefault();
         toggleCmdPalette();

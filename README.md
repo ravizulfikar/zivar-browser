@@ -52,7 +52,7 @@ Everything runs locally with zero telemetry — your bookmarks, containers, encr
 **Developer & API Studio**
 - **Postman-Style API Studio**: CORS-free HTTP client with saved **Collections**, auto-syncing **Params**, **Auth** (`Bearer`, `Basic`, `API Key`), **Headers**, **Body** (`JSON` + Beautify, **GraphQL** Query + Variables, `Raw`), **Code Generator** (`cURL`, `fetch()`, `Axios`), and tabbed responses (`Pretty`, `Raw`, `Headers`).
 - **Inspectors & Design Tools**: DOM Box-Model Inspector (Copy CSS Selector / XPath / Computed CSS), Interactive Crosshair Color Eyedropper, Font Inspector, CSS Layout Outlines, and Responsive Viewport Simulator (`Mobile`, `Tablet`, `Laptop`, `Desktop`).
-- **Network & Storage Debugging**: Live Console & `fetch()` Inspector, Fetch/XHR Header Injector & JSON Response Mock, Network Throttling Simulator (`Fast 3G`, `Slow 3G`, `Offline`), Userscripts/Custom CSS per domain, and Cookie & `localStorage` Editor.
+- **Network & Storage Debugging**: Network Panel beside the page that lists XHR/fetch requests with status, time, response, sent data, and headers (Windows), Live Console & `fetch()` Inspector, Fetch/XHR Header Injector & JSON Response Mock, Network Throttling Simulator (`Fast 3G`, `Slow 3G`, `Offline`), Userscripts/Custom CSS per domain, and Cookie & `localStorage` Editor.
 - **Offline Dev Utilities**: JWT Decoder, Base64/URL Codec, Unix Timestamp Converter, Regex Tester, SHA-256/512 Hash Generator, and JSON Diff.
 
 **Privacy & Security**
@@ -94,6 +94,7 @@ Download from the [latest release](https://github.com/ravizulfikar/zivar-browser
 | `F11` | Full Screen |
 | `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Zoom In / Out / Reset |
 | `F12` | Toggle Developer Tools |
+| `Ctrl + Shift + E` | Toggle Network Panel (Windows) |
 
 ## Build from Source
 

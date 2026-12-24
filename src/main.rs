@@ -3,6 +3,8 @@
 mod adblock;
 mod downloads;
 mod import;
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+mod network;
 mod storage;
 #[cfg(target_os = "windows")]
 mod tab_events;
@@ -68,6 +70,7 @@ const CONTENT_SHORTCUT_JS: &str = r#"
     if (mod && e.shiftKey && (code === 'KeyN' || k === 'n')) action = 'new_incognito';
     else if (mod && e.shiftKey && (code === 'KeyT' || k === 't')) action = 'reopen_closed';
     else if (mod && e.shiftKey && (code === 'KeyB' || k === 'b')) action = 'bookmarks_bar';
+    else if (mod && e.shiftKey && !e.altKey && (code === 'KeyE' || k === 'e')) action = 'network_panel';
     else if (mod && !e.altKey && (code === 'KeyK' || k === 'k')) action = 'command_palette';
     else if (mod && !e.shiftKey && !e.altKey && (code === 'KeyT' || k === 't')) action = 'new_tab';
     else if (mod && !e.shiftKey && !e.altKey && (code === 'KeyW' || k === 'w')) action = 'close_tab';
@@ -673,7 +676,14 @@ enum IpcCommand {
     ToggleVirtualPasskey,
     ToggleEcoRamMode,
     DeletePasskey { id: u32 },
-    SetChromeLayout { height: f64, full: bool, overlays: Vec<[f64; 4]> },
+    SetChromeLayout {
+        height: f64,
+        full: bool,
+        side: Option<SidePanel>,
+        overlays: Vec<[f64; 4]>,
+    },
+    SetNetworkPanel { open: bool, left: bool, width: f64 },
+    GetNetworkBody { tab: u32, session: String, id: String },
     MoveTab { id: u32, before: Option<u32> },
     Stop,
     DragWindow,
@@ -771,6 +781,11 @@ enum UserEvent {
     AudioPlaying(u32, bool),
     #[cfg(target_os = "windows")]
     ZoomChanged(u32, f64),
+    /// Requests of the watched tab wait in `network::take_updates`.
+    #[cfg(target_os = "windows")]
+    NetworkActivity,
+    #[cfg(target_os = "windows")]
+    NetworkBody { tab: u32, session: String, id: String, body: network::Body },
     MemoryTick,
 }
 
@@ -988,6 +1003,13 @@ fn normalize_url(input: &str, search_engine: &str) -> String {
 const MAX_OVERLAYS: usize = 4;
 const OVERLAY_RADIUS: f64 = 10.0;
 
+/// A panel of the browser UI beside the page. It takes room from the page.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+struct SidePanel {
+    left: bool,
+    width: f64,
+}
+
 /// How much of the window the browser UI covers, as reported by chrome.html (logical pixels).
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct ChromeLayout {
@@ -995,6 +1017,7 @@ struct ChromeLayout {
     height: f64,
     /// A full-page panel (settings, history, ...) covers the page.
     full: bool,
+    side: Option<SidePanel>,
     /// Open popups as `[x, y, width, height]`, drawn over the page without moving it.
     overlays: [Option<[f64; 4]>; MAX_OVERLAYS],
 }
@@ -1004,6 +1027,7 @@ impl ChromeLayout {
         Self {
             height,
             full: false,
+            side: None,
             overlays: [None; MAX_OVERLAYS],
         }
     }
@@ -1032,7 +1056,7 @@ impl ChromeLayout {
 
     /// Size the UI webview needs so that it holds the docked part and every popup.
     fn chrome_size(&self, docked: (f64, f64), win: (f64, f64)) -> (f64, f64) {
-        if self.full {
+        if self.full || self.side.is_some() {
             return win;
         }
         self.overlays
@@ -1041,6 +1065,22 @@ impl ChromeLayout {
             .fold(docked, |(w, h), [x, y, bw, bh]| {
                 (w.max(x + bw).min(win.0), h.max(y + bh).min(win.1))
             })
+    }
+
+    /// Where the side panel is, as `[x, y, width, height]`: under the toolbar, or beside it when
+    /// the toolbar is a column at the left.
+    fn side_box(&self, docked: (f64, f64), win: (f64, f64)) -> Option<[f64; 4]> {
+        let side = self.side?;
+        let (x, y) = if docked.1 < win.1 { (0.0, docked.1) } else { (docked.0, 0.0) };
+        let width = side.width.min(win.0 - x);
+        Some([if side.left { x } else { win.0 - width }, y, width, win.1 - y])
+    }
+
+    /// Takes the side panel off the space for pages, given as its left edge and width.
+    fn beside_panel(&self, x: f64, width: f64) -> (f64, f64) {
+        let Some(side) = self.side else { return (x, width) };
+        let taken = side.width.min(width - 1.0).max(0.0);
+        (if side.left { x + taken } else { x }, width - taken)
     }
 }
 
@@ -1091,30 +1131,31 @@ fn compute_rects(
             SIDEBAR_WIDTH
         };
         let chrome_r = rect(0.0, 0.0, sb_w, win_h);
-        let content_w = (win_w - sb_w).max(1.0);
+        let (content_x, content_w) = chrome.beside_panel(sb_w, (win_w - sb_w).max(1.0));
         if has_split {
             let half = (content_w / 2.0).max(1.0);
             (
                 chrome_r,
-                rect(sb_w, 0.0, half, win_h),
-                Some(rect(sb_w + half, 0.0, content_w - half, win_h)),
+                rect(content_x, 0.0, half, win_h),
+                Some(rect(content_x + half, 0.0, content_w - half, win_h)),
             )
         } else {
-            (chrome_r, clamp_viewport(sb_w, 0.0, content_w, win_h, viewport_preset), None)
+            (chrome_r, clamp_viewport(content_x, 0.0, content_w, win_h, viewport_preset), None)
         }
     } else {
         let chrome_h = chrome.docked_height(win_h);
         let chrome_r = rect(0.0, 0.0, win_w, chrome_h);
         let content_h = (win_h - chrome_h).max(1.0);
+        let (content_x, content_w) = chrome.beside_panel(0.0, win_w);
         if has_split {
-            let half = (win_w / 2.0).max(1.0);
+            let half = (content_w / 2.0).max(1.0);
             (
                 chrome_r,
-                rect(0.0, chrome_h, half, content_h),
-                Some(rect(half, chrome_h, win_w - half, content_h)),
+                rect(content_x, chrome_h, half, content_h),
+                Some(rect(content_x + half, chrome_h, content_w - half, content_h)),
             )
         } else {
-            (chrome_r, clamp_viewport(0.0, chrome_h, win_w, content_h, viewport_preset), None)
+            (chrome_r, clamp_viewport(content_x, chrome_h, content_w, content_h, viewport_preset), None)
         }
     }
 }
@@ -1125,11 +1166,12 @@ fn place_chrome(window: &Window, webview: &WebView, docked: Rect, chrome: Chrome
     let win = window.inner_size().to_logical::<f64>(scale);
     let docked = docked.size.to_logical::<f64>(scale);
     let docked = (docked.width, docked.height);
-    let (w, h) = chrome.chrome_size(docked, (win.width, win.height));
+    let win = (win.width, win.height);
+    let (w, h) = chrome.chrome_size(docked, win);
     let clip = !chrome.full && (w, h) != docked;
     // Clip before growing and unclip after shrinking, so the page is never covered for a frame.
     if clip {
-        clip_chrome(webview, scale, Some((docked, &chrome.overlays)));
+        clip_chrome(webview, scale, Some((docked, chrome.side_box(docked, win), &chrome.overlays)));
     }
     let _ = webview.set_bounds(rect(0.0, 0.0, w, h));
     if !clip {
@@ -1137,7 +1179,8 @@ fn place_chrome(window: &Window, webview: &WebView, docked: Rect, chrome: Chrome
     }
 }
 
-type ChromeClip<'a> = ((f64, f64), &'a [Option<[f64; 4]>]);
+/// The docked part, the side panel and the popups.
+type ChromeClip<'a> = ((f64, f64), Option<[f64; 4]>, &'a [Option<[f64; 4]>]);
 
 #[cfg(target_os = "windows")]
 fn clip_chrome(webview: &WebView, scale: f64, clip: Option<ChromeClip>) {
@@ -1155,8 +1198,13 @@ fn clip_chrome(webview: &WebView, scale: f64, clip: Option<ChromeClip>) {
         if webview.controller().ParentWindow(&mut hwnd).is_err() {
             return;
         }
-        let region = clip.map(|((w, h), overlays)| {
+        let region = clip.map(|((w, h), side, overlays)| {
             let region = CreateRectRgn(0, 0, px(w), px(h));
+            if let Some([x, y, sw, sh]) = side {
+                let panel = CreateRectRgn(px(x), px(y), px(x + sw), px(y + sh));
+                CombineRgn(Some(region), Some(region), Some(panel), RGN_OR);
+                let _ = DeleteObject(panel.into());
+            }
             for [x, y, bw, bh] in overlays.iter().flatten() {
                 let d = px(OVERLAY_RADIUS * 2.0);
                 // The right and bottom edges of a region are exclusive.
@@ -1714,6 +1762,7 @@ fn attach_windows_hotkeys(webview: &WebView, proxy: &EventLoopProxy<UserEvent>) 
                     (true, true, false, 0x4E) => Some("new_incognito"), // Ctrl+Shift+N
                     (true, true, false, 0x54) => Some("reopen_closed"), // Ctrl+Shift+T
                     (true, true, false, 0x42) => Some("bookmarks_bar"), // Ctrl+Shift+B
+                    (true, true, false, 0x45) => Some("network_panel"), // Ctrl+Shift+E
                     (true, false, false, 0x54) => Some("new_tab"),      // Ctrl+T
                     (true, false, false, 0x57 | 0x73) => Some("close_tab"), // Ctrl+W / Ctrl+F4
                     (true, false, false, 0x4C) => Some("focus_url"),    // Ctrl+L
@@ -2098,6 +2147,9 @@ fn main() -> wry::Result<()> {
         .unwrap_or_else(|| "Default".to_string());
     let mut next_userscript_id: u32 = data.userscripts.iter().map(|u| u.id).max().unwrap_or(0) + 1;
     let mut blocked_count: u64 = 0;
+    let mut network_open = false;
+    #[cfg(target_os = "windows")]
+    let mut network_monitor: Option<network::Monitor> = None;
 
     let first_tabs = if restore_session {
         data.session.clone()
@@ -2328,6 +2380,14 @@ fn main() -> wry::Result<()> {
                     }
                 }
                 UserEvent::PageLoading(id, loading) => {
+                    #[cfg(target_os = "windows")]
+                    if loading && network_monitor.as_ref().is_some_and(|m| m.tab == id) {
+                        let url = tabs.get(&id).and_then(|t| t.webview.url().ok());
+                        if let Ok(url) = serde_json::to_string(&url.unwrap_or_default()) {
+                            let _ = chrome_webview
+                                .evaluate_script(&format!("window.onNetworkPageChanged({id},{url});"));
+                        }
+                    }
                     blocked_count += adblock::take_blocked_requests();
                     if let Some(tab) = tabs.get_mut(&id) {
                         tab.loading = if tab.sleeping { false } else { loading };
@@ -2860,6 +2920,21 @@ fn main() -> wry::Result<()> {
                         }
                     }
                 }
+                #[cfg(target_os = "windows")]
+                UserEvent::NetworkActivity => {
+                    if let Ok(json) = serde_json::to_string(&network::take_updates()) {
+                        let _ = chrome_webview
+                            .evaluate_script(&format!("window.onNetworkUpdates({json});"));
+                    }
+                }
+                #[cfg(target_os = "windows")]
+                UserEvent::NetworkBody { tab, session, id, body } => {
+                    let reply = (tab, session, id, body);
+                    if let Ok(json) = serde_json::to_string(&reply) {
+                        let _ = chrome_webview
+                            .evaluate_script(&format!("window.onNetworkBody(...{json});"));
+                    }
+                }
                 UserEvent::ContentShortcut(action) => match action.as_str() {
                     "new_tab" => {
                         let _ = proxy.send_event(UserEvent::IpcMessage(IpcCommand::NewTab {
@@ -2878,6 +2953,9 @@ fn main() -> wry::Result<()> {
                     }
                     "bookmarks_bar" => {
                         let _ = proxy.send_event(UserEvent::IpcMessage(IpcCommand::ToggleBookmarksBar));
+                    }
+                    "network_panel" => {
+                        let _ = chrome_webview.evaluate_script("window.toggleNetworkPanel()");
                     }
                     "command_palette" => {
                         let _ = chrome_webview.focus();
@@ -5595,15 +5673,18 @@ fn main() -> wry::Result<()> {
                     IpcCommand::SetChromeLayout {
                         height,
                         full,
+                        side,
                         overlays,
                     } => {
                         let next = ChromeLayout {
                             full,
+                            side,
                             ..ChromeLayout::docked(height)
                         }
                         .with_overlays(&overlays);
                         let page_moves = next.docked_height(f64::MAX)
-                            != chrome_height.docked_height(f64::MAX);
+                            != chrome_height.docked_height(f64::MAX)
+                            || next.side != chrome_height.side;
                         chrome_height = next;
                         if page_moves {
                             apply_layout(
@@ -5630,6 +5711,21 @@ fn main() -> wry::Result<()> {
                             place_chrome(&window, &chrome_webview, chrome_r, chrome_height);
                         }
                     }
+                    IpcCommand::SetNetworkPanel { open, left, width } => {
+                        network_open = open;
+                        let settings = &mut data.settings;
+                        if (settings.network_panel_left, settings.network_panel_width) != (left, width) {
+                            settings.network_panel_left = left;
+                            settings.network_panel_width = width;
+                            storage::save_data(&data);
+                        }
+                    }
+                    #[cfg(target_os = "windows")]
+                    IpcCommand::GetNetworkBody { tab, session, id } => {
+                        network::request_body(network_monitor.as_ref(), tab, session, id, &proxy);
+                    }
+                    #[cfg(not(target_os = "windows"))]
+                    IpcCommand::GetNetworkBody { .. } => {}
                     IpcCommand::MoveTab { id, before } => {
                         move_tab(&mut tab_order, id, before);
                         tab_order.sort_by_key(|tid| !tabs.get(tid).is_some_and(|t| t.pinned));
@@ -5687,6 +5783,15 @@ fn main() -> wry::Result<()> {
             },
             _ => {}
         }
+
+        // The network panel shows the tab in front, however it got there.
+        #[cfg(target_os = "windows")]
+        {
+            let watched = tabs.get(&active_tab).filter(|t| network_open && !t.sleeping);
+            network::follow(&mut network_monitor, watched.map(|t| (t.id, &t.webview)), &proxy);
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = network_open;
     });
 }
 
@@ -5725,6 +5830,31 @@ mod tests {
     fn popups_do_not_move_the_page() {
         let menu = ChromeLayout::docked(84.0).with_overlays(&[[700.0, 80.0, 292.0, 400.0]]);
         assert_eq!(menu.docked_height(600.0), 84.0);
+    }
+
+    #[test]
+    fn side_panel_takes_room_from_the_page() {
+        let mut settings = storage::AppSettings::default();
+        let layout = |left| ChromeLayout {
+            side: Some(SidePanel { left, width: 300.0 }),
+            ..ChromeLayout::docked(84.0)
+        };
+        let win = (1000.0, 600.0);
+        let page = |settings: &storage::AppSettings, left| {
+            compute_rects(win.0, win.1, settings, layout(left), false, "desktop").1
+        };
+        assert_eq!(page(&settings, false), rect(0.0, 84.0, 700.0, 516.0));
+        assert_eq!(page(&settings, true), rect(300.0, 84.0, 700.0, 516.0));
+        let toolbar = (1000.0, 84.0);
+        assert_eq!(layout(false).side_box(toolbar, win), Some([700.0, 84.0, 300.0, 516.0]));
+        assert_eq!(layout(true).side_box(toolbar, win), Some([0.0, 84.0, 300.0, 516.0]));
+
+        settings.sidebar_mode = true;
+        assert_eq!(page(&settings, false), rect(260.0, 0.0, 440.0, 600.0));
+        assert_eq!(page(&settings, true), rect(560.0, 0.0, 440.0, 600.0));
+        let column = (260.0, 600.0);
+        assert_eq!(layout(false).side_box(column, win), Some([700.0, 0.0, 300.0, 600.0]));
+        assert_eq!(layout(true).side_box(column, win), Some([260.0, 0.0, 300.0, 600.0]));
     }
 
     #[test]
