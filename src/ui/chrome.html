@@ -3334,19 +3334,25 @@
     for (const id of ["m-network", "qt-network"]) document.getElementById(id).hidden = !NET_SUPPORTED;
 
     const netKey = (tab, session, id) => tab + "/" + session + "/" + id;
+    // The page asks for the script of a worker, but the worker's session gets the answer.
+    const findNetRecord = (tab, session, id) => netByKey.get(netKey(tab, session, id)) || netByKey.get(netKey(tab, "", id));
     const isXhr = (rec) => rec.kind === "XHR" || rec.kind === "Fetch";
     const netTime = (rec) => {
-      if (rec.end === undefined) return "";
-      const ms = (rec.end - rec.at) * 1000;
+      // The end is not reported while the page leaves the answer unread.
+      const end = rec.end ?? rec.answeredAt;
+      if (end === undefined) return "";
+      const ms = (end - rec.at) * 1000;
       return ms < 1000 ? Math.round(ms) + " ms" : (ms / 1000).toFixed(2) + " s";
     };
     const netSize = (n) => n < 1024 ? Math.round(n) + " B" : n < 1048576 ? (n / 1024).toFixed(1) + " KB" : (n / 1048576).toFixed(1) + " MB";
 
+    // The ad blocker answers 403 instead of the site, which a page may see as a CORS error.
+    const isNetBlocked = (rec) => rec.ad && (rec.status === 403 || (rec.error !== undefined && !rec.canceled));
+
     // The state of a request in one or two words, and whether it is bad news.
     function netStatus(rec) {
+      if (isNetBlocked(rec)) return ["blocked", false];
       if (rec.error !== undefined) return rec.canceled ? ["canceled", false] : ["failed", true];
-      // What the ad blocker answers instead of the site.
-      if (rec.status === 403 && rec.statusText === "Blocked") return ["blocked", false];
       if (rec.status) return [String(rec.status), rec.status >= 400];
       return [rec.lost ? "" : "pending", false];
     }
@@ -3431,7 +3437,7 @@
         before.key = key + "/" + before.at;
         netByKey.set(before.key, before);
       }
-      const rec = { ...u, key, name: u.url, host: "", resHeaders: {} };
+      const rec = { ...u, ad: u.ad && appState.settings.adblockEnabled, key, name: u.url, host: "", resHeaders: {} };
       try {
         const url = new URL(u.url);
         const path = url.pathname.replace(/\/$/, "");
@@ -3476,11 +3482,11 @@
       const atEnd = netList.scrollHeight - netList.scrollTop - netList.clientHeight < 40;
       const changed = new Set();
       for (const u of updates) {
-        let rec = netByKey.get(netKey(u.tab, u.session, u.id));
+        let rec = findNetRecord(u.tab, u.session, u.id);
         if (u.step === "sent") rec = addNetRecord(u);
         else if (!rec) continue;
         else if (u.step === "answered") {
-          Object.assign(rec, { status: u.status, statusText: u.statusText, mime: u.mime, resHeaders: u.headers, cached: u.cached });
+          Object.assign(rec, { answeredIn: u.session, status: u.status, statusText: u.statusText, mime: u.mime, resHeaders: u.headers, cached: u.cached, answeredAt: u.at });
         } else {
           rec.end = u.at;
           if (u.step === "finished") rec.bytes = u.bytes;
@@ -3575,13 +3581,14 @@
     }
 
     function netResponseNodes(rec) {
+      if (isNetBlocked(rec)) return [netNote("Zivar's ad blocker stopped this request.")];
       if (rec.error !== undefined) return [netNote(rec.canceled ? "The page canceled this request." : "No response. " + rec.error)];
       if (rec.redirected) return [netNote("The site sent this request on to another address. See the next request.")];
       if (rec.lost) return [netNote("Zivar keeps responses only for the tab in front. Reload the page to see this one again.")];
-      if (rec.end === undefined) return [netNote("Waiting for the response.")];
+      if (rec.end === undefined) return [netNote(rec.status ? "The site answered, but the page has not read the content, so there is nothing to show yet." : "Waiting for the response.")];
       if (!rec.answer) {
         rec.answer = { waiting: true };
-        sendIpc({ type: "get_network_body", tab: rec.tab, session: rec.session, id: rec.id });
+        sendIpc({ type: "get_network_body", tab: rec.tab, session: rec.answeredIn ?? rec.session, id: rec.id });
       }
       const { waiting, missing, binary, cut, text } = rec.answer;
       if (waiting) return [netNote("Loading the response.")];
@@ -3623,7 +3630,7 @@
     }
 
     window.onNetworkBody = function (tab, session, id, answer) {
-      const rec = netByKey.get(netKey(tab, session, id));
+      const rec = findNetRecord(tab, session, id);
       if (!rec || rec !== netSelected) return;
       rec.answer = answer;
       drawNetDetail();

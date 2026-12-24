@@ -1,6 +1,7 @@
 //! Watches the requests of one tab for the network panel, through the DevTools protocol.
 //! Nothing runs, and no request is kept, while the panel is closed.
 
+use crate::adblock;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -50,6 +51,8 @@ pub enum Step {
         body: Option<String>,
         /// There was a body, but it is a file or too long to pass on.
         body_missing: bool,
+        /// The ad blocker stops this request when it is on.
+        ad: bool,
         at: f64,
     },
     Answered {
@@ -59,6 +62,7 @@ pub enum Step {
         mime: String,
         headers: Headers,
         cached: bool,
+        at: f64,
     },
     Finished { at: f64, bytes: f64 },
     Failed { at: f64, error: String, canceled: bool },
@@ -70,6 +74,9 @@ struct RequestWillBeSent {
     request_id: String,
     #[serde(default)]
     loader_id: String,
+    /// The address of the page or iframe that asked.
+    #[serde(rename = "documentURL", default)]
+    document_url: String,
     #[serde(rename = "type", default)]
     kind: String,
     request: Request,
@@ -95,6 +102,7 @@ struct ResponseReceived {
     request_id: String,
     #[serde(rename = "type", default)]
     kind: String,
+    timestamp: f64,
     response: Response,
 }
 
@@ -142,7 +150,7 @@ struct CorsError {
     cors_error: String,
 }
 
-fn answered(kind: String, response: Response) -> Step {
+fn answered(kind: String, at: f64, response: Response) -> Step {
     Step::Answered {
         kind,
         status: response.status,
@@ -150,6 +158,7 @@ fn answered(kind: String, response: Response) -> Step {
         mime: response.mime_type,
         headers: response.headers,
         cached: response.from_disk_cache,
+        at,
     }
 }
 
@@ -166,10 +175,12 @@ fn read_event(event: &str, json: &str) -> Option<(String, Vec<Step>)> {
             // A redirect reuses the id, and its answer arrives only with the next request.
             if let Some(response) = e.redirect_response {
                 let bytes = response.encoded_data_length;
-                steps.push(answered(e.kind.clone(), response));
+                steps.push(answered(e.kind.clone(), e.timestamp, response));
                 steps.push(Step::Finished { at: e.timestamp, bytes });
             }
+            let is_document = e.kind == "Document";
             steps.push(Step::Sent {
+                ad: adblock::should_block_request(&e.request.url, &e.document_url, is_document),
                 loader: e.loader_id,
                 kind: e.kind,
                 method: e.request.method,
@@ -183,7 +194,7 @@ fn read_event(event: &str, json: &str) -> Option<(String, Vec<Step>)> {
         }
         "Network.responseReceived" => {
             let e: ResponseReceived = serde_json::from_str(json).ok()?;
-            Some((e.request_id, vec![answered(e.kind, e.response)]))
+            Some((e.request_id, vec![answered(e.kind, e.timestamp, e.response)]))
         }
         "Network.loadingFinished" => {
             let e: LoadingFinished = serde_json::from_str(json).ok()?;
@@ -444,17 +455,18 @@ mod tests {
         )
         .unwrap();
         assert_eq!(id, "7.1");
-        let [Step::Sent { loader, kind, method, url, headers, body, body_missing, at }] = &steps[..]
+        let [Step::Sent { loader, kind, method, url, headers, body, body_missing, at, ad }] = &steps[..]
         else {
             panic!("{steps:?}");
         };
         assert_eq!((loader.as_str(), kind.as_str(), method.as_str()), ("L", "Fetch", "POST"));
         assert_eq!((url.as_str(), headers["X-A"].as_str()), ("https://a.id/api", "1"));
         assert_eq!((body.as_deref(), *body_missing, *at), (Some("{}"), false, 10.5));
+        assert!(!ad);
 
         let (_, steps) = read_event(
             "Network.responseReceived",
-            r#"{"requestId":"7.1","type":"Fetch","response":{"status":404,"statusText":"Not Found",
+            r#"{"requestId":"7.1","type":"Fetch","timestamp":10.9,"response":{"status":404,"statusText":"Not Found",
                 "mimeType":"application/json","headers":{},"fromDiskCache":true}}"#,
         )
         .unwrap();
@@ -500,6 +512,14 @@ mod tests {
             ),
             ("Blocked by CORS (MissingAllowOriginHeader)".to_string(), false)
         );
+    }
+
+    #[test]
+    fn requests_that_the_ad_blocker_stops_are_marked() {
+        let json = r#"{"requestId":"1","timestamp":1,"type":"Fetch","documentURL":"https://a.id/",
+            "request":{"url":"https://ad.doubleclick.net/x","method":"GET"}}"#;
+        let (_, steps) = read_event("Network.requestWillBeSent", json).unwrap();
+        assert!(matches!(&steps[..], [Step::Sent { ad: true, .. }]));
     }
 
     #[test]
