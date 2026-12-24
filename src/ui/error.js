@@ -376,10 +376,14 @@
   }
 
   function certificateActions(data, host) {
-    const canGoBack = history.length > 1;
-    const back = make("button", { className: "primary", textContent: canGoBack ? "Go back" : "Go to the new tab page" });
+    // A new tab can count one page too many until this one has finished loading.
+    const canGoBack = () => history.length > 1;
+    const back = make("button", { className: "primary" });
+    const label = () => { back.textContent = canGoBack() ? "Go back" : "Go to the new tab page"; };
+    label();
+    window.addEventListener("load", label);
     back.addEventListener("click", () => {
-      if (canGoBack) history.back();
+      if (canGoBack()) history.back();
       else location.href = "http://rustbrowser.newtab/";
     });
     const more = make("button", { textContent: "Details" });

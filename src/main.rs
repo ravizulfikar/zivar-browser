@@ -2548,6 +2548,10 @@ fn main() -> wry::Result<()> {
                         tab.loading = if tab.sleeping { false } else { loading };
                         if loading {
                             tab.error_page = false;
+                            // A reload that overtakes the crash page brings the page back without
+                            // a change of address, so `UrlChanged` alone would miss it.
+                            tab.crashed =
+                                tab.webview.url().is_ok_and(|url| error_page::is_crash_page(&url));
                         } else if tab.error_page || tab.crashed {
                             // The tab may have been made before the theme was changed.
                             let script = own_page_settings_script(&data.settings);
