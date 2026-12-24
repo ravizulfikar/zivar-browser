@@ -1,14 +1,20 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod adblock;
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+mod agent;
 mod downloads;
 mod error_page;
 mod import;
+mod mcp;
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+mod network;
 mod storage;
 #[cfg(target_os = "windows")]
 mod tab_events;
 mod vault;
 
+use agent::{Action, Destination};
 use downloads::DownloadEvent;
 use qrcode::render::svg;
 use qrcode::QrCode;
@@ -19,11 +25,12 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Instant;
 use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
-    window::{Fullscreen, Icon, ResizeDirection, Window, WindowBuilder},
+    window::{Fullscreen, Icon, ResizeDirection, UserAttentionType, Window, WindowBuilder},
 };
 #[cfg(target_os = "windows")]
 use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
@@ -69,6 +76,7 @@ const CONTENT_SHORTCUT_JS: &str = r#"
     if (mod && e.shiftKey && (code === 'KeyN' || k === 'n')) action = 'new_incognito';
     else if (mod && e.shiftKey && (code === 'KeyT' || k === 't')) action = 'reopen_closed';
     else if (mod && e.shiftKey && (code === 'KeyB' || k === 'b')) action = 'bookmarks_bar';
+    else if (mod && e.shiftKey && !e.altKey && (code === 'KeyE' || k === 'e')) action = 'network_panel';
     else if (mod && !e.altKey && (code === 'KeyK' || k === 'k')) action = 'command_palette';
     else if (mod && !e.shiftKey && !e.altKey && (code === 'KeyT' || k === 't')) action = 'new_tab';
     else if (mod && !e.shiftKey && !e.altKey && (code === 'KeyW' || k === 'w')) action = 'close_tab';
@@ -616,6 +624,7 @@ enum IpcCommand {
     PickColor,
     ToggleFontInspector,
     GenerateQr,
+    HashText { algo: String, text: String },
     CaptureScreenshot,
     InspectSiteStorage,
     SetSiteStorage { kind: String, key: String, value: String },
@@ -629,6 +638,7 @@ enum IpcCommand {
     AddContainer { name: String, color: String },
     DeleteContainer { name: String },
     ToggleBookmarksBar,
+    SetToolbarTools { tools: Vec<String> },
     DuplicateTab { id: u32 },
     CloseOtherTabs { id: u32 },
     MoveTabToWorkspace { id: u32, workspace: String },
@@ -674,8 +684,19 @@ enum IpcCommand {
     ToggleVirtualPasskey,
     ToggleEcoRamMode,
     DeletePasskey { id: u32 },
-    SetChromeLayout { height: f64, full: bool, overlays: Vec<[f64; 4]> },
+    SetChromeLayout {
+        height: f64,
+        full: bool,
+        side: Option<SidePanel>,
+        overlays: Vec<[f64; 4]>,
+    },
+    SetNetworkPanel { open: bool, left: bool, width: f64 },
+    GetNetworkBody { tab: u32, session: String, id: String },
     MoveTab { id: u32, before: Option<u32> },
+    ToggleAgentAccess,
+    AnswerAgent { session: u32, allow: bool },
+    StopAgent { session: u32 },
+    ShareTabWithAgent { id: u32, share: bool },
     Stop,
     DragWindow,
     ResizeTop,
@@ -758,6 +779,8 @@ enum UserEvent {
     AdBlocked,
     Download(DownloadEvent),
     ImportRead(Result<import::Imported, String>),
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    Agent(agent::Event),
     #[cfg(target_os = "windows")]
     NewWindow { opener: u32, url: String, background: bool, request: u32 },
     #[cfg(target_os = "windows")]
@@ -777,6 +800,11 @@ enum UserEvent {
     AudioPlaying(u32, bool),
     #[cfg(target_os = "windows")]
     ZoomChanged(u32, f64),
+    /// Requests of the watched tab wait in `network::take_updates`.
+    #[cfg(target_os = "windows")]
+    NetworkActivity,
+    #[cfg(target_os = "windows")]
+    NetworkBody { tab: u32, session: String, id: String, body: network::Body },
     MemoryTick,
 }
 
@@ -798,6 +826,8 @@ struct TabInfo {
     can_go_back: bool,
     can_go_forward: bool,
     audible: bool,
+    /// AI agents may use this tab.
+    agent: bool,
 }
 
 #[derive(Default)]
@@ -810,6 +840,7 @@ struct ExtraUiState {
     site_cookies: Vec<(String, String)>,
     net_throttle: String,
     last_media_tab_id: Option<u32>,
+    agents: agent::Agents,
 }
 
 #[derive(Serialize)]
@@ -850,6 +881,7 @@ struct BrowserState<'a> {
     site_cookies: &'a [(String, String)],
     viewport_preset: &'a str,
     blocked_count: u64,
+    agents: &'a agent::Agents,
 }
 
 struct Tab {
@@ -878,10 +910,33 @@ struct Tab {
     error_page: bool,
     /// The page crashed, and the crash page took its place. `url` is still the page's own.
     crashed: bool,
+    /// The website on which the person lets AI agents use this tab.
+    agent_site: Option<String>,
+    /// Until when the tab stays awake for an AI agent that uses it.
+    agent_until: Option<Instant>,
     webview: WebView,
 }
 
 impl Tab {
+    /// Whether AI agents may use the tab: their own ones, and shared ones on the shared site.
+    fn is_open_to_agents(&self) -> bool {
+        if self.container.as_deref() == Some(agent::CONTAINER) {
+            return true;
+        }
+        let Some(shared) = &self.agent_site else { return false };
+        // A sleeping tab shows about:blank but keeps its own address.
+        let url = if self.sleeping { Ok(self.url.clone()) } else { self.webview.url() };
+        url.is_ok_and(|url| agent::site_of(&url).as_ref() == Some(shared))
+    }
+
+    /// Ends the time that the tab stays awake for an AI agent.
+    fn rest_from_agent(&mut self) {
+        if self.agent_until.take().is_some() {
+            #[cfg(target_os = "windows")]
+            agent::stay_awake(&self.webview, false);
+        }
+    }
+
     fn session(&self) -> storage::SessionTab {
         storage::SessionTab {
             url: self.url.clone(),
@@ -1007,6 +1062,13 @@ fn normalize_url(input: &str, search_engine: &str) -> String {
 const MAX_OVERLAYS: usize = 4;
 const OVERLAY_RADIUS: f64 = 10.0;
 
+/// A panel of the browser UI beside the page. It takes room from the page.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+struct SidePanel {
+    left: bool,
+    width: f64,
+}
+
 /// How much of the window the browser UI covers, as reported by chrome.html (logical pixels).
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct ChromeLayout {
@@ -1014,6 +1076,7 @@ struct ChromeLayout {
     height: f64,
     /// A full-page panel (settings, history, ...) covers the page.
     full: bool,
+    side: Option<SidePanel>,
     /// Open popups as `[x, y, width, height]`, drawn over the page without moving it.
     overlays: [Option<[f64; 4]>; MAX_OVERLAYS],
 }
@@ -1023,6 +1086,7 @@ impl ChromeLayout {
         Self {
             height,
             full: false,
+            side: None,
             overlays: [None; MAX_OVERLAYS],
         }
     }
@@ -1051,7 +1115,7 @@ impl ChromeLayout {
 
     /// Size the UI webview needs so that it holds the docked part and every popup.
     fn chrome_size(&self, docked: (f64, f64), win: (f64, f64)) -> (f64, f64) {
-        if self.full {
+        if self.full || self.side.is_some() {
             return win;
         }
         self.overlays
@@ -1060,6 +1124,22 @@ impl ChromeLayout {
             .fold(docked, |(w, h), [x, y, bw, bh]| {
                 (w.max(x + bw).min(win.0), h.max(y + bh).min(win.1))
             })
+    }
+
+    /// Where the side panel is, as `[x, y, width, height]`: under the toolbar, or beside it when
+    /// the toolbar is a column at the left.
+    fn side_box(&self, docked: (f64, f64), win: (f64, f64)) -> Option<[f64; 4]> {
+        let side = self.side?;
+        let (x, y) = if docked.1 < win.1 { (0.0, docked.1) } else { (docked.0, 0.0) };
+        let width = side.width.min(win.0 - x);
+        Some([if side.left { x } else { win.0 - width }, y, width, win.1 - y])
+    }
+
+    /// Takes the side panel off the space for pages, given as its left edge and width.
+    fn beside_panel(&self, x: f64, width: f64) -> (f64, f64) {
+        let Some(side) = self.side else { return (x, width) };
+        let taken = side.width.min(width - 1.0).max(0.0);
+        (if side.left { x + taken } else { x }, width - taken)
     }
 }
 
@@ -1110,45 +1190,68 @@ fn compute_rects(
             SIDEBAR_WIDTH
         };
         let chrome_r = rect(0.0, 0.0, sb_w, win_h);
-        let content_w = (win_w - sb_w).max(1.0);
+        let (content_x, content_w) = chrome.beside_panel(sb_w, (win_w - sb_w).max(1.0));
         if has_split {
             let half = (content_w / 2.0).max(1.0);
             (
                 chrome_r,
-                rect(sb_w, 0.0, half, win_h),
-                Some(rect(sb_w + half, 0.0, content_w - half, win_h)),
+                rect(content_x, 0.0, half, win_h),
+                Some(rect(content_x + half, 0.0, content_w - half, win_h)),
             )
         } else {
-            (chrome_r, clamp_viewport(sb_w, 0.0, content_w, win_h, viewport_preset), None)
+            (chrome_r, clamp_viewport(content_x, 0.0, content_w, win_h, viewport_preset), None)
         }
     } else {
         let chrome_h = chrome.docked_height(win_h);
         let chrome_r = rect(0.0, 0.0, win_w, chrome_h);
         let content_h = (win_h - chrome_h).max(1.0);
+        let (content_x, content_w) = chrome.beside_panel(0.0, win_w);
         if has_split {
-            let half = (win_w / 2.0).max(1.0);
+            let half = (content_w / 2.0).max(1.0);
             (
                 chrome_r,
-                rect(0.0, chrome_h, half, content_h),
-                Some(rect(half, chrome_h, win_w - half, content_h)),
+                rect(content_x, chrome_h, half, content_h),
+                Some(rect(content_x + half, chrome_h, content_w - half, content_h)),
             )
         } else {
-            (chrome_r, clamp_viewport(0.0, chrome_h, win_w, content_h, viewport_preset), None)
+            (chrome_r, clamp_viewport(content_x, chrome_h, content_w, content_h, viewport_preset), None)
         }
     }
+}
+
+/// The size to lay out for. A minimized window has almost none, and an AI agent may still use a
+/// page in it, so the last real size counts then.
+fn layout_size(window: &Window) -> LogicalSize<f64> {
+    thread_local!(static LAST: std::cell::Cell<Option<LogicalSize<f64>>> = const { std::cell::Cell::new(None) });
+    let size = window.inner_size().to_logical::<f64>(window.scale_factor());
+    if window.is_minimized() {
+        return LAST.get().unwrap_or(size);
+    }
+    LAST.set(Some(size));
+    size
+}
+
+fn hash_hex(algo: &str, text: &str) -> String {
+    use sha2::{Digest, Sha256, Sha512};
+    let bytes = match algo {
+        "SHA-512" => Sha512::digest(text).to_vec(),
+        _ => Sha256::digest(text).to_vec(),
+    };
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Sizes the UI webview, keeps it above the page and shows only its docked part and popups.
 fn place_chrome(window: &Window, webview: &WebView, docked: Rect, chrome: ChromeLayout) {
     let scale = window.scale_factor();
-    let win = window.inner_size().to_logical::<f64>(scale);
+    let win = layout_size(window);
     let docked = docked.size.to_logical::<f64>(scale);
     let docked = (docked.width, docked.height);
-    let (w, h) = chrome.chrome_size(docked, (win.width, win.height));
+    let win = (win.width, win.height);
+    let (w, h) = chrome.chrome_size(docked, win);
     let clip = !chrome.full && (w, h) != docked;
     // Clip before growing and unclip after shrinking, so the page is never covered for a frame.
     if clip {
-        clip_chrome(webview, scale, Some((docked, &chrome.overlays)));
+        clip_chrome(webview, scale, Some((docked, chrome.side_box(docked, win), &chrome.overlays)));
     }
     let _ = webview.set_bounds(rect(0.0, 0.0, w, h));
     if !clip {
@@ -1156,7 +1259,8 @@ fn place_chrome(window: &Window, webview: &WebView, docked: Rect, chrome: Chrome
     }
 }
 
-type ChromeClip<'a> = ((f64, f64), &'a [Option<[f64; 4]>]);
+/// The docked part, the side panel and the popups.
+type ChromeClip<'a> = ((f64, f64), Option<[f64; 4]>, &'a [Option<[f64; 4]>]);
 
 #[cfg(target_os = "windows")]
 fn clip_chrome(webview: &WebView, scale: f64, clip: Option<ChromeClip>) {
@@ -1174,8 +1278,13 @@ fn clip_chrome(webview: &WebView, scale: f64, clip: Option<ChromeClip>) {
         if webview.controller().ParentWindow(&mut hwnd).is_err() {
             return;
         }
-        let region = clip.map(|((w, h), overlays)| {
+        let region = clip.map(|((w, h), side, overlays)| {
             let region = CreateRectRgn(0, 0, px(w), px(h));
+            if let Some([x, y, sw, sh]) = side {
+                let panel = CreateRectRgn(px(x), px(y), px(x + sw), px(y + sh));
+                CombineRgn(Some(region), Some(region), Some(panel), RGN_OR);
+                let _ = DeleteObject(panel.into());
+            }
             for [x, y, bw, bh] in overlays.iter().flatten() {
                 let d = px(OVERLAY_RADIUS * 2.0);
                 // The right and bottom edges of a region are exclusive.
@@ -1205,7 +1314,7 @@ fn clip_chrome(_webview: &WebView, _scale: f64, _clip: Option<ChromeClip>) {}
 
 /// Tells the UI the window size, which it cannot see from its own smaller webview.
 fn sync_window_state(window: &Window, chrome_webview: &WebView) {
-    let size = window.inner_size().to_logical::<f64>(window.scale_factor());
+    let size = layout_size(window);
     let _ = chrome_webview.evaluate_script(&format!(
         "if(window.onWindowState) window.onWindowState({{width:{},height:{},maximized:{}}});",
         size.width,
@@ -1268,7 +1377,7 @@ fn apply_layout(
     chrome: ChromeLayout,
     viewport_preset: &str,
 ) {
-    let size = window.inner_size().to_logical::<f64>(window.scale_factor());
+    let size = layout_size(window);
     let (chrome_r, left_r, right_r) = compute_rects(
         size.width,
         size.height,
@@ -1295,6 +1404,13 @@ fn apply_layout(
                 let _ = tab.webview.set_bounds(rr);
                 let _ = tab.webview.set_visible(true);
             }
+        } else if tab.agent_until.is_some() {
+            // Behind the tab in front, so an AI agent can use it while the person looks elsewhere.
+            // A hidden page would not draw, and clicks and screenshots would wait forever.
+            resume_webview(&tab.webview, settings.eco_ram_mode);
+            let _ = tab.webview.set_bounds(left_r);
+            send_to_back(&tab.webview);
+            let _ = tab.webview.set_visible(true);
         } else {
             let _ = tab.webview.set_visible(false);
             // Suspending would cut off the sound, leave the page half loaded, or keep a login
@@ -1308,6 +1424,25 @@ fn apply_layout(
     }
     set_webview_low_memory(chrome_webview);
 }
+
+/// Puts a tab below all other tabs, without moving or focusing it.
+#[cfg(target_os = "windows")]
+fn send_to_back(webview: &WebView) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        HWND_BOTTOM, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+    };
+    let mut hwnd = HWND::default();
+    unsafe {
+        if webview.controller().ParentWindow(&mut hwnd).is_ok() {
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+            let _ = SetWindowPos(hwnd, Some(HWND_BOTTOM), 0, 0, 0, 0, flags);
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn send_to_back(_webview: &WebView) {}
 
 /// Whether containers can share the normal tabs' WebView2 processes, each in its own profile.
 /// On a runtime without profile support wry ignores the profile name, which would mix the
@@ -1355,6 +1490,7 @@ fn create_tab(
     user_agent: &str,
     container_profile: Option<&str>,
     opener: Option<&Tab>,
+    focused: bool,
 ) -> wry::Result<Tab> {
     let title_proxy = proxy.clone();
     let nav_proxy = proxy.clone();
@@ -1392,6 +1528,7 @@ fn create_tab(
                 .unwrap()
         })
         .with_bounds(bounds)
+        .with_focused(focused)
         .with_hotkeys_zoom(true)
         .with_devtools(true)
         .with_initialization_script(&init_script)
@@ -1552,6 +1689,8 @@ fn create_tab(
         has_page: filled_by_opener,
         error_page: false,
         crashed: false,
+        agent_site: None,
+        agent_until: None,
         webview,
     })
 }
@@ -1751,6 +1890,7 @@ fn attach_windows_hotkeys(webview: &WebView, proxy: &EventLoopProxy<UserEvent>) 
                     (true, true, false, 0x4E) => Some("new_incognito"), // Ctrl+Shift+N
                     (true, true, false, 0x54) => Some("reopen_closed"), // Ctrl+Shift+T
                     (true, true, false, 0x42) => Some("bookmarks_bar"), // Ctrl+Shift+B
+                    (true, true, false, 0x45) => Some("network_panel"), // Ctrl+Shift+E
                     (true, false, false, 0x54) => Some("new_tab"),      // Ctrl+T
                     (true, false, false, 0x57 | 0x73) => Some("close_tab"), // Ctrl+W / Ctrl+F4
                     (true, false, false, 0x4C) => Some("focus_url"),    // Ctrl+L
@@ -1976,6 +2116,7 @@ fn sync_chrome_ui(
                 can_go_back: t.can_go_back,
                 can_go_forward: t.can_go_forward,
                 audible: t.audible,
+                agent: data.settings.agent_access && t.is_open_to_agents(),
             })
             .collect(),
         bookmarks: &data.bookmarks,
@@ -2017,6 +2158,7 @@ fn sync_chrome_ui(
         site_cookies: &extra.site_cookies,
         viewport_preset,
         blocked_count,
+        agents: &extra.agents,
     };
 
     if let Ok(json) = serde_json::to_string(&state) {
@@ -2026,6 +2168,11 @@ fn sync_chrome_ui(
 }
 
 fn main() -> wry::Result<()> {
+    // An AI agent starts Zivar like this to reach the window that is already open.
+    if std::env::args().nth(1).as_deref() == Some("--mcp") {
+        mcp::run();
+        return Ok(());
+    }
     let mut data = storage::load_data();
     let adblock_flag = Arc::new(AtomicBool::new(data.settings.adblock_enabled));
     NOTIFICATIONS_ENABLED.store(data.settings.notifications_enabled, Ordering::Relaxed);
@@ -2124,8 +2271,12 @@ fn main() -> wry::Result<()> {
     let mut dev_logs: Vec<DevLogEntry> = Vec::new();
     let mut extra_ui = ExtraUiState {
         net_throttle: "online".to_string(),
+        agents: agent::Agents::new(),
         ..ExtraUiState::default()
     };
+    if data.settings.agent_access && extra_ui.agents.supported {
+        extra_ui.agents.enable(true, &proxy);
+    }
     let mut next_mock_id: u32 = data.mock_rules.iter().map(|r| r.id).max().unwrap_or(0) + 1;
     let mut next_passkey_id: u32 = data.passkeys.iter().map(|p| p.id).max().unwrap_or(0) + 1;
     let mut active_workspace = data
@@ -2135,6 +2286,9 @@ fn main() -> wry::Result<()> {
         .unwrap_or_else(|| "Default".to_string());
     let mut next_userscript_id: u32 = data.userscripts.iter().map(|u| u.id).max().unwrap_or(0) + 1;
     let mut blocked_count: u64 = 0;
+    let mut network_open = false;
+    #[cfg(target_os = "windows")]
+    let mut network_monitor: Option<network::Monitor> = None;
 
     let first_tabs = if restore_session {
         data.session.clone()
@@ -2174,6 +2328,7 @@ fn main() -> wry::Result<()> {
             &data.settings.user_agent,
             profile.as_deref(),
             None,
+            true,
         ) {
             if is_active {
                 active_tab = id;
@@ -2268,6 +2423,19 @@ fn main() -> wry::Result<()> {
                 FULLSCREEN.store(fullscreen, Ordering::Relaxed);
                 window.set_fullscreen(fullscreen.then_some(Fullscreen::Borderless(None)));
                 relayout!();
+            };
+        }
+        // Takes back what AI agents may use once none is left.
+        macro_rules! after_agent_left {
+            () => {
+                if !extra_ui.agents.any_allowed() {
+                    for tab in tabs.values_mut() {
+                        tab.agent_site = None;
+                        tab.rest_from_agent();
+                    }
+                    relayout!();
+                }
+                sync!();
             };
         }
         macro_rules! save_downloads {
@@ -2367,6 +2535,14 @@ fn main() -> wry::Result<()> {
                     }
                 }
                 UserEvent::PageLoading(id, loading) => {
+                    #[cfg(target_os = "windows")]
+                    if loading && network_monitor.as_ref().is_some_and(|m| m.tab == id) {
+                        let url = tabs.get(&id).and_then(|t| t.webview.url().ok());
+                        if let Ok(url) = serde_json::to_string(&url.unwrap_or_default()) {
+                            let _ = chrome_webview
+                                .evaluate_script(&format!("window.onNetworkPageChanged({id},{url});"));
+                        }
+                    }
                     blocked_count += adblock::take_blocked_requests();
                     if let Some(tab) = tabs.get_mut(&id) {
                         tab.loading = if tab.sleeping { false } else { loading };
@@ -2734,6 +2910,16 @@ fn main() -> wry::Result<()> {
                         data.session = session;
                         storage::save_data(&data);
                     }
+                    let mut agent_rested = false;
+                    for tab in tabs.values_mut() {
+                        if tab.agent_until.is_some_and(|until| until < Instant::now()) {
+                            tab.rest_from_agent();
+                            agent_rested = true;
+                        }
+                    }
+                    if agent_rested {
+                        relayout!();
+                    }
                     if data.settings.eco_ram_mode {
                         let now = storage::now_secs();
                         let opener = tabs.get(&active_tab).and_then(|t| t.opener);
@@ -2742,6 +2928,9 @@ fn main() -> wry::Result<()> {
                             if is_visible {
                                 tab.last_active_at = now;
                                 set_webview_low_memory(&tab.webview);
+                            } else if tab.agent_until.is_some() {
+                                // An AI agent is using it.
+                                tab.last_active_at = now;
                             } else if Some(tid) == opener {
                                 // The active page may still need an answer from this one.
                                 tab.last_active_at = now;
@@ -2808,6 +2997,9 @@ fn main() -> wry::Result<()> {
                     } else {
                         (&mut normal_ctx, None)
                     };
+                    // A click by an AI agent must not take the person away from their page.
+                    let by_agent = opener != active_tab && source.agent_until.is_some();
+                    let background = background || by_agent;
                     let id = next_tab_id;
                     next_tab_id += 1;
                     let size = window.inner_size().to_logical::<f64>(window.scale_factor());
@@ -2833,6 +3025,7 @@ fn main() -> wry::Result<()> {
                         &data.settings.user_agent,
                         profile.as_deref(),
                         Some(source),
+                        !background,
                     );
                     let Ok(mut tab) = created else {
                         tab_events::finish_new_window(request, None);
@@ -2859,7 +3052,7 @@ fn main() -> wry::Result<()> {
                         active_tab = id;
                     }
                     relayout!();
-                    if let Some(tab) = tabs.get(&active_tab) {
+                    if let Some(tab) = tabs.get(&active_tab).filter(|_| !by_agent) {
                         let _ = tab.webview.focus();
                     }
                     sync!();
@@ -2882,6 +3075,189 @@ fn main() -> wry::Result<()> {
                         tab.can_go_forward = can_go_forward;
                         sync!();
                     }
+                }
+                UserEvent::Agent(agent::Event::Ask { session, name, answer }) => {
+                    if extra_ui.agents.ask(session, name, answer) {
+                        // The question is in this window, which may be behind the agent's own.
+                        window.request_user_attention(Some(UserAttentionType::Informational));
+                        sync!();
+                    }
+                }
+                UserEvent::Agent(agent::Event::Gone { session }) => {
+                    extra_ui.agents.forget(session);
+                    after_agent_left!();
+                }
+                UserEvent::Agent(agent::Event::Do { session, action, reply }) => {
+                    let open = |id: u32| {
+                        tabs.get(&id).filter(|t| t.is_open_to_agents()).ok_or(agent::Refusal::from(
+                            "You may not use this tab. It is closed, belongs to the person, or left \
+                             the website that was shared. list_tabs shows the tabs you may use.",
+                        ))
+                    };
+                    let answer: agent::Reply = if !extra_ui.agents.is_allowed(session) {
+                        Err(agent::Refusal::Stopped)
+                    } else {
+                        match action {
+                            Action::List => Ok(tab_order
+                                .iter()
+                                .filter_map(|id| tabs.get(id))
+                                .filter(|t| t.is_open_to_agents())
+                                .map(|t| {
+                                    serde_json::json!({
+                                        "tab": t.id, "title": t.title, "url": t.url,
+                                        "shared": t.agent_site.is_some(), "inFront": t.id == active_tab,
+                                    })
+                                })
+                                .collect()),
+                            Action::Open { url } => {
+                                let own = |t: &&Tab| t.container.as_deref() == Some(agent::CONTAINER);
+                                if tabs.values().filter(own).count() >= agent::MAX_TABS {
+                                    Err("Too many tabs are open. Close some with close_tab.".into())
+                                } else {
+                                    let (ctx, profile) = container_context(
+                                        agent::CONTAINER,
+                                        &mut normal_ctx,
+                                        &mut container_contexts,
+                                    );
+                                    let id = next_tab_id;
+                                    next_tab_id += 1;
+                                    let sz = layout_size(&window);
+                                    let (_, content, _) = compute_rects(
+                                        sz.width,
+                                        sz.height,
+                                        &data.settings,
+                                        chrome_height,
+                                        split_tab.is_some(),
+                                        &viewport_preset,
+                                    );
+                                    let created = create_tab(
+                                        id,
+                                        &url,
+                                        false,
+                                        &window,
+                                        content,
+                                        &proxy,
+                                        ctx,
+                                        &adblock_flag,
+                                        data.settings.force_dark_mode,
+                                        &next_download_id,
+                                        &data.settings.user_agent,
+                                        profile.as_deref(),
+                                        None,
+                                        false,
+                                    );
+                                    match created {
+                                        Ok(mut tab) => {
+                                            tab.workspace = active_workspace.clone();
+                                            tab.container = Some(agent::CONTAINER.to_string());
+                                            tab.container_color =
+                                                Some(agent::CONTAINER_COLOR.to_string());
+                                            tabs.insert(id, tab);
+                                            tab_order.push(id);
+                                            relayout!();
+                                            sync!();
+                                            Ok(id.into())
+                                        }
+                                        Err(e) => Err(agent::Refusal::Because(e.to_string())),
+                                    }
+                                }
+                            }
+                            Action::Use { tab: id } => match open(id).err() {
+                                Some(refusal) => Err(refusal),
+                                None => {
+                                    let mut woke = false;
+                                    if let Some(tab) = tabs.get_mut(&id) {
+                                        woke = tab.agent_until.is_none();
+                                        tab.agent_until = Some(Instant::now() + agent::REST_AFTER);
+                                        tab.last_active_at = storage::now_secs();
+                                    }
+                                    if woke {
+                                        relayout!();
+                                    }
+                                    let slept = tabs.get_mut(&id).filter(|t| t.sleeping).map(|tab| {
+                                        tab.sleeping = false;
+                                        tab.loading = true;
+                                        let _ = tab.webview.load_url(&tab.url);
+                                    });
+                                    if slept.is_some() {
+                                        sync!();
+                                    }
+                                    let tab = &tabs[&id];
+                                    #[cfg(target_os = "windows")]
+                                    if woke {
+                                        agent::stay_awake(&tab.webview, true);
+                                    }
+                                    Ok(serde_json::json!({
+                                        "title": tab.title, "url": tab.url, "loading": tab.loading,
+                                        "zoom": tab.zoom, "site": tab.agent_site,
+                                    }))
+                                }
+                            },
+                            Action::Go { tab: id, to } => match open(id) {
+                                Err(refusal) => Err(refusal),
+                                Ok(tab) => {
+                                    let leaves = |url: &str| {
+                                        tab.agent_site.is_some() && agent::site_of(url) != tab.agent_site
+                                    };
+                                    match to {
+                                        Destination::Address(url) if leaves(&url) => Err(
+                                            "This tab is shared only for the website it is on. Use \
+                                             open_tab for other websites."
+                                                .into(),
+                                        ),
+                                        to => {
+                                            if to != Destination::Back && to != Destination::Forward {
+                                                if let Some(tab) = tabs.get_mut(&id) {
+                                                    tab.loading = true;
+                                                }
+                                            }
+                                            let webview = &tabs[&id].webview;
+                                            match to {
+                                                Destination::Address(url) => {
+                                                    let _ = webview.load_url(&url);
+                                                }
+                                                Destination::Reload => {
+                                                    let _ = webview.reload();
+                                                }
+                                                #[cfg(target_os = "windows")]
+                                                Destination::Back => tab_events::go_back(webview),
+                                                #[cfg(target_os = "windows")]
+                                                Destination::Forward => tab_events::go_forward(webview),
+                                                #[cfg(not(target_os = "windows"))]
+                                                Destination::Back | Destination::Forward => {}
+                                            }
+                                            sync!();
+                                            Ok(serde_json::Value::Null)
+                                        }
+                                    }
+                                }
+                            },
+                            Action::Close { tab: id } => match open(id) {
+                                Err(refusal) => Err(refusal),
+                                Ok(tab) if tab.agent_site.is_some() || tab.pinned => {
+                                    Err("The person wants to keep this tab open.".into())
+                                }
+                                Ok(_) => {
+                                    send!(IpcCommand::CloseTab { id });
+                                    Ok(serde_json::Value::Null)
+                                }
+                            },
+                            Action::Call { tab: id, method, params } => match open(id) {
+                                Err(refusal) => Err(refusal),
+                                #[cfg(target_os = "windows")]
+                                Ok(tab) => {
+                                    agent::call_devtools(&tab.webview, method, &params, reply);
+                                    return;
+                                }
+                                #[cfg(not(target_os = "windows"))]
+                                Ok(_) => {
+                                    let _ = (method, params);
+                                    Err("Agents can use Zivar only on Windows for now.".into())
+                                }
+                            },
+                        }
+                    };
+                    let _ = reply.send(answer);
                 }
                 UserEvent::ImportRead(found) => {
                     let result = found.map(|found| import::merge(&mut data, found));
@@ -2928,6 +3304,21 @@ fn main() -> wry::Result<()> {
                         }
                     }
                 }
+                #[cfg(target_os = "windows")]
+                UserEvent::NetworkActivity => {
+                    if let Ok(json) = serde_json::to_string(&network::take_updates()) {
+                        let _ = chrome_webview
+                            .evaluate_script(&format!("window.onNetworkUpdates({json});"));
+                    }
+                }
+                #[cfg(target_os = "windows")]
+                UserEvent::NetworkBody { tab, session, id, body } => {
+                    let reply = (tab, session, id, body);
+                    if let Ok(json) = serde_json::to_string(&reply) {
+                        let _ = chrome_webview
+                            .evaluate_script(&format!("window.onNetworkBody(...{json});"));
+                    }
+                }
                 UserEvent::ContentShortcut(action) => match action.as_str() {
                     "new_tab" => {
                         let _ = proxy.send_event(UserEvent::IpcMessage(IpcCommand::NewTab {
@@ -2946,6 +3337,9 @@ fn main() -> wry::Result<()> {
                     }
                     "bookmarks_bar" => {
                         let _ = proxy.send_event(UserEvent::IpcMessage(IpcCommand::ToggleBookmarksBar));
+                    }
+                    "network_panel" => {
+                        let _ = chrome_webview.evaluate_script("window.toggleNetworkPanel()");
                     }
                     "command_palette" => {
                         let _ = chrome_webview.focus();
@@ -3115,6 +3509,7 @@ fn main() -> wry::Result<()> {
                             &data.settings.user_agent,
                             None,
                             None,
+                            true,
                         ) {
                             tab.workspace = active_workspace.clone();
                             tabs.insert(id, tab);
@@ -3258,6 +3653,7 @@ fn main() -> wry::Result<()> {
                                     &data.settings.user_agent,
                                     None,
                                     None,
+                                    true,
                                 ) {
                                     tab.workspace = active_workspace.clone();
                                     tabs.insert(new_id, tab);
@@ -3311,6 +3707,7 @@ fn main() -> wry::Result<()> {
                                 &data.settings.user_agent,
                                 profile.as_deref(),
                                 None,
+                                true,
                             ) {
                                 tab.workspace = active_workspace.clone();
                                 tab.container_color = closed.container.as_ref().and_then(|name| {
@@ -3595,6 +3992,7 @@ fn main() -> wry::Result<()> {
                                 &data.settings.user_agent,
                                 None,
                                 None,
+                                true,
                             ) {
                                 tab.workspace = active_workspace.clone();
                                 tabs.insert(new_id, tab);
@@ -4074,6 +4472,7 @@ fn main() -> wry::Result<()> {
                                     &data.settings.user_agent,
                                     None,
                                     None,
+                                    true,
                                 ) {
                                     tab.workspace = active_workspace.clone();
                                     tabs.insert(new_id, tab);
@@ -4138,6 +4537,7 @@ fn main() -> wry::Result<()> {
                                 &data.settings.user_agent,
                                 None,
                                 None,
+                                true,
                             ) {
                                 tab.workspace = active_workspace.clone();
                                 tabs.insert(new_id, tab);
@@ -4324,7 +4724,13 @@ fn main() -> wry::Result<()> {
     e.stopPropagation();
     const chosen = e.shiftKey ? curFg : curBg;
     const label = e.shiftKey ? 'Text' : 'Color';
-    try { navigator.clipboard.writeText(chosen); } catch (_) {}
+    // navigator.clipboard is missing on http pages.
+    addEventListener('copy', (c) => {
+      c.preventDefault();
+      c.stopImmediatePropagation();
+      c.clipboardData.setData('text/plain', chosen);
+    }, { capture: true, once: true });
+    document.execCommand('copy');
     cleanup();
     showToast(chosen, label);
   };
@@ -4386,7 +4792,13 @@ fn main() -> wry::Result<()> {
   const onClick = (e) => {
     e.preventDefault();
     e.stopPropagation();
-    try { navigator.clipboard.writeText(lastCss); } catch (_) {}
+    // navigator.clipboard is missing on http pages.
+    addEventListener('copy', (c) => {
+      c.preventDefault();
+      c.stopImmediatePropagation();
+      c.clipboardData.setData('text/plain', lastCss);
+    }, { capture: true, once: true });
+    document.execCommand('copy');
     cleanup();
     const t = document.createElement('div');
     t.style.cssText = 'position:fixed;bottom:18px;right:18px;z-index:2147483647;background:#19191c;color:#f1f1f4;border:1px solid #33b5e5;border-radius:8px;padding:9px 14px;font:12px Segoe UI,sans-serif;';
@@ -4424,6 +4836,13 @@ fn main() -> wry::Result<()> {
                                 }
                             }
                         }
+                    }
+                    IpcCommand::HashText { algo, text } => {
+                        let hex = hash_hex(&algo, &text);
+                        let _ = chrome_webview.evaluate_script(&format!(
+                            "window.onTextHashed({}, \"{hex}\");",
+                            serde_json::json!(algo)
+                        ));
                     }
                     IpcCommand::CaptureScreenshot => {
                         let pos = window.outer_position().unwrap_or_default();
@@ -4710,6 +5129,7 @@ fn main() -> wry::Result<()> {
                             &data.settings.user_agent,
                             profile.as_deref(),
                             None,
+                            true,
                         ) {
                             tab.workspace = active_workspace.clone();
                             tab.container = Some(container);
@@ -4800,6 +5220,24 @@ fn main() -> wry::Result<()> {
                             blocked_count,
                         );
                     }
+                    IpcCommand::SetToolbarTools { tools } => {
+                        data.settings.toolbar_tools = tools;
+                        storage::save_data(&data);
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
+                    }
                     IpcCommand::DuplicateTab { id } => {
                         if let Some(src) = tabs.get(&id) {
                             let url = src.url.clone();
@@ -4839,6 +5277,7 @@ fn main() -> wry::Result<()> {
                                 &data.settings.user_agent,
                                 profile.as_deref(),
                                 None,
+                                true,
                             ) {
                                 tab.workspace = ws;
                                 tab.container = ctr;
@@ -5408,7 +5847,13 @@ fn main() -> wry::Result<()> {
     e.preventDefault(); e.stopPropagation();
     if (!lastEl) return;
     const text = e.shiftKey ? getXPath(lastEl) : (e.altKey ? getComputedStyle(lastEl).cssText.slice(0, 600) : getSelector(lastEl));
-    try { navigator.clipboard.writeText(text); } catch (_) {}
+    // navigator.clipboard is missing on http pages.
+    addEventListener('copy', (c) => {
+      c.preventDefault();
+      c.stopImmediatePropagation();
+      c.clipboardData.setData('text/plain', text);
+    }, { capture: true, once: true });
+    document.execCommand('copy');
     hud.textContent = 'Copied: ' + text;
     setTimeout(stop, 850);
   };
@@ -5663,15 +6108,18 @@ fn main() -> wry::Result<()> {
                     IpcCommand::SetChromeLayout {
                         height,
                         full,
+                        side,
                         overlays,
                     } => {
                         let next = ChromeLayout {
                             full,
+                            side,
                             ..ChromeLayout::docked(height)
                         }
                         .with_overlays(&overlays);
                         let page_moves = next.docked_height(f64::MAX)
-                            != chrome_height.docked_height(f64::MAX);
+                            != chrome_height.docked_height(f64::MAX)
+                            || next.side != chrome_height.side;
                         chrome_height = next;
                         if page_moves {
                             apply_layout(
@@ -5698,6 +6146,21 @@ fn main() -> wry::Result<()> {
                             place_chrome(&window, &chrome_webview, chrome_r, chrome_height);
                         }
                     }
+                    IpcCommand::SetNetworkPanel { open, left, width } => {
+                        network_open = open;
+                        let settings = &mut data.settings;
+                        if (settings.network_panel_left, settings.network_panel_width) != (left, width) {
+                            settings.network_panel_left = left;
+                            settings.network_panel_width = width;
+                            storage::save_data(&data);
+                        }
+                    }
+                    #[cfg(target_os = "windows")]
+                    IpcCommand::GetNetworkBody { tab, session, id } => {
+                        network::request_body(network_monitor.as_ref(), tab, session, id, &proxy);
+                    }
+                    #[cfg(not(target_os = "windows"))]
+                    IpcCommand::GetNetworkBody { .. } => {}
                     IpcCommand::MoveTab { id, before } => {
                         move_tab(&mut tab_order, id, before);
                         tab_order.sort_by_key(|tid| !tabs.get(tid).is_some_and(|t| t.pinned));
@@ -5715,6 +6178,43 @@ fn main() -> wry::Result<()> {
                             &viewport_preset,
                             blocked_count,
                         );
+                    }
+                    IpcCommand::ToggleAgentAccess => {
+                        let on = !data.settings.agent_access && extra_ui.agents.supported;
+                        data.settings.agent_access = on;
+                        // Listed with the others, so the person can sign in to websites there.
+                        if on && !data.containers.iter().any(|c| c.name == agent::CONTAINER) {
+                            data.containers.push(storage::Container {
+                                name: agent::CONTAINER.to_string(),
+                                color: agent::CONTAINER_COLOR.to_string(),
+                            });
+                        }
+                        storage::save_data(&data);
+                        extra_ui.agents.enable(on, &proxy);
+                        after_agent_left!();
+                    }
+                    IpcCommand::AnswerAgent { session, allow } => {
+                        extra_ui.agents.decide(session, allow);
+                        sync!();
+                    }
+                    IpcCommand::StopAgent { session } => {
+                        extra_ui.agents.stop(session);
+                        after_agent_left!();
+                    }
+                    IpcCommand::ShareTabWithAgent { id, share } => {
+                        if let Some(tab) = tabs.get_mut(&id) {
+                            tab.agent_site = agent::site_of(&tab.url).filter(|_| share);
+                            if let Some(site) = &tab.agent_site {
+                                toast(
+                                    &chrome_webview,
+                                    &format!("AI agents can use this tab while it stays on {site}"),
+                                );
+                            } else {
+                                tab.rest_from_agent();
+                                relayout!();
+                            }
+                            sync!();
+                        }
                     }
                     IpcCommand::Stop => {
                         if let Some(tab) = tabs.get_mut(&active_tab) {
@@ -5755,12 +6255,27 @@ fn main() -> wry::Result<()> {
             },
             _ => {}
         }
+
+        // The network panel shows the tab in front, however it got there.
+        #[cfg(target_os = "windows")]
+        {
+            let watched = tabs.get(&active_tab).filter(|t| network_open && !t.sleeping);
+            network::follow(&mut network_monitor, watched.map(|t| (t.id, &t.webview)), &proxy);
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = network_open;
     });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hashes_match_known_values() {
+        assert!(hash_hex("SHA-256", "abc").starts_with("ba7816bf8f01cfea"));
+        assert!(hash_hex("SHA-512", "abc").starts_with("ddaf35a193617aba"));
+    }
 
     #[test]
     fn move_tab_reorders() {
@@ -5793,6 +6308,31 @@ mod tests {
     fn popups_do_not_move_the_page() {
         let menu = ChromeLayout::docked(84.0).with_overlays(&[[700.0, 80.0, 292.0, 400.0]]);
         assert_eq!(menu.docked_height(600.0), 84.0);
+    }
+
+    #[test]
+    fn side_panel_takes_room_from_the_page() {
+        let mut settings = storage::AppSettings::default();
+        let layout = |left| ChromeLayout {
+            side: Some(SidePanel { left, width: 300.0 }),
+            ..ChromeLayout::docked(84.0)
+        };
+        let win = (1000.0, 600.0);
+        let page = |settings: &storage::AppSettings, left| {
+            compute_rects(win.0, win.1, settings, layout(left), false, "desktop").1
+        };
+        assert_eq!(page(&settings, false), rect(0.0, 84.0, 700.0, 516.0));
+        assert_eq!(page(&settings, true), rect(300.0, 84.0, 700.0, 516.0));
+        let toolbar = (1000.0, 84.0);
+        assert_eq!(layout(false).side_box(toolbar, win), Some([700.0, 84.0, 300.0, 516.0]));
+        assert_eq!(layout(true).side_box(toolbar, win), Some([0.0, 84.0, 300.0, 516.0]));
+
+        settings.sidebar_mode = true;
+        assert_eq!(page(&settings, false), rect(260.0, 0.0, 440.0, 600.0));
+        assert_eq!(page(&settings, true), rect(560.0, 0.0, 440.0, 600.0));
+        let column = (260.0, 600.0);
+        assert_eq!(layout(false).side_box(column, win), Some([700.0, 0.0, 300.0, 600.0]));
+        assert_eq!(layout(true).side_box(column, win), Some([260.0, 0.0, 300.0, 600.0]));
     }
 
     #[test]

@@ -8,9 +8,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tao::event_loop::EventLoopProxy;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
-    CallDevToolsProtocolMethodCompletedHandler, ContentLoadingEventHandler, ContainsFullScreenElementChangedEventHandler,
-    HistoryChangedEventHandler, IsDocumentPlayingAudioChangedEventHandler,
-    NewWindowRequestedEventHandler, ProcessFailedEventHandler, ShowSaveAsUICompletedHandler, SourceChangedEventHandler,
+    CallDevToolsProtocolMethodCompletedHandler, ContainsFullScreenElementChangedEventHandler,
+    ContentLoadingEventHandler, HistoryChangedEventHandler,
+    IsDocumentPlayingAudioChangedEventHandler, NewWindowRequestedEventHandler,
+    ProcessFailedEventHandler, ShowSaveAsUICompletedHandler, SourceChangedEventHandler,
     WindowCloseRequestedEventHandler, ZoomFactorChangedEventHandler, take_pwstr,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_SHIFT};
