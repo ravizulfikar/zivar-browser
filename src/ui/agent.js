@@ -77,10 +77,18 @@
     return !parent || styleOf(parent).cursor !== "pointer";
   }
 
+  // The words of a label, without what is in the field that it holds.
+  function textAround(node, field) {
+    if (node === field) return "";
+    if (node.nodeType === 3) return node.data;
+    if (!node.contains(field)) return node.innerText || "";
+    return [...node.childNodes].map((child) => textAround(child, field)).join(" ");
+  }
+
   function nameOf(el) {
     const labelledBy = (el.getAttribute("aria-labelledby") || "").split(/\s+/).filter(Boolean)
       .map((id) => el.getRootNode().getElementById?.(id)?.textContent || "").join(" ");
-    const labels = el.labels ? [...el.labels].map((l) => l.innerText).join(" ") : "";
+    const labels = el.labels ? [...el.labels].map((l) => textAround(l, el)).join(" ") : "";
     const isButton = el.tagName === "INPUT" && ["button", "submit", "reset"].includes(el.type);
     const isField = ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName) || isEditable(el);
     const images = () => [...el.querySelectorAll("img[alt], svg[aria-label], svg title")]

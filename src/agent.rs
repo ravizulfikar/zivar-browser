@@ -462,12 +462,15 @@ impl Hands<'_> {
     fn screenshot(&self, tab: u32) -> Result<Vec<Value>, Refusal> {
         let page = self.ready(tab)?;
         let view = self.script(&page, "view", json!({}))?;
-        // One pixel of the picture is one unit of the positions that `click` takes.
+        // One pixel of the picture is one unit of the positions that `click` takes. The clip counts
+        // in units of the page without its zoom.
+        let zoomed = |side: &str| view[side].as_f64().unwrap_or(0.0) * page.zoom;
         let params = json!({
             "format": "jpeg",
             "quality": 70,
             "clip": {
-                "x": view["left"], "y": view["top"], "width": view["width"], "height": view["height"],
+                "x": zoomed("left"), "y": zoomed("top"),
+                "width": zoomed("width"), "height": zoomed("height"),
                 "scale": 1.0 / view["ratio"].as_f64().filter(|r| *r > 0.0).unwrap_or(1.0),
             },
         });
@@ -513,10 +516,9 @@ impl Hands<'_> {
     }
 
     fn mouse(&self, page: &Page, spot: &Value, kind: &str, count: u32) -> Reply {
-        let at = |axis: &str| spot[axis].as_f64().unwrap_or(0.0) * page.zoom;
         let pressed = kind == "mousePressed";
         let params = json!({
-            "type": kind, "x": at("x"), "y": at("y"),
+            "type": kind, "x": spot["x"], "y": spot["y"],
             "button": if count > 0 { "left" } else { "none" },
             "buttons": u32::from(pressed),
             "clickCount": count,

@@ -1198,10 +1198,22 @@ fn compute_rects(
     }
 }
 
+/// The size to lay out for. A minimized window has almost none, and an AI agent may still use a
+/// page in it, so the last real size counts then.
+fn layout_size(window: &Window) -> LogicalSize<f64> {
+    thread_local!(static LAST: std::cell::Cell<Option<LogicalSize<f64>>> = const { std::cell::Cell::new(None) });
+    let size = window.inner_size().to_logical::<f64>(window.scale_factor());
+    if window.is_minimized() {
+        return LAST.get().unwrap_or(size);
+    }
+    LAST.set(Some(size));
+    size
+}
+
 /// Sizes the UI webview, keeps it above the page and shows only its docked part and popups.
 fn place_chrome(window: &Window, webview: &WebView, docked: Rect, chrome: ChromeLayout) {
     let scale = window.scale_factor();
-    let win = window.inner_size().to_logical::<f64>(scale);
+    let win = layout_size(window);
     let docked = docked.size.to_logical::<f64>(scale);
     let docked = (docked.width, docked.height);
     let win = (win.width, win.height);
@@ -1272,7 +1284,7 @@ fn clip_chrome(_webview: &WebView, _scale: f64, _clip: Option<ChromeClip>) {}
 
 /// Tells the UI the window size, which it cannot see from its own smaller webview.
 fn sync_window_state(window: &Window, chrome_webview: &WebView) {
-    let size = window.inner_size().to_logical::<f64>(window.scale_factor());
+    let size = layout_size(window);
     let _ = chrome_webview.evaluate_script(&format!(
         "if(window.onWindowState) window.onWindowState({{width:{},height:{},maximized:{}}});",
         size.width,
@@ -1325,7 +1337,7 @@ fn apply_layout(
     chrome: ChromeLayout,
     viewport_preset: &str,
 ) {
-    let size = window.inner_size().to_logical::<f64>(window.scale_factor());
+    let size = layout_size(window);
     let (chrome_r, left_r, right_r) = compute_rects(
         size.width,
         size.height,
@@ -3030,7 +3042,7 @@ fn main() -> wry::Result<()> {
                                     );
                                     let id = next_tab_id;
                                     next_tab_id += 1;
-                                    let sz = window.inner_size().to_logical::<f64>(window.scale_factor());
+                                    let sz = layout_size(&window);
                                     let (_, content, _) = compute_rects(
                                         sz.width,
                                         sz.height,
