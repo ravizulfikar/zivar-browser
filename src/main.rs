@@ -2,6 +2,7 @@
 
 mod adblock;
 mod downloads;
+mod error_page;
 mod import;
 mod storage;
 #[cfg(target_os = "windows")]
@@ -714,6 +715,7 @@ enum ContentIpc {
     PasskeyUsed {
         credential_id: String,
     },
+    ErrorPage,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -755,6 +757,8 @@ enum UserEvent {
     #[cfg_attr(target_os = "windows", allow(dead_code))]
     OpenNewTab { opener: u32, url: String },
     AdBlocked,
+    /// One of Zivar's own error pages is on screen in this tab.
+    ErrorPageShown(u32),
     Download(DownloadEvent),
     ImportRead(Result<import::Imported, String>),
     #[cfg(target_os = "windows")]
@@ -763,6 +767,8 @@ enum UserEvent {
     PopupBlocked(String),
     #[cfg(target_os = "windows")]
     HistoryChanged { id: u32, can_go_back: bool, can_go_forward: bool },
+    #[cfg(target_os = "windows")]
+    PageCrashed(u32),
     #[cfg(target_os = "windows")]
     PageFullscreen(u32, bool),
     #[cfg(target_os = "windows")]
@@ -868,6 +874,10 @@ struct Tab {
     opener: Option<u32>,
     /// Whether a page ever loaded here. A tab made only to start a download never gets one.
     has_page: bool,
+    /// Shows an error page of Zivar instead of a website.
+    error_page: bool,
+    /// The page crashed, and the crash page took its place. `url` is still the page's own.
+    crashed: bool,
     webview: WebView,
 }
 
@@ -1202,17 +1212,27 @@ fn show_import_offer(chrome_webview: &WebView, offer: &import::ImportOffer) {
     }
 }
 
-/// Applies theme and search engine to the new tab page, including the ones already open.
-fn sync_newtab_settings(settings: &storage::AppSettings, tabs: &HashMap<u32, Tab>) {
+/// The theme and search engine as Zivar's own pages use them, safe to put into their markup.
+fn own_page_settings(settings: &storage::AppSettings) -> (String, String) {
     let clean = |s: &str| -> String { s.chars().filter(char::is_ascii_alphanumeric).collect() };
-    let (theme, search) = (clean(&settings.theme), clean(&settings.search_engine));
+    (clean(&settings.theme), clean(&settings.search_engine))
+}
+
+fn own_page_settings_script(settings: &storage::AppSettings) -> String {
+    let (theme, search) = own_page_settings(settings);
+    format!(
+        "Object.assign(document.documentElement.dataset, {{theme:'{theme}',search:'{search}'}});"
+    )
+}
+
+/// Applies theme and search engine to the new tab and error pages, including those already open.
+fn sync_newtab_settings(settings: &storage::AppSettings, tabs: &HashMap<u32, Tab>) {
+    let (theme, search) = own_page_settings(settings);
     if let Ok(mut attrs) = NEWTAB_ATTRS.write() {
         *attrs = format!("data-theme=\"{theme}\" data-search=\"{search}\"");
     }
-    let script = format!(
-        "Object.assign(document.documentElement.dataset, {{theme:'{theme}',search:'{search}'}});"
-    );
-    for tab in tabs.values().filter(|t| t.url == NEWTAB_URL) {
+    let script = own_page_settings_script(settings);
+    for tab in tabs.values().filter(|t| t.url == NEWTAB_URL || t.error_page) {
         let _ = tab.webview.evaluate_script(&script);
     }
 }
@@ -1333,7 +1353,9 @@ fn create_tab(
     let shortcut_proxy = proxy.clone();
     let ab_flag = Arc::clone(adblock_flag);
 
-    let mut init_script = String::from(CONTENT_SHORTCUT_JS);
+    // First, so that it can keep the original error page's script errors out of the dev log.
+    let mut init_script = error_page::script(&NEWTAB_ATTRS.read().map(|a| a.clone()).unwrap_or_default());
+    init_script.push_str(CONTENT_SHORTCUT_JS);
     init_script.push_str(DEV_INSPECTOR_JS);
     init_script.push_str(PASSKEY_BRIDGE_JS);
     if NOTIFICATIONS_ENABLED.load(Ordering::Relaxed) {
@@ -1347,9 +1369,13 @@ fn create_tab(
     }
 
     let mut builder = WebViewBuilder::new_with_web_context(web_context)
-        .with_custom_protocol("rustbrowser".into(), |_webview_id, _req| {
-            let attrs = NEWTAB_ATTRS.read().map(|a| a.clone()).unwrap_or_default();
-            let html = NEWTAB_HTML.replacen(NEWTAB_DEFAULT_ATTRS, &attrs, 1);
+        .with_custom_protocol("rustbrowser".into(), |_webview_id, req| {
+            let html = if error_page::is_crash_page(&req.uri().to_string()) {
+                error_page::CRASH_HTML.to_string()
+            } else {
+                let attrs = NEWTAB_ATTRS.read().map(|a| a.clone()).unwrap_or_default();
+                NEWTAB_HTML.replacen(NEWTAB_DEFAULT_ATTRS, &attrs, 1)
+            };
             Response::builder()
                 .status(StatusCode::OK)
                 .header("Content-Type", "text/html; charset=utf-8")
@@ -1416,6 +1442,12 @@ fn create_tab(
                     }
                     ContentIpc::PasskeyUsed { credential_id } => {
                         let _ = shortcut_proxy.send_event(UserEvent::PasskeyUsed(credential_id));
+                    }
+                    ContentIpc::ErrorPage => {
+                        // Websites can send messages too, but not from these addresses.
+                        if error_page::is_error_page(&req.uri().to_string()) {
+                            let _ = shortcut_proxy.send_event(UserEvent::ErrorPageShown(id));
+                        }
                     }
                 }
             }
@@ -1515,6 +1547,8 @@ fn create_tab(
         audible: false,
         opener: opener.map(|t| t.id),
         has_page: filled_by_opener,
+        error_page: false,
+        crashed: false,
         webview,
     })
 }
@@ -2281,7 +2315,7 @@ fn main() -> wry::Result<()> {
             Event::UserEvent(user_event) => match user_event {
                 UserEvent::TitleChanged(id, title) => {
                     if let Some(tab) = tabs.get_mut(&id) {
-                        if !tab.sleeping {
+                        if !tab.sleeping && !tab.crashed {
                             tab.title = if title.is_empty() {
                                 tab.url.clone()
                             } else {
@@ -2310,10 +2344,12 @@ fn main() -> wry::Result<()> {
                     }
                 }
                 UserEvent::UrlChanged { id, url, same_page } => {
+                    let crash_page = error_page::is_crash_page(&url);
                     let url = public_url(url);
                     if let Some(tab) = tabs.get_mut(&id) {
+                        tab.crashed = crash_page;
                         // A sleeping tab shows about:blank but keeps its own address.
-                        let real = url != "about:blank" || !tab.has_page;
+                        let real = !crash_page && (url != "about:blank" || !tab.has_page);
                         if !tab.sleeping && real {
                             tab.has_page = true;
                             tab.url = url.clone();
@@ -2331,7 +2367,10 @@ fn main() -> wry::Result<()> {
                     blocked_count += adblock::take_blocked_requests();
                     if let Some(tab) = tabs.get_mut(&id) {
                         tab.loading = if tab.sleeping { false } else { loading };
-                        if !loading && !tab.sleeping {
+                        if loading {
+                            tab.error_page = false;
+                        }
+                        if !loading && !tab.sleeping && !tab.crashed {
                             // An address that turned out to be a download leaves the page as it was.
                             if let Ok(url) = tab.webview.url().map(public_url) {
                                 if !url.is_empty() && url != "about:blank" {
@@ -2341,7 +2380,9 @@ fn main() -> wry::Result<()> {
                             if tab.title == "Loading..." {
                                 tab.title.clone_from(&tab.url);
                             }
-                            inject_matching_userscripts(tab, &data.userscripts);
+                            if !tab.error_page {
+                                inject_matching_userscripts(tab, &data.userscripts);
+                            }
                             // WebView2 counts every script run from here as a click by the person,
                             // which lets pop-ups through, so only send settings that are in use.
                             if !data.mock_rules.is_empty() || extra_ui.net_throttle != "online" {
@@ -2572,6 +2613,27 @@ fn main() -> wry::Result<()> {
                     if let Ok(msg_json) = serde_json::to_string(&msg) {
                         let script = format!("if(window.onToast) window.onToast({msg_json});");
                         let _ = chrome_webview.evaluate_script(&script);
+                    }
+                }
+                UserEvent::ErrorPageShown(id) => {
+                    if let Some(tab) = tabs.get_mut(&id) {
+                        tab.error_page = true;
+                        // The tab may have been made before the theme was changed.
+                        let _ = tab.webview.evaluate_script(&own_page_settings_script(&data.settings));
+                    }
+                }
+                #[cfg(target_os = "windows")]
+                UserEvent::PageCrashed(id) => {
+                    if let Some(tab) = tabs.get_mut(&id) {
+                        // When the crash page itself cannot run, trying again would never end.
+                        if !tab.sleeping && !tab.crashed {
+                            tab.crashed = true;
+                            tab.audible = false;
+                            if tab.title == "Loading..." {
+                                tab.title.clone_from(&tab.url);
+                            }
+                            let _ = tab.webview.load_url(&error_page::crash_url(&tab.url));
+                        }
                     }
                 }
                 UserEvent::AdBlocked => {
@@ -3297,7 +3359,11 @@ fn main() -> wry::Result<()> {
                     IpcCommand::Reload => {
                         if let Some(tab) = tabs.get_mut(&active_tab) {
                             tab.loading = tab.url != NEWTAB_URL;
-                            let _ = tab.webview.reload();
+                            if tab.crashed {
+                                let _ = tab.webview.load_url(&tab.url);
+                            } else {
+                                let _ = tab.webview.reload();
+                            }
                         }
                         sync_chrome_ui(
                             &chrome_webview,

@@ -10,7 +10,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     CallDevToolsProtocolMethodCompletedHandler, ContainsFullScreenElementChangedEventHandler,
     HistoryChangedEventHandler, IsDocumentPlayingAudioChangedEventHandler,
-    NewWindowRequestedEventHandler, ShowSaveAsUICompletedHandler, SourceChangedEventHandler,
+    NewWindowRequestedEventHandler, ProcessFailedEventHandler, ShowSaveAsUICompletedHandler, SourceChangedEventHandler,
     WindowCloseRequestedEventHandler, ZoomFactorChangedEventHandler, take_pwstr,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_SHIFT};
@@ -124,6 +124,20 @@ pub fn attach(webview: &WebView, id: u32, proxy: &EventLoopProxy<UserEvent>) {
         let _ = core.add_WindowCloseRequested(
             &WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
                 let _ = p.send_event(UserEvent::PageClosedItself(id));
+                Ok(())
+            })),
+            &mut token,
+        );
+
+        let p = proxy.clone();
+        let _ = core.add_ProcessFailed(
+            &ProcessFailedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+                args.ProcessFailedKind(&mut kind)?;
+                if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
+                    let _ = p.send_event(UserEvent::PageCrashed(id));
+                }
                 Ok(())
             })),
             &mut token,
