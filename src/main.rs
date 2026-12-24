@@ -618,6 +618,7 @@ enum IpcCommand {
     PickColor,
     ToggleFontInspector,
     GenerateQr,
+    HashText { algo: String, text: String },
     CaptureScreenshot,
     InspectSiteStorage,
     SetSiteStorage { kind: String, key: String, value: String },
@@ -631,6 +632,7 @@ enum IpcCommand {
     AddContainer { name: String, color: String },
     DeleteContainer { name: String },
     ToggleBookmarksBar,
+    SetToolbarTools { tools: Vec<String> },
     DuplicateTab { id: u32 },
     CloseOtherTabs { id: u32 },
     MoveTabToWorkspace { id: u32, workspace: String },
@@ -1158,6 +1160,15 @@ fn compute_rects(
             (chrome_r, clamp_viewport(content_x, chrome_h, content_w, content_h, viewport_preset), None)
         }
     }
+}
+
+fn hash_hex(algo: &str, text: &str) -> String {
+    use sha2::{Digest, Sha256, Sha512};
+    let bytes = match algo {
+        "SHA-512" => Sha512::digest(text).to_vec(),
+        _ => Sha256::digest(text).to_vec(),
+    };
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Sizes the UI webview, keeps it above the page and shows only its docked part and popups.
@@ -4334,7 +4345,13 @@ fn main() -> wry::Result<()> {
     e.stopPropagation();
     const chosen = e.shiftKey ? curFg : curBg;
     const label = e.shiftKey ? 'Text' : 'Color';
-    try { navigator.clipboard.writeText(chosen); } catch (_) {}
+    // navigator.clipboard is missing on http pages.
+    addEventListener('copy', (c) => {
+      c.preventDefault();
+      c.stopImmediatePropagation();
+      c.clipboardData.setData('text/plain', chosen);
+    }, { capture: true, once: true });
+    document.execCommand('copy');
     cleanup();
     showToast(chosen, label);
   };
@@ -4396,7 +4413,13 @@ fn main() -> wry::Result<()> {
   const onClick = (e) => {
     e.preventDefault();
     e.stopPropagation();
-    try { navigator.clipboard.writeText(lastCss); } catch (_) {}
+    // navigator.clipboard is missing on http pages.
+    addEventListener('copy', (c) => {
+      c.preventDefault();
+      c.stopImmediatePropagation();
+      c.clipboardData.setData('text/plain', lastCss);
+    }, { capture: true, once: true });
+    document.execCommand('copy');
     cleanup();
     const t = document.createElement('div');
     t.style.cssText = 'position:fixed;bottom:18px;right:18px;z-index:2147483647;background:#19191c;color:#f1f1f4;border:1px solid #33b5e5;border-radius:8px;padding:9px 14px;font:12px Segoe UI,sans-serif;';
@@ -4434,6 +4457,13 @@ fn main() -> wry::Result<()> {
                                 }
                             }
                         }
+                    }
+                    IpcCommand::HashText { algo, text } => {
+                        let hex = hash_hex(&algo, &text);
+                        let _ = chrome_webview.evaluate_script(&format!(
+                            "window.onTextHashed({}, \"{hex}\");",
+                            serde_json::json!(algo)
+                        ));
                     }
                     IpcCommand::CaptureScreenshot => {
                         let pos = window.outer_position().unwrap_or_default();
@@ -4794,6 +4824,24 @@ fn main() -> wry::Result<()> {
                     }
                     IpcCommand::ToggleBookmarksBar => {
                         data.settings.show_bookmarks_bar = !data.settings.show_bookmarks_bar;
+                        storage::save_data(&data);
+                        sync_chrome_ui(
+                            &chrome_webview,
+                            &tabs,
+                            &tab_order,
+                            active_tab,
+                            split_tab,
+                            &data,
+                            &downloads,
+                            &active_workspace,
+                            &dev_logs,
+                            &extra_ui,
+                            &viewport_preset,
+                            blocked_count,
+                        );
+                    }
+                    IpcCommand::SetToolbarTools { tools } => {
+                        data.settings.toolbar_tools = tools;
                         storage::save_data(&data);
                         sync_chrome_ui(
                             &chrome_webview,
@@ -5418,7 +5466,13 @@ fn main() -> wry::Result<()> {
     e.preventDefault(); e.stopPropagation();
     if (!lastEl) return;
     const text = e.shiftKey ? getXPath(lastEl) : (e.altKey ? getComputedStyle(lastEl).cssText.slice(0, 600) : getSelector(lastEl));
-    try { navigator.clipboard.writeText(text); } catch (_) {}
+    // navigator.clipboard is missing on http pages.
+    addEventListener('copy', (c) => {
+      c.preventDefault();
+      c.stopImmediatePropagation();
+      c.clipboardData.setData('text/plain', text);
+    }, { capture: true, once: true });
+    document.execCommand('copy');
     hud.textContent = 'Copied: ' + text;
     setTimeout(stop, 850);
   };
@@ -5798,6 +5852,12 @@ fn main() -> wry::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hashes_match_known_values() {
+        assert!(hash_hex("SHA-256", "abc").starts_with("ba7816bf8f01cfea"));
+        assert!(hash_hex("SHA-512", "abc").starts_with("ddaf35a193617aba"));
+    }
 
     #[test]
     fn move_tab_reorders() {
