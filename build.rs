@@ -4,6 +4,7 @@ use std::process::Command;
 
 fn main() {
     println!("cargo:rerun-if-changed=assets/icon.ico");
+    println!("cargo:rerun-if-changed=identity/app.manifest");
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
@@ -13,17 +14,18 @@ fn main() {
     let rc_file = out_dir.join("zivar_icon.rc");
     let res_obj = out_dir.join("zivar_icon.o");
 
-    let ico_abs = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap())
-        .join("assets")
-        .join("icon.ico");
-    let ico_escaped = ico_abs.to_string_lossy().replace('\\', "/");
+    let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+    let path = |p: PathBuf| p.to_string_lossy().replace('\\', "/");
+    let icon = path(root.join("assets").join("icon.ico"));
+    let manifest = path(root.join("identity").join("app.manifest"));
     let version = env::var("CARGO_PKG_VERSION").unwrap();
     let numbers = format!("{},0", version.replace('.', ","));
     // Task Manager shows FileDescription as the name of the app.
     let _ = std::fs::write(
         &rc_file,
         format!(
-            r#"1 ICON "{ico_escaped}"
+            r#"1 ICON "{icon}"
+1 24 "{manifest}"
 1 VERSIONINFO
 FILEVERSION {numbers}
 PRODUCTVERSION {numbers}

@@ -18,6 +18,7 @@ use windows_sys::Win32::System::Registry::{
 use windows_sys::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Programs, SHGetKnownFolderPath};
 use windows_sys::core::GUID;
 
+use crate::identity;
 use crate::text::Text;
 
 pub const WEBSITE: &str = "https://zivar.my.id";
@@ -100,6 +101,8 @@ pub fn install(desktop: bool, text: &Text, progress: &dyn Fn(u32)) -> Result<boo
     for folder in shortcuts {
         all_made &= folder.is_some_and(|f| create_shortcut(&f.join(SHORTCUT_NAME), &browser, &icon));
     }
+    let _ = identity::add(&dir);
+    progress(95);
     // Makes Explorer pick up a changed icon.
     let _ = hidden("ie4uinit.exe").arg("-show").status();
     progress(100);
@@ -111,6 +114,7 @@ pub fn install(desktop: bool, text: &Text, progress: &dyn Fn(u32)) -> Result<boo
 pub fn uninstall(text: &Text, progress: &dyn Fn(u32)) -> Result<(), String> {
     let dir = install_dir();
     close_browser(&dir.join(BROWSER_NAME));
+    identity::remove(&dir);
     progress(30);
 
     for name in [BROWSER_NAME, "WebView2Loader.dll", ICON_NAME, OLD_ICON_NAME, "uninstall.cmd"] {
@@ -166,7 +170,7 @@ fn is_locked(path: &Path) -> bool {
 }
 
 /// Writes next to the old file first, so a full disk cannot leave half a program behind.
-fn write_file(path: &Path, data: &[u8]) -> io::Result<()> {
+pub fn write_file(path: &Path, data: &[u8]) -> io::Result<()> {
     let mut partial = path.as_os_str().to_owned();
     partial.push(".new");
     let result = fs::write(&partial, data).and_then(|()| retry(|| fs::rename(&partial, path)));
@@ -251,7 +255,7 @@ fn known_folder(id: &GUID) -> Option<PathBuf> {
     }
 }
 
-fn hidden(program: &str) -> Command {
+pub fn hidden(program: &str) -> Command {
     let mut command = Command::new(program);
     command.creation_flags(CREATE_NO_WINDOW);
     command
