@@ -318,6 +318,27 @@
       background: var(--border);
     }
 
+    /* The pair keeps its shape while another tab is in front */
+    .tab.paired::before {
+      background: var(--hover);
+    }
+
+    .tab.paired:hover::before {
+      background: var(--press);
+    }
+
+    .tab.paired.join-next::before {
+      right: 0;
+      border-radius: 8px 0 0 8px;
+    }
+
+    .tab.paired.join-prev::before {
+      inset: 1px 2px 5px 0;
+      height: auto;
+      width: auto;
+      border-radius: 0 8px 8px 0;
+    }
+
     /* Which half of the window the tab has */
     .tab-side {
       display: none;
@@ -325,7 +346,8 @@
       color: var(--text-muted);
     }
 
-    .tab.split .tab-side {
+    .tab.split .tab-side,
+    .tab.paired .tab-side {
       display: inline-flex;
     }
 
@@ -2357,13 +2379,26 @@
       box-shadow: inset 2px 0 0 var(--accent);
     }
 
-    body.sidebar-mode .tab.join-next {
+    body.sidebar-mode .tab.join-next,
+    body.sidebar-mode .tab.join-next::before {
       border-radius: 8px 8px 0 0;
+    }
+
+    body.sidebar-mode .tab.join-prev,
+    body.sidebar-mode .tab.join-prev::before {
+      border-radius: 0 0 8px 8px;
     }
 
     body.sidebar-mode .tab.join-prev {
       margin-top: -2px;
-      border-radius: 0 0 8px 8px;
+    }
+
+    body.sidebar-mode .tab.paired::before {
+      inset: 0;
+    }
+
+    body.sidebar-mode .tab.pinned .tab-close {
+      display: inline-flex;
     }
 
     body.sidebar-mode .tab-actions {
@@ -2638,6 +2673,7 @@
       <button class="menu-item" role="menuitem" id="tm-pin"><span>Pin</span></button>
       <button class="menu-item" role="menuitem" id="tm-mute"><span>Mute</span></button>
       <button class="menu-item" role="menuitem" id="tm-sleep"><span>Sleep to save memory</span></button>
+      <button class="menu-item" role="menuitem" id="tm-split"><span>Show in split view</span></button>
       <button class="menu-item" role="menuitem" id="tm-agent"><span></span></button>
       <div id="tm-workspaces"></div>
       <div class="menu-sep"></div>
@@ -3309,6 +3345,7 @@
       setLabel("tm-pin", tab.pinned ? "Unpin" : "Pin");
       setLabel("tm-mute", tab.muted ? "Unmute" : "Mute");
       const isShown = tab.id === appState.activeTabId || tab.id === appState.splitTabId;
+      document.getElementById("tm-split").style.display = isShown ? "none" : "";
       document.getElementById("tm-sleep").style.display = isShown || tab.sleeping ? "none" : "";
       document.getElementById("tm-reload").style.display = tab.id === appState.activeTabId ? "" : "none";
       // An agent's own tabs are always open to it.
@@ -3789,6 +3826,7 @@
     onTabMenu("tm-pin", "toggle_pin_tab");
     onTabMenu("tm-mute", "toggle_mute_tab");
     onTabMenu("tm-sleep", "sleep_tab");
+    onTabMenu("tm-split", "split_with");
     onTabMenu("tm-dup", "duplicate_tab");
     onTabMenu("tm-close", "close_tab");
     onTabMenu("tm-close-others", "close_other_tabs");
@@ -5925,7 +5963,8 @@
         }
       }
       // The pages in split view stand in the same order as their tabs.
-      const split = shown.filter((t) => t.id === state.activeTabId || t.id === state.splitTabId);
+      const split = shown.filter((t) => (state.splitPair || []).includes(t.id));
+      const splitClass = state.splitTabId == null ? " paired" : " split";
       const joined = split.length === 2 && shown.indexOf(split[1]) === shown.indexOf(split[0]) + 1;
       let prev = null;
       for (const tab of shown) {
@@ -5942,7 +5981,7 @@
         prev = el;
 
         const side = split.length < 2 ? "" : tab === split[0] ? "left" : tab === split[1] ? "right" : "";
-        const cls = "tab" + (tab.id === state.activeTabId ? " active" : "") + (side ? " split" : "")
+        const cls = "tab" + (tab.id === state.activeTabId ? " active" : "") + (side ? splitClass : "")
           + (joined && side === "left" ? " join-next" : "") + (joined && side === "right" ? " join-prev" : "")
           + (tab.pinned ? " pinned" : "") + (tab.sleeping ? " sleeping" : "") + (drag && drag.moved && drag.el === el ? " dragging" : "");
         if (el.className !== cls) el.className = cls;
@@ -5974,7 +6013,6 @@
           soundEl.setAttribute("aria-label", soundEl.title);
         }
         el.children[3].classList.toggle("right", side === "right");
-        el.children[4].style.display = tab.pinned ? "none" : "";
       }
       updateTabDensity();
     }
