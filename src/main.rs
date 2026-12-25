@@ -602,6 +602,7 @@ enum IpcCommand {
     Zoom { delta: f64 },
     FindInPage { query: String, backwards: bool },
     ToggleSplit,
+    SplitWith { id: u32 },
     ToggleSidebar,
     ToggleSidebarCollapse,
     ToggleBookmark,
@@ -902,6 +903,8 @@ struct ExtraUiState {
     site_cookies: Vec<(String, String)>,
     net_throttle: String,
     last_media_tab_id: Option<u32>,
+    /// The two tabs of split view. They stay a pair while another tab is in front.
+    split_pair: Option<(u32, u32)>,
     agents: agent::Agents,
 }
 
@@ -922,6 +925,7 @@ struct PasskeySummary {
 struct BrowserState<'a> {
     active_tab_id: u32,
     split_tab_id: Option<u32>,
+    split_pair: Option<(u32, u32)>,
     always_on_top: bool,
     tabs: Vec<TabInfo>,
     bookmarks: &'a [storage::Bookmark],
@@ -1234,6 +1238,15 @@ fn comes_before(order: &[u32], first: u32, second: u32) -> bool {
 fn split_partner(shown: &[u32], active: u32) -> Option<u32> {
     let at = shown.iter().position(|t| *t == active)?;
     shown.get(at + 1).or_else(|| shown[..at].last()).copied()
+}
+
+/// The tab that shares split view with `tab`, if it is one of the pair.
+fn other_side(pair: Option<(u32, u32)>, tab: u32) -> Option<u32> {
+    match pair? {
+        (a, b) if a == tab => Some(b),
+        (a, b) if b == tab => Some(a),
+        _ => None,
+    }
 }
 
 fn viewport_dimensions(preset: &str) -> Option<(f64, f64)> {
@@ -2258,6 +2271,7 @@ fn sync_chrome_ui(
     let state = BrowserState {
         active_tab_id: active_tab,
         split_tab_id: split_tab,
+        split_pair: extra.split_pair,
         always_on_top: extra.always_on_top,
         tabs: tab_order
             .iter()
@@ -2587,6 +2601,22 @@ fn main() -> wry::Result<()> {
                     .collect::<Vec<u32>>()
             };
         }
+        // Puts a tab in front, with the other side of split view if it has one.
+        macro_rules! activate {
+            ($tab:expr) => {
+                active_tab = $tab;
+                split_tab = other_side(extra_ui.split_pair, active_tab);
+            };
+        }
+        // Ends split view if a tab that goes away was a side of it.
+        macro_rules! unsplit {
+            ($tab:expr) => {
+                if other_side(extra_ui.split_pair, $tab).is_some() {
+                    extra_ui.split_pair = None;
+                    split_tab = None;
+                }
+            };
+        }
         macro_rules! wake_tab {
             ($tab:expr) => {
                 if let Some(tab) = tabs.get_mut(&$tab) {
@@ -2689,8 +2719,7 @@ fn main() -> wry::Result<()> {
         macro_rules! follow_split {
             () => {
                 if let Some(other) = split_tab.filter(|_| !page_fullscreen) {
-                    split_tab = Some(active_tab);
-                    active_tab = other;
+                    activate!(other);
                     wake_tab!(other);
                     sync!();
                 }
@@ -3486,15 +3515,17 @@ fn main() -> wry::Result<()> {
                         .iter()
                         .position(|&t| t == opener)
                         .map_or(tab_order.len(), |i| i + 1);
+                    let partner = other_side(extra_ui.split_pair, opener);
                     let pinned_or_sibling = |id: &u32| {
-                        tabs.get(id).is_some_and(|t| t.pinned || t.opener == Some(opener))
+                        Some(*id) == partner
+                            || tabs.get(id).is_some_and(|t| t.pinned || t.opener == Some(opener))
                     };
                     let skip =
                         tab_order[after_opener..].iter().take_while(|t| pinned_or_sibling(t)).count();
                     tab_order.insert(after_opener + skip, id);
                     tabs.insert(id, tab);
                     if !background {
-                        active_tab = id;
+                        activate!(id);
                     }
                     relayout!();
                     if let Some(tab) = tabs.get(&active_tab).filter(|_| !by_agent) {
@@ -3730,10 +3761,7 @@ fn main() -> wry::Result<()> {
                 }
                 #[cfg(target_os = "windows")]
                 UserEvent::PageClosedItself(id) => {
-                    if let Some(tab) = tabs.get_mut(&id) {
-                        tab.pinned = false;
-                        send!(IpcCommand::CloseTab { id });
-                    }
+                    send!(IpcCommand::CloseTab { id });
                 }
                 #[cfg(target_os = "windows")]
                 UserEvent::AudioPlaying(id, playing) => {
@@ -3961,7 +3989,7 @@ fn main() -> wry::Result<()> {
                             tab.workspace = active_workspace.clone();
                             tabs.insert(id, tab);
                             tab_order.push(id);
-                            active_tab = id;
+                            activate!(id);
                             apply_layout(
                                 &window,
                                 &chrome_webview,
@@ -3995,9 +4023,6 @@ fn main() -> wry::Result<()> {
                     }
                     IpcCommand::SwitchTab { id } => {
                         if tabs.contains_key(&id) {
-                            if split_tab == Some(id) {
-                                split_tab = Some(active_tab);
-                            }
                             if id != active_tab && page_fullscreen {
                                 if let Some(old) = tabs.get(&active_tab) {
                                     let _ = old.webview.evaluate_script(
@@ -4007,8 +4032,11 @@ fn main() -> wry::Result<()> {
                                 page_fullscreen = false;
                                 update_fullscreen!();
                             }
-                            active_tab = id;
+                            activate!(id);
                             wake_tab!(active_tab);
+                            if let Some(other) = split_tab {
+                                wake_tab!(other);
+                            }
                             relayout!();
                             if let Some(tab) = tabs.get(&active_tab) {
                                 let _ = tab.webview.focus();
@@ -4035,9 +4063,6 @@ fn main() -> wry::Result<()> {
                         }
                     }
                     IpcCommand::CloseTab { id } => {
-                        if tabs.get(&id).is_some_and(|t| t.pinned) {
-                            return;
-                        }
                         if let Some(idx) = tab_order.iter().position(|&t| t == id) {
                             tab_order.remove(idx);
                             let mut opener = None;
@@ -4058,15 +4083,14 @@ fn main() -> wry::Result<()> {
                                     drop_tab!(removed);
                                 }
                             }
-                            if split_tab == Some(id) {
-                                split_tab = None;
-                            }
+                            // The other side of split view is on screen already, so it stays.
+                            let partner = split_tab.filter(|_| active_tab == id);
+                            unsplit!(id);
                             if active_tab == id && page_fullscreen {
                                 page_fullscreen = false;
                                 update_fullscreen!();
                             }
-                            // The other side of split view is on screen already, so it stays.
-                            let next = split_tab.filter(|_| active_tab == id).or_else(|| {
+                            let next = partner.or_else(|| {
                                 tab_after_closing(&tabs, &tab_order, idx, &active_workspace, opener)
                             });
                             if next.is_none() {
@@ -4100,13 +4124,10 @@ fn main() -> wry::Result<()> {
                                     tab.workspace = active_workspace.clone();
                                     tabs.insert(new_id, tab);
                                     tab_order.push(new_id);
-                                    active_tab = new_id;
+                                    activate!(new_id);
                                 }
                             } else if let Some(next) = next.filter(|_| active_tab == id) {
-                                active_tab = next;
-                                if split_tab == Some(next) {
-                                    split_tab = None;
-                                }
+                                activate!(next);
                                 // Wakes the tab if it sleeps, and shows it.
                                 send!(IpcCommand::SwitchTab { id: next });
                             }
@@ -4159,7 +4180,7 @@ fn main() -> wry::Result<()> {
                                 tab.container = closed.container;
                                 tabs.insert(id, tab);
                                 tab_order.push(id);
-                                active_tab = id;
+                                activate!(id);
                                 relayout!();
                                 sync!();
                             }
@@ -4408,11 +4429,30 @@ fn main() -> wry::Result<()> {
                             }
                         }
                     }
+                    IpcCommand::SplitWith { id } => {
+                        if id != active_tab && tabs.contains_key(&id) {
+                            // Next to the tab in use, on the side where it already is.
+                            let at = tab_order.iter().position(|&t| t == active_tab).unwrap_or(0);
+                            let before = if comes_before(&tab_order, id, active_tab) {
+                                Some(active_tab)
+                            } else {
+                                tab_order.get(at + 1).copied()
+                            };
+                            move_tab(&mut tab_order, id, before);
+                            tab_order.sort_by_key(|tid| !tabs.get(tid).is_some_and(|t| t.pinned));
+                            extra_ui.split_pair = Some((active_tab, id));
+                            activate!(active_tab);
+                            wake_tab!(id);
+                            relayout!();
+                            sync!();
+                        }
+                    }
                     IpcCommand::ToggleSplit => {
                         if split_tab.is_some() {
-                            split_tab = None;
+                            unsplit!(active_tab);
                         } else if let Some(other) = split_partner(&shown_tabs!(), active_tab) {
-                            split_tab = Some(other);
+                            extra_ui.split_pair = Some((active_tab, other));
+                            activate!(active_tab);
                             wake_tab!(other);
                         } else {
                             let new_id = next_tab_id;
@@ -4445,7 +4485,8 @@ fn main() -> wry::Result<()> {
                                 tab.workspace = active_workspace.clone();
                                 tabs.insert(new_id, tab);
                                 tab_order.push(new_id);
-                                split_tab = Some(new_id);
+                                extra_ui.split_pair = Some((active_tab, new_id));
+                                activate!(active_tab);
                             }
                         }
                         apply_layout(
@@ -4940,12 +4981,11 @@ fn main() -> wry::Result<()> {
                     IpcCommand::SwitchWorkspace { name } => {
                         if data.workspaces.contains(&name) {
                             active_workspace = name;
-                            split_tab = None;
                             if let Some(&first_id) = tab_order
                                 .iter()
                                 .find(|tid| tabs.get(tid).is_some_and(|t| t.workspace == active_workspace))
                             {
-                                active_tab = first_id;
+                                activate!(first_id);
                             } else {
                                 let new_id = next_tab_id;
                                 next_tab_id += 1;
@@ -4977,7 +5017,7 @@ fn main() -> wry::Result<()> {
                                     tab.workspace = active_workspace.clone();
                                     tabs.insert(new_id, tab);
                                     tab_order.push(new_id);
-                                    active_tab = new_id;
+                                    activate!(new_id);
                                 }
                             }
                             apply_layout(
@@ -5043,7 +5083,7 @@ fn main() -> wry::Result<()> {
                                 tab.workspace = active_workspace.clone();
                                 tabs.insert(new_id, tab);
                                 tab_order.push(new_id);
-                                active_tab = new_id;
+                                activate!(new_id);
                             }
                             apply_layout(
                                 &window,
@@ -5638,7 +5678,7 @@ fn main() -> wry::Result<()> {
                             tab.container_color = Some(color);
                             tabs.insert(id, tab);
                             tab_order.push(id);
-                            active_tab = id;
+                            activate!(id);
                             apply_layout(
                                 &window,
                                 &chrome_webview,
@@ -5789,7 +5829,7 @@ fn main() -> wry::Result<()> {
                                 tab.container_color = ctr_color;
                                 tabs.insert(new_id, tab);
                                 tab_order.push(new_id);
-                                active_tab = new_id;
+                                activate!(new_id);
                                 apply_layout(
                                     &window,
                                     &chrome_webview,
@@ -5851,12 +5891,10 @@ fn main() -> wry::Result<()> {
                                     drop_tab!(removed);
                                 }
                             }
-                            if split_tab == Some(tid) {
-                                split_tab = None;
-                            }
+                            unsplit!(tid);
                         }
                         if id != active_tab && tabs.contains_key(&id) {
-                            active_tab = id;
+                            activate!(id);
                             send!(IpcCommand::SwitchTab { id });
                         }
                         apply_layout(
@@ -5891,8 +5929,8 @@ fn main() -> wry::Result<()> {
                                 tab.workspace = workspace.clone();
                             }
                             active_workspace = workspace;
-                            active_tab = id;
-                            split_tab = None;
+                            unsplit!(id);
+                            activate!(id);
                             apply_layout(
                                 &window,
                                 &chrome_webview,
@@ -6817,6 +6855,15 @@ mod tests {
         assert_eq!(split_partner(&[1, 2, 3], 2), Some(3));
         assert_eq!(split_partner(&[1, 2, 3], 3), Some(2));
         assert_eq!(split_partner(&[1], 1), None);
+    }
+
+    #[test]
+    fn split_view_stays_a_pair_behind_other_tabs() {
+        let pair = Some((2, 3));
+        assert_eq!(other_side(pair, 2), Some(3));
+        assert_eq!(other_side(pair, 3), Some(2));
+        assert_eq!(other_side(pair, 4), None);
+        assert_eq!(other_side(None, 2), None);
     }
 
     #[test]
