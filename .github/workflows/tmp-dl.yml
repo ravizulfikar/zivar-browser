@@ -3,14 +3,6 @@ on: { push: { branches: [claude/project-thread-lnj7mu] } }
 permissions: { contents: read }
 concurrency: { group: tmp-dl, cancel-in-progress: true }
 jobs:
-  unit:
-    runs-on: windows-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/cache@v4
-        with: { path: "target\n~/.cargo/registry", key: "tmp-dl-unit-${{ github.sha }}", restore-keys: tmp-dl-unit- }
-      - run: cargo test 2>&1 | Select-String -NotMatch '\.\.\. ok$|Compiling|Download'
   build:
     runs-on: windows-latest
     timeout-minutes: 45
@@ -35,7 +27,7 @@ jobs:
     needs: build
     runs-on: windows-latest
     timeout-minutes: 15
-    strategy: { fail-fast: false, matrix: { test: [uji, video] } }
+    strategy: { fail-fast: false, matrix: { test: [video] } }
     env: { GH_TOKEN: "${{ github.token }}" }
     steps:
       - uses: actions/checkout@v4

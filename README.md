@@ -46,6 +46,7 @@ Everything runs locally with zero telemetry — your bookmarks, containers, encr
 
 **Downloads**
 - **Built-in download manager**: up to 16 connections per file, pause and resume (also after closing Zivar), automatic retries, a queue with its own order, a speed limit, and optional folders by kind. On Windows it takes over the file types you choose from websites, with your sign-ins, and asks first; other files, one-time links and form results download in the usual way.
+- **Download button on videos**: appears on a video that plays, on most websites, with a choice of quality or only the sound (M4A, MP3). For streams and websites such as YouTube, Zivar asks once to get [yt-dlp](https://github.com/yt-dlp/yt-dlp), [Deno](https://deno.com) and [FFmpeg](https://ffmpeg.org) from GitHub (about 100 MB); they only run while a video needs them. On Linux and macOS, install yt-dlp and FFmpeg yourself. Videos with copy protection (DRM) and live broadcasts cannot be downloaded. Only save videos that you may keep: the rules of some websites, YouTube among them, do not allow it without permission.
 - **More than one link**: paste many at once, or a range such as `photo-[001-120].jpg`. Replace a link that stopped working without starting over, and compare a finished file with its MD5, SHA-1 or SHA-256.
 
 **Multimedia & Audio Experience**
