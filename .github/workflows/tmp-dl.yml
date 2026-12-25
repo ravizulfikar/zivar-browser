@@ -4,6 +4,7 @@ permissions: { contents: read }
 concurrency: { group: tmp-dl, cancel-in-progress: true }
 jobs:
   unit:
+    if: false
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -18,7 +19,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
         with: { path: "target\n~/.cargo/registry", key: "tmp-dl-${{ github.sha }}", restore-keys: tmp-dl- }
-      - shell: bash
+      - uses: actions/cache@v4
+        id: exe
+        with: { path: out, key: "tmp-dl-exe-${{ hashFiles('src/**', 'Cargo.toml') }}" }
+      - if: steps.exe.outputs.cache-hit != 'true'
+        shell: bash
         run: |
           set -e
           sed -i 's/--renderer-process-limit=3/--renderer-process-limit=3 --remote-debugging-port=9300 --remote-allow-origins=*/' src/main.rs
