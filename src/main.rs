@@ -5,6 +5,7 @@ mod adblock;
 mod agent;
 mod downloads;
 mod error_page;
+mod groups;
 mod import;
 mod mcp;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
@@ -20,6 +21,7 @@ mod vault;
 
 use agent::{Action, Destination};
 use downloads::DownloadEvent;
+use groups::TabGroup;
 use qrcode::render::svg;
 use qrcode::QrCode;
 
@@ -570,7 +572,7 @@ const NOTIFICATION_BRIDGE_JS: &str = r#"
 enum IpcCommand {
     Ready,
     Navigate { url: String },
-    NewTab { url: Option<String>, incognito: Option<bool> },
+    NewTab { url: Option<String>, incognito: Option<bool>, group: Option<u32> },
     SwitchTab { id: u32 },
     CloseTab { id: u32 },
     ReopenClosedTab,
@@ -706,7 +708,17 @@ enum IpcCommand {
     },
     SetNetworkPanel { open: bool, left: bool, width: f64 },
     GetNetworkBody { tab: u32, session: String, id: String },
-    MoveTab { id: u32, before: Option<u32> },
+    /// `group` is the group in which the tab was dropped.
+    MoveTab { id: u32, before: Option<u32>, group: Option<u32> },
+    /// Puts a tab in a group, or in a new one.
+    GroupTab { id: u32, group: Option<u32> },
+    UngroupTab { id: u32 },
+    EditTabGroup { id: u32, name: String, color: String },
+    ToggleTabGroup { id: u32 },
+    MoveTabGroup { id: u32, before: Option<u32> },
+    /// Ends the group and keeps its tabs.
+    DissolveTabGroup { id: u32 },
+    CloseTabGroup { id: u32 },
     ToggleAgentAccess,
     AnswerAgent { session: u32, allow: bool },
     StopAgent { session: u32 },
@@ -891,6 +903,7 @@ struct TabInfo {
     audible: bool,
     /// AI agents may use this tab.
     agent: bool,
+    group: Option<u32>,
 }
 
 #[derive(Default)]
@@ -905,6 +918,8 @@ struct ExtraUiState {
     last_media_tab_id: Option<u32>,
     /// The two tabs of split view. They stay a pair while another tab is in front.
     split_pair: Option<(u32, u32)>,
+    /// Also holds groups whose tabs are all closed, so a reopened tab finds its group.
+    tab_groups: Vec<TabGroup>,
     agents: agent::Agents,
 }
 
@@ -928,6 +943,7 @@ struct BrowserState<'a> {
     split_pair: Option<(u32, u32)>,
     always_on_top: bool,
     tabs: Vec<TabInfo>,
+    tab_groups: &'a [TabGroup],
     bookmarks: &'a [storage::Bookmark],
     history: &'a [storage::HistoryEntry],
     downloads: &'a [storage::DownloadItem],
@@ -968,6 +984,7 @@ struct Tab {
     can_go_back: bool,
     can_go_forward: bool,
     audible: bool,
+    group: Option<u32>,
     /// The tab whose page opened this one.
     opener: Option<u32>,
     /// Whether a page ever loaded here. A tab made only to start a download never gets one.
@@ -1009,13 +1026,19 @@ impl Tab {
         }
     }
 
-    fn session(&self) -> storage::SessionTab {
+    /// Whether the tab is in a group that is folded away.
+    fn is_folded(&self, groups: &[TabGroup]) -> bool {
+        groups.iter().any(|g| Some(g.id) == self.group && g.collapsed)
+    }
+
+    fn session(&self, groups: &[TabGroup]) -> storage::SessionTab {
         storage::SessionTab {
             url: self.url.clone(),
             title: self.title.clone(),
             pinned: self.pinned,
             workspace: self.workspace.clone(),
             container: self.container.clone(),
+            group: groups.iter().find(|g| Some(g.id) == self.group).cloned(),
             active: false,
         }
     }
@@ -1026,12 +1049,13 @@ fn session_tabs(
     tabs: &HashMap<u32, Tab>,
     order: &[u32],
     active_tab: u32,
+    groups: &[TabGroup],
 ) -> Vec<storage::SessionTab> {
     order
         .iter()
         .filter_map(|id| tabs.get(id))
         .filter(|t| !t.incognito && t.url != NEWTAB_URL)
-        .map(|t| storage::SessionTab { active: t.id == active_tab, ..t.session() })
+        .map(|t| storage::SessionTab { active: t.id == active_tab, ..t.session(groups) })
         .collect()
 }
 
@@ -1859,6 +1883,7 @@ fn create_tab(
         can_go_back: false,
         can_go_forward: false,
         audible: false,
+        group: None,
         opener: opener.map(|t| t.id),
         has_page: filled_by_opener,
         error_page: false,
@@ -1916,20 +1941,23 @@ fn report_downloads<'a>(
 }
 
 /// Picks the tab to show after the one at `closed` went away: the tab that opened it, or else
-/// its neighbor, always within the same workspace.
+/// its neighbor, always within the same workspace. Tabs in folded groups come last.
 fn tab_after_closing(
     tabs: &HashMap<u32, Tab>,
     order: &[u32],
     closed: usize,
     workspace: &str,
     opener: Option<u32>,
+    groups: &[TabGroup],
 ) -> Option<u32> {
-    let visible = |id: &u32| tabs.get(id).is_some_and(|t| t.workspace == workspace);
-    let split = closed.min(order.len());
+    let here = |id: &u32| tabs.get(id).is_some_and(|t| t.workspace == workspace);
+    let visible = |id: &u32| here(id) && !tabs[id].is_folded(groups);
+    let (before, after) = order.split_at(closed.min(order.len()));
+    let mut nearest = after.iter().chain(before.iter().rev()).copied();
     opener
-        .filter(visible)
-        .or_else(|| order[split..].iter().copied().find(visible))
-        .or_else(|| order[..split].iter().rev().copied().find(visible))
+        .filter(here)
+        .or_else(|| nearest.clone().find(visible))
+        .or_else(|| nearest.find(here))
 }
 
 fn has_active_download(downloads: &[storage::DownloadItem], tab_id: u32) -> bool {
@@ -2293,8 +2321,10 @@ fn sync_chrome_ui(
                 can_go_forward: t.can_go_forward,
                 audible: t.audible,
                 agent: data.settings.agent_access && t.is_open_to_agents(),
+                group: t.group,
             })
             .collect(),
+        tab_groups: &extra.tab_groups,
         bookmarks: &data.bookmarks,
         history: &data.history,
         downloads,
@@ -2455,6 +2485,9 @@ fn main() -> wry::Result<()> {
     if data.settings.agent_access && extra_ui.agents.supported {
         extra_ui.agents.enable(true, &proxy);
     }
+    // Closed tabs of the last session still know their groups, so new ones need other ids.
+    let mut next_group_id: u32 =
+        data.session.iter().filter_map(|t| t.group.as_ref()).map(|g| g.id).max().unwrap_or(0) + 1;
     let mut next_mock_id: u32 = data.mock_rules.iter().map(|r| r.id).max().unwrap_or(0) + 1;
     let mut next_passkey_id: u32 = data.passkeys.iter().map(|p| p.id).max().unwrap_or(0) + 1;
     let mut active_workspace = data
@@ -2495,6 +2528,7 @@ fn main() -> wry::Result<()> {
             pinned: false,
             workspace: active_workspace.clone(),
             container: None,
+            group: None,
             active: true,
         }]
     };
@@ -2542,6 +2576,12 @@ fn main() -> wry::Result<()> {
                 data.containers.iter().find(|c| c.name == *name).map(|c| c.color.clone())
             });
             tab.container = saved.container;
+            if let Some(group) = saved.group {
+                tab.group = Some(group.id);
+                if !extra_ui.tab_groups.iter().any(|g| g.id == group.id) {
+                    extra_ui.tab_groups.push(group);
+                }
+            }
             tabs.insert(id, tab);
             tab_order.push(id);
         }
@@ -2591,14 +2631,29 @@ fn main() -> wry::Result<()> {
                 )
             };
         }
-        // Only the tabs of this workspace are on screen.
+        // The tabs in the tab strip: those of this workspace, without the ones in folded groups.
+        // A page on screen keeps its tab there, also when its group is folded.
         macro_rules! shown_tabs {
             () => {
                 tab_order
                     .iter()
                     .copied()
-                    .filter(|t| tabs.get(t).is_some_and(|t| t.workspace == active_workspace))
+                    .filter(|id| {
+                        let on_screen = *id == active_tab || Some(*id) == split_tab;
+                        tabs.get(id).is_some_and(|t| {
+                            t.workspace == active_workspace
+                                && (on_screen || !t.is_folded(&extra_ui.tab_groups))
+                        })
+                    })
                     .collect::<Vec<u32>>()
+            };
+        }
+        // Puts the tabs back in order after one was added, moved, pinned or grouped.
+        macro_rules! arrange_tabs {
+            () => {
+                groups::arrange(&mut tab_order, |id| {
+                    tabs.get(&id).map_or((false, None), |t| (t.pinned, t.group))
+                });
             };
         }
         // Puts a tab in front, with the other side of split view if it has one.
@@ -2771,7 +2826,7 @@ fn main() -> wry::Result<()> {
                         "Downloads are still running. Close again to stop them and quit.",
                     );
                 } else {
-                    data.session = session_tabs(&tabs, &tab_order, active_tab);
+                    data.session = session_tabs(&tabs, &tab_order, active_tab, &extra_ui.tab_groups);
                     storage::save_data(&data);
                     #[cfg(target_os = "windows")]
                     {
@@ -3312,7 +3367,7 @@ fn main() -> wry::Result<()> {
                         if let Some(container) = container {
                             send!(IpcCommand::NewContainerTab { container, url: Some(url) });
                         } else {
-                            send!(IpcCommand::NewTab { url: Some(url), incognito: Some(false) });
+                            send!(IpcCommand::NewTab { url: Some(url), incognito: Some(false), group: None });
                         }
                         show_window(&window);
                     }
@@ -3388,7 +3443,7 @@ fn main() -> wry::Result<()> {
                     blocked_count += newly_blocked;
                     let mut changed = newly_blocked > 0;
                     // Keeps the session for Ctrl+Shift+T even if Zivar or the computer crashes.
-                    let session = session_tabs(&tabs, &tab_order, active_tab);
+                    let session = session_tabs(&tabs, &tab_order, active_tab, &extra_ui.tab_groups);
                     if session != data.session {
                         data.session = session;
                         storage::save_data(&data);
@@ -3460,7 +3515,7 @@ fn main() -> wry::Result<()> {
                         send!(IpcCommand::NewContainerTab { container, url: Some(url) });
                     } else {
                         let incognito = Some(source.incognito);
-                        send!(IpcCommand::NewTab { url: Some(url), incognito });
+                        send!(IpcCommand::NewTab { url: Some(url), incognito, group: None });
                     }
                 }
                 #[cfg(target_os = "windows")]
@@ -3517,6 +3572,7 @@ fn main() -> wry::Result<()> {
                     tab.workspace = source.workspace.clone();
                     tab.container = source.container.clone();
                     tab.container_color = source.container_color.clone();
+                    tab.group = source.group;
                     tab.loading = !url.is_empty() && url != "about:blank";
                     tab_events::finish_new_window(request, Some(&tab.webview));
                     // Next to the page it came from, after the tabs that page opened before.
@@ -3533,6 +3589,7 @@ fn main() -> wry::Result<()> {
                         tab_order[after_opener..].iter().take_while(|t| pinned_or_sibling(t)).count();
                     tab_order.insert(after_opener + skip, id);
                     tabs.insert(id, tab);
+                    arrange_tabs!();
                     if !background {
                         activate!(id);
                     }
@@ -3808,12 +3865,14 @@ fn main() -> wry::Result<()> {
                         let _ = proxy.send_event(UserEvent::IpcMessage(IpcCommand::NewTab {
                             url: None,
                             incognito: Some(false),
+                            group: None,
                         }));
                     }
                     "new_incognito" => {
                         let _ = proxy.send_event(UserEvent::IpcMessage(IpcCommand::NewTab {
                             url: None,
                             incognito: Some(true),
+                            group: None,
                         }));
                     }
                     "reopen_closed" => {
@@ -3957,7 +4016,7 @@ fn main() -> wry::Result<()> {
                             blocked_count,
                         );
                     }
-                    IpcCommand::NewTab { url, incognito } => {
+                    IpcCommand::NewTab { url, incognito, group } => {
                         let target = url
                             .as_deref()
                             .map(|u| normalize_url(u, &data.settings.search_engine))
@@ -3996,8 +4055,15 @@ fn main() -> wry::Result<()> {
                             true,
                         ) {
                             tab.workspace = active_workspace.clone();
+                            if let Some(group) =
+                                extra_ui.tab_groups.iter_mut().find(|g| Some(g.id) == group)
+                            {
+                                group.collapsed = false;
+                                tab.group = Some(group.id);
+                            }
                             tabs.insert(id, tab);
                             tab_order.push(id);
+                            arrange_tabs!();
                             activate!(id);
                             apply_layout(
                                 &window,
@@ -4074,7 +4140,7 @@ fn main() -> wry::Result<()> {
                             let mut opener = None;
                             if let Some(removed) = tabs.remove(&id) {
                                 if !removed.incognito && removed.has_page && removed.url != NEWTAB_URL {
-                                    closed_tabs.push(removed.session());
+                                    closed_tabs.push(removed.session(&extra_ui.tab_groups));
                                 }
                                 #[cfg(target_os = "windows")]
                                 {
@@ -4097,7 +4163,14 @@ fn main() -> wry::Result<()> {
                                 update_fullscreen!();
                             }
                             let next = partner.or_else(|| {
-                                tab_after_closing(&tabs, &tab_order, idx, &active_workspace, opener)
+                                tab_after_closing(
+                                    &tabs,
+                                    &tab_order,
+                                    idx,
+                                    &active_workspace,
+                                    opener,
+                                    &extra_ui.tab_groups,
+                                )
                             });
                             if next.is_none() {
                                 let new_id = next_tab_id;
@@ -4184,8 +4257,16 @@ fn main() -> wry::Result<()> {
                                     found.map(|c| c.color.clone())
                                 });
                                 tab.container = closed.container;
+                                let same_place = closed.workspace == active_workspace;
+                                if let Some(group) = closed.group.filter(|_| same_place) {
+                                    tab.group = Some(group.id);
+                                    if !extra_ui.tab_groups.iter().any(|g| g.id == group.id) {
+                                        extra_ui.tab_groups.push(group);
+                                    }
+                                }
                                 tabs.insert(id, tab);
                                 tab_order.push(id);
+                                arrange_tabs!();
                                 activate!(id);
                                 relayout!();
                                 sync!();
@@ -4195,8 +4276,9 @@ fn main() -> wry::Result<()> {
                     IpcCommand::TogglePinTab { id } => {
                         if let Some(tab) = tabs.get_mut(&id) {
                             tab.pinned = !tab.pinned;
+                            tab.group = None;
                         }
-                        tab_order.sort_by_key(|tid| !tabs.get(tid).is_some_and(|t| t.pinned));
+                        arrange_tabs!();
                         if split_tab.is_some() {
                             relayout!();
                         }
@@ -4437,15 +4519,20 @@ fn main() -> wry::Result<()> {
                     }
                     IpcCommand::SplitWith { id } => {
                         if id != active_tab && tabs.contains_key(&id) {
-                            // Next to the tab in use, on the side where it already is.
-                            let at = tab_order.iter().position(|&t| t == active_tab).unwrap_or(0);
-                            let before = if comes_before(&tab_order, id, active_tab) {
-                                Some(active_tab)
-                            } else {
-                                tab_order.get(at + 1).copied()
-                            };
-                            move_tab(&mut tab_order, id, before);
-                            tab_order.sort_by_key(|tid| !tabs.get(tid).is_some_and(|t| t.pinned));
+                            // Next to the tab in use, on the side where it already is. A tab of
+                            // another group stays where it is, because it would leave its group.
+                            let group_of = |id| tabs.get(&id).and_then(|t| t.group);
+                            if group_of(id) == group_of(active_tab) {
+                                let at =
+                                    tab_order.iter().position(|&t| t == active_tab).unwrap_or(0);
+                                let before = if comes_before(&tab_order, id, active_tab) {
+                                    Some(active_tab)
+                                } else {
+                                    tab_order.get(at + 1).copied()
+                                };
+                                move_tab(&mut tab_order, id, before);
+                                arrange_tabs!();
+                            }
                             extra_ui.split_pair = Some((active_tab, id));
                             activate!(active_tab);
                             wake_tab!(id);
@@ -5797,6 +5884,7 @@ fn main() -> wry::Result<()> {
                             let ws = src.workspace.clone();
                             let ctr = src.container.clone();
                             let ctr_color = src.container_color.clone();
+                            let group = src.group;
                             let new_id = next_tab_id;
                             next_tab_id += 1;
                             let sz = window.inner_size().to_logical::<f64>(window.scale_factor());
@@ -5834,8 +5922,10 @@ fn main() -> wry::Result<()> {
                                 tab.workspace = ws;
                                 tab.container = ctr;
                                 tab.container_color = ctr_color;
+                                tab.group = group;
                                 tabs.insert(new_id, tab);
                                 tab_order.push(new_id);
+                                arrange_tabs!();
                                 activate!(new_id);
                                 apply_layout(
                                     &window,
@@ -5884,7 +5974,7 @@ fn main() -> wry::Result<()> {
                             tab_order.retain(|&x| x != tid);
                             if let Some(removed) = tabs.remove(&tid) {
                                 if !removed.incognito && removed.has_page && removed.url != NEWTAB_URL {
-                                    closed_tabs.push(removed.session());
+                                    closed_tabs.push(removed.session(&extra_ui.tab_groups));
                                 }
                                 #[cfg(target_os = "windows")]
                                 {
@@ -5934,6 +6024,7 @@ fn main() -> wry::Result<()> {
                         if data.workspaces.contains(&workspace) {
                             if let Some(tab) = tabs.get_mut(&id) {
                                 tab.workspace = workspace.clone();
+                                tab.group = None;
                             }
                             active_workspace = workspace;
                             unsplit!(id);
@@ -6724,26 +6815,85 @@ fn main() -> wry::Result<()> {
                     }
                     #[cfg(not(target_os = "windows"))]
                     IpcCommand::GetNetworkBody { .. } => {}
-                    IpcCommand::MoveTab { id, before } => {
-                        move_tab(&mut tab_order, id, before);
-                        tab_order.sort_by_key(|tid| !tabs.get(tid).is_some_and(|t| t.pinned));
-                        if split_tab.is_some() {
-                            relayout!();
+                    IpcCommand::MoveTab { id, before, group } => {
+                        let known = extra_ui.tab_groups.iter().any(|g| Some(g.id) == group);
+                        if let Some(tab) = tabs.get_mut(&id) {
+                            tab.group = group.filter(|_| known && !tab.pinned);
                         }
-                        sync_chrome_ui(
-                            &chrome_webview,
-                            &tabs,
-                            &tab_order,
-                            active_tab,
-                            split_tab,
-                            &data,
-                            &downloads,
-                            &active_workspace,
-                            &dev_logs,
-                            &extra_ui,
-                            &viewport_preset,
-                            blocked_count,
-                        );
+                        move_tab(&mut tab_order, id, before);
+                        arrange_tabs!();
+                        relayout!();
+                        sync!();
+                    }
+                    IpcCommand::GroupTab { id, group } => {
+                        let known = extra_ui.tab_groups.iter().any(|g| Some(g.id) == group);
+                        let target = group.filter(|_| known).unwrap_or(next_group_id);
+                        if let Some(tab) = tabs.get_mut(&id) {
+                            tab.pinned = false;
+                            tab.group = Some(target);
+                            if known {
+                                // It becomes the last one of the group.
+                                move_tab(&mut tab_order, id, None);
+                            } else {
+                                next_group_id += 1;
+                                let used: Vec<&str> = extra_ui
+                                    .tab_groups
+                                    .iter()
+                                    .filter(|g| tabs.values().any(|t| t.group == Some(g.id)))
+                                    .map(|g| g.color.as_str())
+                                    .collect();
+                                let new = TabGroup::new(target, &used);
+                                extra_ui.tab_groups.push(new);
+                            }
+                            arrange_tabs!();
+                            relayout!();
+                            sync!();
+                            if !known {
+                                let _ = chrome_webview
+                                    .evaluate_script(&format!("window.editTabGroup({target})"));
+                            }
+                        }
+                    }
+                    IpcCommand::UngroupTab { id } => {
+                        if let Some(tab) = tabs.get_mut(&id) {
+                            tab.group = None;
+                        }
+                        arrange_tabs!();
+                        relayout!();
+                        sync!();
+                    }
+                    IpcCommand::EditTabGroup { id, name, color } => {
+                        if let Some(group) = extra_ui.tab_groups.iter_mut().find(|g| g.id == id) {
+                            group.edit(&name, &color);
+                            sync!();
+                        }
+                    }
+                    IpcCommand::ToggleTabGroup { id } => {
+                        if let Some(group) = extra_ui.tab_groups.iter_mut().find(|g| g.id == id) {
+                            group.collapsed = !group.collapsed;
+                            sync!();
+                        }
+                    }
+                    IpcCommand::MoveTabGroup { id, before } => {
+                        let members: Vec<u32> =
+                            tabs.values().filter(|t| t.group == Some(id)).map(|t| t.id).collect();
+                        groups::move_block(&mut tab_order, &members, before);
+                        arrange_tabs!();
+                        relayout!();
+                        sync!();
+                    }
+                    IpcCommand::DissolveTabGroup { id } => {
+                        for tab in tabs.values_mut().filter(|t| t.group == Some(id)) {
+                            tab.group = None;
+                        }
+                        sync!();
+                    }
+                    IpcCommand::CloseTabGroup { id } => {
+                        for &tab in &tab_order {
+                            if tabs.get(&tab).is_some_and(|t| t.group == Some(id)) {
+                                send!(IpcCommand::CloseTab { id: tab });
+                            }
+                        }
                     }
                     IpcCommand::ToggleAgentAccess => {
                         let on = !data.settings.agent_access && extra_ui.agents.supported;

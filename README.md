@@ -40,6 +40,7 @@ Everything runs locally with zero telemetry — your bookmarks, containers, encr
 **Browsing & Multi-Session**
 - **Multi-Session Containers**: Firefox-style isolated cookie & storage sessions per tab (`Personal`, `Work`, `Shopping`, `Banking`, plus custom containers) and Incognito mode.
 - **Workspaces & Split View**: group tabs by workspace, view 2 pages side-by-side (50/50 Split View), or switch between minimal Top Bar and collapsible Vertical Sidebar.
+- **Tab Groups**: give tabs a shared name and one of 8 colors that fills the whole tab, collapse or expand the group with one click, and drag tabs in and out, and open tabs in it with its own + button. Right-click a tab > Add to new group.
 - **Tab Management**: middle-click (scroll click) to close, right-click tab actions (Pin, Mute, Sleep/Hibernate to save RAM, Duplicate, Close Others, Move Workspace), and reopen closed tab (`Ctrl+Shift+T`).
 - **Tools & Productivity**: a Tools button that lists every feature with a short explanation, one-click pinning to the toolbar, Command Palette (`Ctrl+K`), Bookmarks Bar (`Ctrl+Shift+B`), Reader Mode, Force Dark Mode, Always-on-Top window pin, Offline QR Code Share, Window Screenshot, Page-to-Markdown Clipper, UUID v4 & NanoID generators.
 

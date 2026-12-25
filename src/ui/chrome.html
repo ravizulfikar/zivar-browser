@@ -85,6 +85,120 @@
       --danger: #e55c72;
     }
 
+    /* Tab groups: a resting shade, and a strong one for the tab in use and the group's name.
+       Text keeps a contrast of 5:1 or more on both. */
+    [data-group-color="blue"] {
+      --g-bg: #234a7d;
+      --g-fg: #e3eeff;
+      --g-on-bg: #8ab8ff;
+      --g-on-fg: #08203f;
+    }
+
+    [data-group-color="green"] {
+      --g-bg: #1f5a3c;
+      --g-fg: #dcf7e6;
+      --g-on-bg: #72d69a;
+      --g-on-fg: #06281a;
+    }
+
+    [data-group-color="orange"] {
+      --g-bg: #74441a;
+      --g-fg: #ffecd9;
+      --g-on-bg: #ffb26b;
+      --g-on-fg: #371a02;
+    }
+
+    [data-group-color="pink"] {
+      --g-bg: #7a2f57;
+      --g-fg: #ffe4f1;
+      --g-on-bg: #ff97c6;
+      --g-on-fg: #3d0b25;
+    }
+
+    [data-group-color="purple"] {
+      --g-bg: #523a8c;
+      --g-fg: #ece4ff;
+      --g-on-bg: #bda2ff;
+      --g-on-fg: #210d50;
+    }
+
+    [data-group-color="teal"] {
+      --g-bg: #17575f;
+      --g-fg: #d8f6f8;
+      --g-on-bg: #5fd3dc;
+      --g-on-fg: #04282c;
+    }
+
+    [data-group-color="red"] {
+      --g-bg: #7f3232;
+      --g-fg: #ffe4e2;
+      --g-on-bg: #ff968e;
+      --g-on-fg: #400b08;
+    }
+
+    [data-group-color="gray"] {
+      --g-bg: #465260;
+      --g-fg: #edf2f7;
+      --g-on-bg: #b9c5d2;
+      --g-on-fg: #16202b;
+    }
+
+    html[data-theme="light"] [data-group-color="blue"] {
+      --g-bg: #bcd6fb;
+      --g-fg: #12325e;
+      --g-on-bg: #1f62c4;
+      --g-on-fg: #ffffff;
+    }
+
+    html[data-theme="light"] [data-group-color="green"] {
+      --g-bg: #b5e3c6;
+      --g-fg: #0e3d24;
+      --g-on-bg: #1a7343;
+      --g-on-fg: #ffffff;
+    }
+
+    html[data-theme="light"] [data-group-color="orange"] {
+      --g-bg: #fbd3ab;
+      --g-fg: #4f2604;
+      --g-on-bg: #a9500a;
+      --g-on-fg: #ffffff;
+    }
+
+    html[data-theme="light"] [data-group-color="pink"] {
+      --g-bg: #f9c4de;
+      --g-fg: #561136;
+      --g-on-bg: #b32a72;
+      --g-on-fg: #ffffff;
+    }
+
+    html[data-theme="light"] [data-group-color="purple"] {
+      --g-bg: #d9caf9;
+      --g-fg: #32186e;
+      --g-on-bg: #6b43c4;
+      --g-on-fg: #ffffff;
+    }
+
+    html[data-theme="light"] [data-group-color="teal"] {
+      --g-bg: #aee2e7;
+      --g-fg: #07393f;
+      --g-on-bg: #0f6f79;
+      --g-on-fg: #ffffff;
+    }
+
+    html[data-theme="light"] [data-group-color="red"] {
+      --g-bg: #f9c6c2;
+      --g-fg: #5a1310;
+      --g-on-bg: #b93430;
+      --g-on-fg: #ffffff;
+    }
+
+    html[data-theme="light"] [data-group-color="gray"] {
+      --g-bg: #c0cad4;
+      --g-fg: #1d2a37;
+      --g-on-bg: #51606f;
+      --g-on-fg: #ffffff;
+    }
+
     * {
       box-sizing: border-box;
       margin: 0;
@@ -206,7 +320,8 @@
       display: flex;
       align-items: center;
       gap: 8px;
-      flex: 0 1 224px;
+      /* The names of groups keep their width until all tabs are at their narrowest */
+      flex: 0 10000 224px;
       min-width: 36px;
       height: 34px;
       padding: 0 8px 0 12px;
@@ -393,6 +508,139 @@
     .tab.dragging:not(.active) {
       background: var(--bg-nav);
       border-radius: 10px;
+    }
+
+    /* A grouped tab has the color of its group all over, with text to match */
+    .tab.grouped {
+      --bg-nav: var(--g-bg);
+      --text: var(--g-fg);
+      --text-muted: var(--g-fg);
+      --accent: var(--g-fg);
+      --border: color-mix(in srgb, var(--g-fg) 40%, transparent);
+      --line: color-mix(in srgb, var(--g-fg) 25%, transparent);
+      --press: color-mix(in srgb, var(--g-fg) 22%, transparent);
+    }
+
+    .tab.grouped.active {
+      --bg-nav: var(--g-on-bg);
+      --text: var(--g-on-fg);
+      --text-muted: var(--g-on-fg);
+      --accent: var(--g-on-fg);
+      --border: color-mix(in srgb, var(--g-on-fg) 40%, transparent);
+      --line: color-mix(in srgb, var(--g-on-fg) 25%, transparent);
+      --press: color-mix(in srgb, var(--g-on-fg) 18%, transparent);
+    }
+
+    .tab.grouped:not(.active, .split)::before {
+      background: var(--g-bg);
+    }
+
+    .tab.grouped:not(.active, .split):hover::before {
+      background: color-mix(in srgb, var(--g-bg) 84%, var(--g-fg));
+    }
+
+    .tab.grouped:not(.active, .split)::after,
+    .tab:has(+ .tab-group):not(.active, .split)::after {
+      background: transparent;
+    }
+
+    .tab.grouped.sleeping .tab-icon,
+    .tab.grouped.sleeping .tab-title {
+      opacity: 0.75;
+    }
+
+    .tab.folded {
+      display: none;
+    }
+
+    /* The name of a group stands before its tabs, and folds them away */
+    .tab-group {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex: 0 1 auto;
+      min-width: 24px;
+      max-width: 168px;
+      height: 28px;
+      margin: 0 2px 5px 4px;
+      padding: 0 9px 0 7px;
+      border: none;
+      border-radius: 8px;
+      background: var(--g-on-bg);
+      color: var(--g-on-fg);
+      font-size: 12px;
+      font-weight: 600;
+      position: relative;
+    }
+
+    .tab-group:hover {
+      background: color-mix(in srgb, var(--g-on-bg) 88%, var(--g-on-fg));
+    }
+
+    .tab-group:focus-visible {
+      outline-color: var(--g-on-fg);
+      outline-offset: -4px;
+    }
+
+    .tab-group svg {
+      transition: transform 0.12s;
+    }
+
+    .tab-group.collapsed svg {
+      transform: rotate(-90deg);
+    }
+
+    .tab-group span {
+      min-width: 0;
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+    }
+
+    .tab-group span:empty {
+      display: none;
+    }
+
+    .tab-group em {
+      flex-shrink: 0;
+      font-style: normal;
+      font-variant-numeric: tabular-nums;
+      opacity: 0.8;
+    }
+
+    .tab-group.dragging,
+    .group-add.dragging {
+      z-index: 5;
+    }
+
+    /* Opens a tab in the group. It has the group's color, unlike the button for other tabs */
+    .group-add {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex: 0 0 26px;
+      height: 28px;
+      margin: 0 4px 5px 2px;
+      border: none;
+      border-radius: 8px;
+      background: var(--g-bg);
+      color: var(--g-fg);
+      font-size: 12px;
+      position: relative;
+    }
+
+    .group-add:hover {
+      background: var(--g-on-bg);
+      color: var(--g-on-fg);
+    }
+
+    .group-add:focus-visible {
+      outline-color: var(--g-fg);
+    }
+
+    .group-add span,
+    .group-add.folded {
+      display: none;
     }
 
     /* Container tabs keep their colour as a short bar under the icon */
@@ -854,8 +1102,46 @@
     }
 
     #session-menu,
-    #tab-menu {
+    #tab-menu,
+    #group-menu {
       width: 236px;
+    }
+
+    #group-menu .ua-input {
+      width: 100%;
+    }
+
+    .group-colors {
+      display: flex;
+      justify-content: space-between;
+      padding: 10px 4px 2px;
+    }
+
+    .group-color,
+    .group-dot {
+      border: none;
+      border-radius: 50%;
+      background: var(--g-on-bg);
+      flex-shrink: 0;
+    }
+
+    .group-color {
+      width: 20px;
+      height: 20px;
+    }
+
+    .group-color[aria-checked="true"] {
+      box-shadow: 0 0 0 2px var(--bg-pop), 0 0 0 4px var(--g-on-bg);
+    }
+
+    .group-color:focus-visible {
+      outline: 2px solid var(--text);
+      outline-offset: 5px;
+    }
+
+    .menu-item > span.group-dot {
+      flex: 0 0 12px;
+      height: 12px;
     }
 
     /* Every tool with a line on what it does */
@@ -2379,6 +2665,39 @@
       box-shadow: inset 2px 0 0 var(--accent);
     }
 
+    body.sidebar-mode .tab.grouped.split:not(.active) {
+      background: var(--g-bg);
+    }
+
+    body.sidebar-mode .tab.grouped.active {
+      background: var(--g-on-bg);
+    }
+
+    body.sidebar-mode .tab-group {
+      flex: 0 0 30px;
+      max-width: none;
+      margin: 0;
+      padding: 0 12px;
+      gap: 8px;
+      text-align: left;
+    }
+
+    body.sidebar-mode .tab-group em {
+      margin-left: auto;
+    }
+
+    body.sidebar-mode .group-add {
+      flex-basis: 28px;
+      justify-content: flex-start;
+      gap: 10px;
+      margin: 0;
+      padding: 0 14px;
+    }
+
+    body.sidebar-mode .group-add span {
+      display: block;
+    }
+
     body.sidebar-mode .tab.join-next,
     body.sidebar-mode .tab.join-next::before {
       border-radius: 8px 8px 0 0;
@@ -2482,6 +2801,34 @@
     body.sidebar-collapsed .tab.pinned {
       justify-content: center;
       padding: 0;
+    }
+
+    /* A group shows as much of its name as fits, or an arrow when it has none */
+    body.sidebar-collapsed .tab-group {
+      flex-basis: 24px;
+      min-width: 0;
+      padding: 0 3px;
+      justify-content: center;
+      font-size: 11px;
+    }
+
+    body.sidebar-collapsed .tab-group span {
+      text-overflow: clip;
+    }
+
+    body.sidebar-collapsed .group-add {
+      flex-basis: 24px;
+      justify-content: center;
+      padding: 0;
+    }
+
+    body.sidebar-collapsed .group-add span {
+      display: none;
+    }
+
+    body.sidebar-collapsed .tab-group em,
+    body.sidebar-collapsed .tab-group:has(span:not(:empty)) svg {
+      display: none;
     }
 
     /* No room beside the icon, so the close button sits in the corner of the tab */
@@ -2675,10 +3022,23 @@
       <button class="menu-item" role="menuitem" id="tm-sleep"><span>Sleep to save memory</span></button>
       <button class="menu-item" role="menuitem" id="tm-split"><span>Show in split view</span></button>
       <button class="menu-item" role="menuitem" id="tm-agent"><span></span></button>
+      <div class="menu-sep"></div>
+      <div id="tm-groups"></div>
       <div id="tm-workspaces"></div>
       <div class="menu-sep"></div>
       <button class="menu-item" role="menuitem" id="tm-close"><span>Close</span><kbd>Ctrl+W</kbd></button>
       <button class="menu-item" role="menuitem" id="tm-close-others"><span>Close other tabs</span></button>
+    </div>
+
+    <div class="pop" id="group-menu" role="dialog" aria-label="Tab group">
+      <input class="ua-input" id="group-name" type="text" maxlength="60" placeholder="Name this group" aria-label="Group name" autocomplete="off" spellcheck="false" />
+      <div class="group-colors" id="group-colors" role="radiogroup" aria-label="Group color"></div>
+      <div class="menu-sep"></div>
+      <button class="menu-item" id="gm-new"><span>New tab in this group</span></button>
+      <button class="menu-item" id="gm-fold"><span></span></button>
+      <button class="menu-item" id="gm-ungroup"><span>Ungroup tabs</span></button>
+      <div class="menu-sep"></div>
+      <button class="menu-item" id="gm-close"><span>Close group</span></button>
     </div>
 
     <div class="pop" id="site-menu">
@@ -3352,20 +3712,35 @@
       const canShare = appState.settings.agentAccess && tab.container !== "AI agent" && ["secure", "insecure", "local"].includes(siteInfo(tab.url).kind);
       document.getElementById("tm-agent").style.display = canShare ? "" : "none";
       setLabel("tm-agent", tab.agent ? "Stop AI agents using this tab" : "Let AI agents use this tab");
-      const wrap = document.getElementById("tm-workspaces");
-      wrap.innerHTML = "";
-      for (const ws of appState.workspaces || []) {
-        if (ws === tab.workspace) continue;
+      const addItem = (wrap, text, message, color) => {
         const btn = document.createElement("button");
         btn.className = "menu-item";
         btn.setAttribute("role", "menuitem");
         btn.innerHTML = "<span></span>";
-        btn.firstChild.textContent = "Move to workspace " + ws;
+        btn.firstChild.textContent = text;
+        if (color) {
+          const dot = document.createElement("span");
+          dot.className = "group-dot";
+          dot.dataset.groupColor = color;
+          btn.prepend(dot);
+        }
         btn.addEventListener("click", () => {
           closePop();
-          sendIpc({ type: "move_tab_to_workspace", id: tab.id, workspace: ws });
+          sendIpc({ ...message, id: tab.id });
         });
         wrap.appendChild(btn);
+      };
+      const groupItems = document.getElementById("tm-groups");
+      groupItems.innerHTML = "";
+      addItem(groupItems, "Add to new group", { type: "group_tab" });
+      for (const group of shownGroups(appState)) {
+        if (group.id !== tab.group) addItem(groupItems, "Add to " + groupLabel(group), { type: "group_tab", group: group.id }, group.color);
+      }
+      if (tab.group !== null) addItem(groupItems, "Remove from group", { type: "ungroup_tab" });
+      const workspaceItems = document.getElementById("tm-workspaces");
+      workspaceItems.innerHTML = "";
+      for (const ws of appState.workspaces || []) {
+        if (ws !== tab.workspace) addItem(workspaceItems, "Move to workspace " + ws, { type: "move_tab_to_workspace", workspace: ws });
       }
       openPop(document.getElementById("tab-menu"), { x, y });
     }
@@ -3464,6 +3839,7 @@
         ["Tabs and window", [
           { id: "sleep", name: "Save memory", note: "Puts the other tabs to sleep", icon: '<path d="M13 4a8 8 0 1 0 7 11A7 7 0 0 1 13 4zM16 4h5l-5 5h5"/>', run: () => sendIpc({ type: "sleep_inactive_tabs" }) },
           { id: "split", name: "Split view", note: "Two pages side by side", icon: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/>', on: () => appState.splitTabId != null, run: () => sendIpc({ type: "toggle_split" }) },
+          { id: "group", name: "Tab group", note: "Give tabs a name and a color", icon: '<path d="M3 8.5A1.5 1.5 0 0 1 4.5 7H10l2 3h7.5a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/><path d="M13 6h6"/>', on: () => activeGroup() !== null, run: () => groupActiveTab() },
           { id: "vertical", name: "Vertical tabs", note: "Tabs in a column at the left", icon: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>', on: () => appState.settings.sidebarMode, run: () => sendIpc({ type: "toggle_sidebar" }) },
           { id: "containers", name: "Containers", note: "Several logins for one site", icon: '<path d="m12 3 9 5-9 5-9-5zM3 12.5l9 5 9-5"/>', run: () => window.openPanel("containers") },
           { id: "bookmarks", name: "Bookmarks bar", key: "Ctrl+Shift+B", note: "A row under the address bar", icon: '<path d="M7 4h10v16l-5-4-5 4z"/>', barOpen: () => appState.settings.showBookmarksBar, on: () => appState.settings.showBookmarksBar, run: () => sendIpc({ type: "toggle_bookmarks_bar" }) },
@@ -4500,6 +4876,7 @@
         { label: "Reopen Closed Tab (Ctrl+Shift+T)", badge: "Action", run: () => sendIpc({ type: "reopen_closed_tab" }) },
         { label: "Find in Page (Ctrl+F)", badge: "Page", run: () => toggleFindBar(true) },
         { label: "Toggle Split View", badge: "Layout", run: () => sendIpc({ type: "toggle_split" }) },
+        { label: "Group This Tab (Name & Color)", badge: "Layout", run: () => groupActiveTab() },
         { label: "Toggle Vertical Sidebar", badge: "Layout", run: () => sendIpc({ type: "toggle_sidebar" }) },
         { label: "Toggle Force Dark Mode", badge: "Appearance", run: () => sendIpc({ type: "toggle_force_dark" }) },
         { label: "Toggle Reader Mode", badge: "Reading", run: () => sendIpc({ type: "toggle_reader_mode" }) },
@@ -5892,7 +6269,7 @@
       el.addEventListener("pointerdown", (e) => {
         if (e.button !== 0 || e.target.closest("button")) return;
         if (appState.activeTabId !== id) sendIpc({ type: "switch_tab", id });
-        drag = { el, id, start: tabAxis(e), moved: false };
+        drag = { els: [el], id, group: el.dataset.groupId || "", start: tabAxis(e), moved: false };
         el.setPointerCapture(e.pointerId);
       });
       el.addEventListener("pointermove", onTabDrag);
@@ -5912,84 +6289,277 @@
     const isVertical = () => document.body.classList.contains("sidebar-mode");
     const tabAxis = (e) => (isVertical() ? e.clientY : e.clientX);
 
+    // ---- Tab groups ----
+    const groupEls = new Map();
+    const groupAddEls = new Map();
+    const groupMenu = document.getElementById("group-menu");
+    const groupName = document.getElementById("group-name");
+    const groupColors = document.getElementById("group-colors");
+    let editedGroup = null;
+
+    const tabsOf = (state) => state.tabs.filter((t) => !t.workspace || !state.activeWorkspace || t.workspace === state.activeWorkspace);
+    const shownGroups = (state) => state.tabGroups.filter((g) => tabsOf(state).some((t) => t.group === g.id));
+
+    function groupLabel(group) {
+      if (group.name) return group.name;
+      const tab = appState.tabs.find((t) => t.group === group.id);
+      return "group with " + (tab.title || "New Tab");
+    }
+
+    function activeGroup() {
+      return appState.tabs.find((t) => t.id === appState.activeTabId)?.group ?? null;
+    }
+
+    function groupActiveTab() {
+      const group = activeGroup();
+      if (group === null) sendIpc({ type: "group_tab", id: appState.activeTabId });
+      else window.editTabGroup(group);
+    }
+
+    function createGroupEl(id) {
+      const el = document.createElement("button");
+      el.innerHTML = `<svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m2 3.5 3 3 3-3"/></svg><span></span><em></em>`;
+      el.dataset.groupId = id;
+      let wasDragged = false;
+      el.addEventListener("pointerdown", (e) => {
+        wasDragged = false;
+        if (e.button !== 0) return;
+        drag = { els: wholeGroup(el), id, group: String(id), isGroup: true, start: tabAxis(e), moved: false };
+        el.setPointerCapture(e.pointerId);
+      });
+      el.addEventListener("pointermove", onTabDrag);
+      el.addEventListener("pointerup", () => {
+        wasDragged = !!drag && drag.moved;
+        endTabDrag();
+      });
+      el.addEventListener("pointercancel", endTabDrag);
+      el.addEventListener("click", () => {
+        if (!wasDragged) sendIpc({ type: "toggle_tab_group", id });
+        wasDragged = false;
+      });
+      el.addEventListener("contextmenu", () => window.editTabGroup(id));
+      return el;
+    }
+
+    function createGroupAddEl(id) {
+      const el = document.createElement("button");
+      el.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg><span>New tab</span>`;
+      el.dataset.groupId = id;
+      el.addEventListener("click", () => sendIpc({ type: "new_tab", incognito: false, group: id }));
+      return el;
+    }
+
+    function paintGroup(el, group) {
+      if (group) {
+        el.dataset.groupId = group.id;
+        el.dataset.groupColor = group.color;
+      } else {
+        delete el.dataset.groupId;
+        delete el.dataset.groupColor;
+      }
+    }
+
+    function editGroup(change) {
+      Object.assign(editedGroup, change);
+      sendIpc({ type: "edit_tab_group", id: editedGroup.id, name: editedGroup.name, color: editedGroup.color });
+      markGroupColor();
+    }
+
+    function markGroupColor() {
+      for (const btn of groupColors.children) btn.setAttribute("aria-checked", btn.dataset.groupColor === editedGroup.color);
+    }
+
+    for (const color of ["blue", "green", "orange", "pink", "purple", "teal", "red", "gray"]) {
+      const btn = document.createElement("button");
+      btn.className = "group-color";
+      btn.dataset.groupColor = color;
+      btn.setAttribute("role", "radio");
+      btn.title = color[0].toUpperCase() + color.slice(1);
+      btn.setAttribute("aria-label", btn.title);
+      btn.addEventListener("click", () => editGroup({ color }));
+      groupColors.appendChild(btn);
+    }
+    groupName.addEventListener("input", () => editGroup({ name: groupName.value }));
+    groupName.addEventListener("keydown", (e) => { if (e.key === "Enter") closePop(); });
+    onMenu("gm-new", () => sendIpc({ type: "new_tab", incognito: false, group: editedGroup.id }));
+    onMenu("gm-fold", () => sendIpc({ type: "toggle_tab_group", id: editedGroup.id }));
+    onMenu("gm-ungroup", () => sendIpc({ type: "dissolve_tab_group", id: editedGroup.id }));
+    onMenu("gm-close", () => sendIpc({ type: "close_tab_group", id: editedGroup.id }));
+
+    window.editTabGroup = function (id) {
+      const group = appState.tabGroups.find((g) => g.id === id);
+      const anchor = groupEls.get(id);
+      if (!group || !anchor) return;
+      editedGroup = { ...group };
+      groupName.value = group.name;
+      document.querySelector("#gm-fold span").textContent = group.collapsed ? "Expand group" : "Collapse group";
+      markGroupColor();
+      const r = anchor.getBoundingClientRect();
+      openPop(groupMenu, { x: r.left, y: r.bottom + 4 });
+      groupName.focus();
+      groupName.select();
+    };
+
+    // ---- Dragging tabs and groups ----
+    const isTab = (el) => el.classList.contains("tab");
+    const wholeGroup = (el) => (el.dataset.groupId ? [...tabBar.children].filter((c) => c.dataset.groupId === el.dataset.groupId) : [el]);
+
+    // What the dragged tab or group passes next: the elements it jumps over, and the group in
+    // which it then is. An open group starts with its name and ends with its + button, so a tab
+    // joins or leaves the group where it passes one of these.
+    function nextDragStep(forward) {
+      const beside = (el) => (forward ? el.nextElementSibling : el.previousElementSibling);
+      const next = beside(forward ? drag.els.at(-1) : drag.els[0]);
+      const isPinned = drag.els[0].classList.contains("pinned");
+      const canPass = !!next && (isTab(next) || !!next.dataset.groupId) && next.classList.contains("pinned") === isPinned;
+      if (!canPass) return null;
+      if (drag.isGroup) return { over: wholeGroup(next), group: drag.group };
+      const other = next.dataset.groupId || "";
+      if (!other) return { over: [next], group: "" };
+      if (groupEls.get(Number(other)).classList.contains("collapsed")) {
+        // Passes the whole group, or what is left of its own on this side.
+        const over = [];
+        for (let el = next; el && el.dataset.groupId === other; el = beside(el)) forward ? over.push(el) : over.unshift(el);
+        return { over, group: "" };
+      }
+      return { over: [next], group: isTab(next) || !drag.group ? other : "" };
+    }
+
     function onTabDrag(e) {
       if (!drag) return;
       const pos = tabAxis(e);
       if (!drag.moved) {
         if (Math.abs(pos - drag.start) < 6) return;
         drag.moved = true;
-        drag.el.classList.add("dragging");
+        for (const el of drag.els) el.classList.add("dragging");
       }
       const vertical = isVertical();
       const near = (el) => (vertical ? el.offsetTop : el.offsetLeft);
-      const size = (el) => (vertical ? el.offsetHeight : el.offsetWidth);
-      const swap = (other, forward) => {
-        const before = near(drag.el);
-        if (forward) other.after(drag.el);
-        else other.before(drag.el);
-        drag.start += near(drag.el) - before;
-      };
-      const canSwap = (el) => el && el.classList.contains("tab") && el.classList.contains("pinned") === drag.el.classList.contains("pinned");
-      const next = drag.el.nextElementSibling;
-      const prev = drag.el.previousElementSibling;
-      const delta = pos - drag.start;
-      if (canSwap(next) && delta > size(next) / 2) swap(next, true);
-      else if (canSwap(prev) && -delta > size(prev) / 2) swap(prev, false);
-      let shift = pos - drag.start;
-      if (shift < 0 && !canSwap(drag.el.previousElementSibling)) shift = 0;
-      if (shift > 0 && !canSwap(drag.el.nextElementSibling)) shift = 0;
-      drag.el.style.transform = vertical ? `translateY(${shift}px)` : `translateX(${shift}px)`;
+      const size = (els) => els.reduce((sum, el) => sum + (vertical ? el.offsetHeight : el.offsetWidth), 0);
+      let step;
+      // A quick drag can pass many tabs between two events.
+      for (let i = 0; i < 100; i++) {
+        const delta = pos - drag.start;
+        const forward = delta > 0;
+        step = nextDragStep(forward);
+        if (!step) break;
+        // The margin is wider than the gaps between tabs, or a tab would jump back and forth.
+        // The rest of a collapsed group has no size of its own.
+        const passed = size(step.over);
+        const needed = passed ? passed / 2 + 4 : size(drag.els) / 4;
+        if (Math.abs(delta) <= needed) break;
+        const before = near(drag.els[0]);
+        // The others move, because an element that leaves its place loses the pointer.
+        if (forward) drag.els[0].before(...step.over);
+        else drag.els.at(-1).after(...step.over);
+        drag.start += near(drag.els[0]) - before;
+        if (step.group !== drag.group) {
+          drag.group = step.group;
+          paintGroup(drag.els[0], appState.tabGroups.find((g) => String(g.id) === step.group));
+          drag.els[0].classList.toggle("grouped", !!step.group);
+        }
+      }
+      const shift = step ? pos - drag.start : 0;
+      for (const el of drag.els) el.style.transform = vertical ? `translateY(${shift}px)` : `translateX(${shift}px)`;
     }
 
     function endTabDrag() {
       if (!drag) return;
-      const { el, id, moved } = drag;
+      const { els, id, group, isGroup, moved } = drag;
       drag = null;
       if (!moved) return;
-      el.classList.remove("dragging");
-      el.style.transform = "";
-      const next = el.nextElementSibling;
-      sendIpc({ type: "move_tab", id, before: next && next.dataset.id ? Number(next.dataset.id) : null });
+      for (const el of els) {
+        el.classList.remove("dragging");
+        el.style.transform = "";
+      }
+      let next = els.at(-1).nextElementSibling;
+      while (next && next.dataset.groupId && !isTab(next)) next = next.nextElementSibling;
+      const before = next && next.dataset.id ? Number(next.dataset.id) : null;
+      if (isGroup) sendIpc({ type: "move_tab_group", id, before });
+      else sendIpc({ type: "move_tab", id, before, group: group ? Number(group) : null });
+    }
+
+    function drawGroup(group, shown) {
+      let el = groupEls.get(group.id);
+      if (!el) {
+        el = createGroupEl(group.id);
+        groupEls.set(group.id, el);
+        groupAddEls.set(group.id, createGroupAddEl(group.id));
+      }
+      const addEl = groupAddEls.get(group.id);
+      const count = shown.filter((t) => t.group === group.id).length;
+      const isDragged = !!drag && drag.moved && drag.els.includes(el);
+      el.className = "tab-group" + (group.collapsed ? " collapsed" : "") + (isDragged ? " dragging" : "");
+      el.dataset.groupColor = group.color;
+      el.children[1].textContent = group.name;
+      el.children[2].textContent = group.collapsed ? count : "";
+      el.setAttribute("aria-expanded", !group.collapsed);
+      el.setAttribute("aria-label", `${group.name || "Unnamed group"}, ${count} ${count === 1 ? "tab" : "tabs"}`);
+      el.title = `${group.name || "Unnamed group"} (${count})\nClick to ${group.collapsed ? "expand" : "collapse"}, right-click to edit`;
+      addEl.className = "group-add" + (group.collapsed ? " folded" : "") + (isDragged ? " dragging" : "");
+      addEl.dataset.groupColor = group.color;
+      addEl.title = "New tab in " + (group.name || "this group");
+      addEl.setAttribute("aria-label", addEl.title);
+      return el;
     }
 
     function renderTabs(state) {
-      const shown = state.tabs.filter((t) => !t.workspace || !state.activeWorkspace || t.workspace === state.activeWorkspace);
-      const alive = new Set(shown.map((t) => t.id));
-      for (const [id, el] of tabEls) {
-        if (!alive.has(id)) {
-          if (drag && drag.id === id) drag = null;
+      const shown = tabsOf(state);
+      const groups = new Map(shownGroups(state).map((g) => [g.id, g]));
+      const removeGone = (els, alive) => {
+        for (const [id, el] of els) {
+          if (alive.has(id)) continue;
+          if (drag && drag.els.includes(el)) endTabDrag();
           el.remove();
-          tabEls.delete(id);
+          els.delete(id);
         }
-      }
+      };
+      removeGone(tabEls, new Set(shown.map((t) => t.id)));
+      removeGone(groupEls, groups);
+      removeGone(groupAddEls, groups);
       // The pages in split view stand in the same order as their tabs.
       const split = shown.filter((t) => (state.splitPair || []).includes(t.id));
       const splitClass = state.splitTabId == null ? " paired" : " split";
-      const joined = split.length === 2 && shown.indexOf(split[1]) === shown.indexOf(split[0]) + 1;
+      const joined = split.length === 2 && split[0].group === split[1].group && shown.indexOf(split[1]) === shown.indexOf(split[0]) + 1;
       let prev = null;
+      const place = (el) => {
+        if (!drag || !drag.moved || !el.isConnected) {
+          const want = prev ? prev.nextElementSibling : tabBar.querySelector(".tab, .tab-group, .tab-actions");
+          if (want !== el) tabBar.insertBefore(el, want);
+        }
+        prev = el;
+      };
+      let lastGroup = null;
       for (const tab of shown) {
+        if (tab.group !== lastGroup) {
+          if (lastGroup !== null) place(groupAddEls.get(lastGroup));
+          if (tab.group !== null) place(drawGroup(groups.get(tab.group), shown));
+        }
+        lastGroup = tab.group;
         let el = tabEls.get(tab.id);
         if (!el) {
           el = createTabEl(tab.id);
           el.dataset.id = tab.id;
           tabEls.set(tab.id, el);
         }
-        if (!drag || !drag.moved) {
-          const want = prev ? prev.nextElementSibling : tabBar.querySelector(".tab, .tab-actions");
-          if (want !== el) tabBar.insertBefore(el, want);
-        }
-        prev = el;
+        place(el);
+        // A tab that is being dragged already shows the group in which it would be dropped.
+        const isDragged = !!drag && drag.moved && drag.els.includes(el);
+        const group = groups.get(isDragged && !drag.isGroup ? Number(drag.group) : tab.group);
+        paintGroup(el, group);
+        const isOnScreen = tab.id === state.activeTabId || tab.id === state.splitTabId;
 
         const side = split.length < 2 ? "" : tab === split[0] ? "left" : tab === split[1] ? "right" : "";
         const cls = "tab" + (tab.id === state.activeTabId ? " active" : "") + (side ? splitClass : "")
           + (joined && side === "left" ? " join-next" : "") + (joined && side === "right" ? " join-prev" : "")
-          + (tab.pinned ? " pinned" : "") + (tab.sleeping ? " sleeping" : "") + (drag && drag.moved && drag.el === el ? " dragging" : "");
+          + (tab.pinned ? " pinned" : "") + (tab.sleeping ? " sleeping" : "") + (isDragged ? " dragging" : "")
+          + (group ? " grouped" : "") + (group && group.collapsed && !isOnScreen ? " folded" : "");
         if (el.className !== cls) el.className = cls;
         const title = tab.title || "New Tab";
         const titleEl = el.children[1];
         if (titleEl.textContent !== title) titleEl.textContent = title;
         el.title = title + (tab.container ? "\nContainer: " + tab.container : "") + (tab.sleeping ? "\nSleeping to save memory" : "") + (tab.agent ? "\nAI agents can use this tab" : "")
-          + (side ? `\nOn the ${side} in split view` : "");
+          + (group && group.name ? "\nGroup: " + group.name : "") + (side ? `\nOn the ${side} in split view` : "");
 
         const iconEl = el.children[0];
         iconEl.classList.toggle("in-container", !!tab.container || tab.agent);
@@ -6014,11 +6584,12 @@
         }
         el.children[3].classList.toggle("right", side === "right");
       }
+      if (lastGroup !== null) place(groupAddEls.get(lastGroup));
       updateTabDensity();
     }
 
     function updateTabDensity() {
-      const last = [...tabEls.values()].find((el) => !el.classList.contains("pinned"));
+      const last = [...tabEls.values()].find((el) => !el.classList.contains("pinned") && !el.classList.contains("folded"));
       tabBar.classList.toggle("tight", !!last && !isVertical() && last.offsetWidth < 80);
     }
 
