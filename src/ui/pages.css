@@ -753,18 +753,3 @@ body.sidebar-collapsed .workspace-chip {
     flex: 1 1 260px;
   }
 }
-
-/* The old API client, until it is replaced */
-.drawer-body.old-api {
-  padding: 24px 32px;
-  overflow-y: auto;
-}
-
-.old-api .dev-section {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 14px 16px;
-  border-radius: 10px;
-  background: var(--bg-card);
-}

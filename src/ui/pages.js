@@ -693,10 +693,7 @@ PANELS.api = {
   title: "API client",
   icon: PAGE_ICONS.api,
   fill: true,
-  render(body) {
-    renderOldApiClient();
-    body.classList.add("old-api");
-  },
+  render: (body) => ApiClient.mount(body),
 };
 
 // ---- Dev utilities ----
