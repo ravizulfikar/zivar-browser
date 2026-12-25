@@ -39,6 +39,8 @@ fn qualities_come_with_their_sizes() {
         {"ext":"mhtml","vcodec":"none","acodec":"none","height":90},
         {"ext":"m4a","vcodec":"none","acodec":"mp4a","filesize":1000},
         {"ext":"mp4","vcodec":"avc1.4d","acodec":"none","height":720,"width":1280,"filesize":5000},
+        {"ext":"webm","vcodec":"none","acodec":"opus","filesize":1500},
+        {"ext":"mp4","vcodec":"avc1.4d","acodec":"none","height":720,"width":1280,"filesize_approx":8000},
         {"ext":"webm","vcodec":"vp9","acodec":"none","height":720,"width":1280,"filesize":9000},
         {"ext":"mp4","vcodec":"av01","acodec":"none","height":480,"width":854,"tbr":8},
         {"ext":"mp4","vcodec":"avc1","acodec":"mp4a","height":360,"width":640,"filesize_approx":3000.5},

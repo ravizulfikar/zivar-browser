@@ -220,8 +220,15 @@ fn choices(info: &Info) -> Result<Vec<Choice>, String> {
     if formats.is_empty() {
         return Err(if all.is_empty() { "No video was found on this page" } else { PROTECTED }.into());
     }
-    let larger = |a: &&&Format, b: &&&Format| a.size(seconds).total_cmp(&b.size(seconds));
-    let sound = formats.iter().filter(|format| !format.has_picture() && format.has_sound()).max_by(larger);
+    // Like yt-dlp, which takes a plain file before a stream of the same quality. Only files have an exact size.
+    let larger = |a: &&&Format, b: &&&Format| {
+        a.filesize.is_some().cmp(&b.filesize.is_some()).then(a.size(seconds).total_cmp(&b.size(seconds)))
+    };
+    let is_m4a = |format: &Format| format.ext.as_deref() == Some("m4a");
+    let sound = formats
+        .iter()
+        .filter(|format| !format.has_picture() && format.has_sound())
+        .max_by(|a, b| is_m4a(a).cmp(&is_m4a(b)).then(larger(a, b)));
     let mut heights: Vec<u64> = formats.iter().filter(|format| format.has_picture()).filter_map(|format| format.height.map(|height| height as u64)).collect();
     heights.sort_unstable_by(|a, b| b.cmp(a));
     heights.dedup();
