@@ -121,19 +121,20 @@ pub fn show_in_folder(path: &str) -> std::io::Result<()> {
         .map(drop);
 }
 
-/// Asks for a folder with the system's own dialog. `None` when the person cancels.
+/// Asks for a folder or a file with the system's own dialog. `None` when the person cancels.
 #[cfg(target_os = "windows")]
-pub fn pick_folder(owner: isize) -> Option<String> {
+pub fn pick_path(owner: isize, folder: bool) -> Option<String> {
     use webview2_com::take_pwstr;
     use windows::Win32::Foundation::HWND;
     use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
     use windows::Win32::UI::Shell::{
-        FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH,
+        FILEOPENDIALOGOPTIONS, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH,
     };
     unsafe {
         let dialog: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-        dialog.SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM).ok()?;
+        let kind = if folder { FOS_PICKFOLDERS } else { FILEOPENDIALOGOPTIONS::default() };
+        dialog.SetOptions(kind | FOS_FORCEFILESYSTEM).ok()?;
         dialog.Show(Some(HWND(owner as _))).ok()?;
         let path = dialog.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
         Some(take_pwstr(path))

@@ -3,6 +3,8 @@
 mod adblock;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod agent;
+mod api_client;
+mod api_connect;
 mod downloads;
 mod error_page;
 mod groups;
@@ -75,8 +77,15 @@ const NEWTAB_DEFAULT_ATTRS: &str = r#"data-theme="dark" data-search="google""#;
 static NEWTAB_ATTRS: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
 const CHROME_HTML: &str = include_str!("ui/chrome.html");
 /// The parts of chrome.html in files of their own. Opened on its own, the page finds them itself.
-const CHROME_STYLES: [(&str, &str); 1] = [("pages.css", include_str!("ui/pages.css"))];
-const CHROME_SCRIPTS: [(&str, &str); 1] = [("pages.js", include_str!("ui/pages.js"))];
+const CHROME_STYLES: [(&str, &str); 2] = [
+    ("pages.css", include_str!("ui/pages.css")),
+    ("api_client.css", include_str!("ui/api_client.css")),
+];
+const CHROME_SCRIPTS: [(&str, &str); 3] = [
+    ("pages.js", include_str!("ui/pages.js")),
+    ("api_core.js", include_str!("ui/api_core.js")),
+    ("api_client.js", include_str!("ui/api_client.js")),
+];
 const APP_ICON_RGBA: &[u8] = include_bytes!("../assets/icon_64.rgba");
 
 const CONTENT_SHORTCUT_JS: &str = r#"
@@ -652,7 +661,7 @@ enum IpcCommand {
     AddWorkspace { name: String },
     EditWorkspace { name: String, new_name: String, color: String },
     DeleteWorkspace { name: String },
-    SendApiRequest { method: String, url: String, headers: String, body: String },
+    Api { command: api_client::Command },
     PickColor,
     ToggleFontInspector,
     GenerateQr,
@@ -830,16 +839,6 @@ struct DevLogEntry {
     message: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ApiResponseData {
-    status: u16,
-    elapsed_ms: u128,
-    headers: String,
-    body: String,
-    error: Option<String>,
-}
-
 #[derive(Debug)]
 enum UserEvent {
     IpcMessage(IpcCommand),
@@ -852,8 +851,9 @@ enum UserEvent {
     PasskeyCreated(storage::PasskeyRecord),
     PasskeyUsed(String),
     ScreenshotDone(String),
-    ApiResponse(ApiResponseData),
     Update(update::State),
+    /// A message for the API client panel.
+    ApiClient(serde_json::Value),
     TitleChanged(u32, String),
     /// `same_page` is set when the page changed its own address without loading another one.
     UrlChanged { id: u32, url: String, same_page: bool },
@@ -2610,6 +2610,8 @@ fn main() -> wry::Result<()> {
         .unwrap_or_else(|| "Default".to_string());
     let mut next_userscript_id: u32 = data.userscripts.iter().map(|u| u.id).max().unwrap_or(0) + 1;
     let mut blocked_count: u64 = 0;
+    // Made when the API client is first opened.
+    let mut api_client: Option<api_client::ApiClient> = None;
     let mut network_open = false;
     #[cfg(target_os = "windows")]
     let mut network_monitor: Option<network::Monitor> = None;
@@ -3227,11 +3229,9 @@ fn main() -> wry::Result<()> {
                         blocked_count,
                     );
                 }
-                UserEvent::ApiResponse(res) => {
-                    if let Ok(json) = serde_json::to_string(&res) {
-                        let script = format!("if(window.onApiResponse) window.onApiResponse({json});");
-                        let _ = chrome_webview.evaluate_script(&script);
-                    }
+                UserEvent::ApiClient(message) => {
+                    let script = format!("if(window.onApiClient) window.onApiClient({message});");
+                    let _ = chrome_webview.evaluate_script(&script);
                 }
                 UserEvent::Update(state) => {
                     if let Ok(json) = serde_json::to_string(&state) {
@@ -4151,6 +4151,9 @@ fn main() -> wry::Result<()> {
                     "print" => {
                         send!(IpcCommand::Print);
                     }
+                    "save_page" if tabs.get(&active_tab).is_some_and(|t| t.url == pages::address("api")) => {
+                        let _ = chrome_webview.evaluate_script("ApiClient.save()");
+                    }
                     "save_page" => {
                         send!(IpcCommand::SavePage);
                     }
@@ -4603,7 +4606,7 @@ fn main() -> wry::Result<()> {
                     }
                     IpcCommand::PickDownloadDir => {
                         #[cfg(target_os = "windows")]
-                        if let Some(dir) = downloads::pick_folder(window.hwnd()) {
+                        if let Some(dir) = downloads::pick_path(window.hwnd(), true) {
                             storage::set_downloads_dir(&dir);
                             data.settings.download_dir = dir;
                             storage::save_data(&data);
@@ -5424,92 +5427,21 @@ fn main() -> wry::Result<()> {
                             group: None,
                         });
                     }
-                    IpcCommand::SendApiRequest { method, url, headers, body } => {
+                    IpcCommand::Api { command } => {
+                        #[cfg(target_os = "windows")]
+                        if let api_client::Command::PickFile { target } = &command
+                            && let Some(path) = downloads::pick_path(window.hwnd(), false)
+                        {
+                            let _ = proxy.send_event(UserEvent::ApiClient(
+                                serde_json::json!({ "type": "file", "target": target, "path": path }),
+                            ));
+                        }
                         let api_proxy = proxy.clone();
-                        std::thread::spawn(move || {
-                            let start = std::time::Instant::now();
-                            let cfg = ureq::config::Config::builder()
-                                .http_status_as_error(false)
-                                .build();
-                            let agent = cfg.new_agent();
-
-                            let parse_headers = |raw: &str| -> Vec<(String, String)> {
-                                raw.lines()
-                                    .filter_map(|line| {
-                                        let (k, v) = line.split_once(':')?;
-                                        Some((k.trim().to_string(), v.trim().to_string()))
-                                    })
-                                    .collect()
-                            };
-                            let hdrs = parse_headers(&headers);
-
-                            let res = match method.to_uppercase().as_str() {
-                                "POST" => {
-                                    let mut r = agent.post(&url);
-                                    for (k, v) in &hdrs {
-                                        r = r.header(k, v);
-                                    }
-                                    r.send(body.as_bytes())
-                                }
-                                "PUT" => {
-                                    let mut r = agent.put(&url);
-                                    for (k, v) in &hdrs {
-                                        r = r.header(k, v);
-                                    }
-                                    r.send(body.as_bytes())
-                                }
-                                "PATCH" => {
-                                    let mut r = agent.patch(&url);
-                                    for (k, v) in &hdrs {
-                                        r = r.header(k, v);
-                                    }
-                                    r.send(body.as_bytes())
-                                }
-                                "DELETE" => {
-                                    let mut r = agent.delete(&url);
-                                    for (k, v) in &hdrs {
-                                        r = r.header(k, v);
-                                    }
-                                    r.call()
-                                }
-                                _ => {
-                                    let mut r = agent.get(&url);
-                                    for (k, v) in &hdrs {
-                                        r = r.header(k, v);
-                                    }
-                                    r.call()
-                                }
-                            };
-
-                            let elapsed_ms = start.elapsed().as_millis();
-                            let payload = match res {
-                                Ok(resp) => {
-                                    let status = resp.status().as_u16();
-                                    let hdr_str = resp
-                                        .headers()
-                                        .iter()
-                                        .map(|(k, v)| format!("{k}: {}", v.to_str().unwrap_or("")))
-                                        .collect::<Vec<_>>()
-                                        .join("\n");
-                                    let body_text = resp.into_body().read_to_string().unwrap_or_default();
-                                    ApiResponseData {
-                                        status,
-                                        elapsed_ms,
-                                        headers: hdr_str,
-                                        body: body_text,
-                                        error: None,
-                                    }
-                                }
-                                Err(err) => ApiResponseData {
-                                    status: 0,
-                                    elapsed_ms,
-                                    headers: String::new(),
-                                    body: String::new(),
-                                    error: Some(err.to_string()),
-                                },
-                            };
-                            let _ = api_proxy.send_event(UserEvent::ApiResponse(payload));
-                        });
+                        api_client
+                            .get_or_insert_with(|| api_client::ApiClient::new(storage::app_data_dir()))
+                            .handle(command, move |message| {
+                                let _ = api_proxy.send_event(UserEvent::ApiClient(message));
+                            });
                     }
                     IpcCommand::PickColor => {
                         if let Some(tab) = tabs.get(&active_tab) {
