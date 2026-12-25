@@ -16,6 +16,12 @@ jobs:
           cargo build --release
           if ($LASTEXITCODE) { exit 1 }
           Copy-Item target/release/rust-browser.exe target/release/zivar-browser.exe
+          if (-not (Test-Path target/release/WebView2Loader.dll)) {
+            'WebView2Loader.dll was not copied by build.rs'
+            $dll = Get-ChildItem -Recurse target -Filter WebView2Loader.dll | Where-Object FullName -match 'x64' | Select-Object -First 1
+            $dll.FullName
+            Copy-Item $dll.FullName target/release/
+          }
           cd installer; cargo build --release
           if ($LASTEXITCODE) { exit 1 }
       - name: Install, update, remove
