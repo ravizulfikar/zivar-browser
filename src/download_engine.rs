@@ -169,6 +169,9 @@ impl Plan {
     /// Takes over what the server says about the file now. Parts from an earlier attempt only
     /// stay when it is still the same file.
     fn update(&mut self, found: &Found, connections: usize) -> Result<(), String> {
+        if self.total.is_some() && self.total != found.total && found.mime == "text/html" {
+            return Err("The website sent a page instead of the file. Sign in there again, then try again".into());
+        }
         let is_same = self.resumable
             && found.resumable
             && self.total == found.total
@@ -767,13 +770,15 @@ struct Failure {
     may_pass: bool,
     /// The address no longer works, but the one before the redirects may lead to a new one.
     is_stale: bool,
+    /// The server answered, but with a refusal.
+    is_refusal: bool,
     /// How long the server asks to wait.
     wait: Option<Duration>,
 }
 
 impl Failure {
     fn new(text: impl Into<String>, may_pass: bool) -> Self {
-        Self { text: text.into(), may_pass, is_stale: false, wait: None }
+        Self { text: text.into(), may_pass, is_stale: false, is_refusal: false, wait: None }
     }
 
     fn of(err: ureq::Error) -> Self {
@@ -803,6 +808,7 @@ impl Failure {
         Self {
             may_pass: status.is_server_error() || matches!(status.as_u16(), 408 | 425 | 429),
             is_stale: matches!(status.as_u16(), 401 | 403 | 404 | 410),
+            is_refusal: true,
             wait: wait.map(|seconds| Duration::from_secs(seconds).min(Duration::from_secs(120))),
             text,
         }
@@ -1226,7 +1232,7 @@ impl Transfer {
             }
             failures += 1;
             // Many servers allow only some connections, so the others finish the work.
-            if are_others_busy && !progress && self.found.resumable {
+            if are_others_busy && (failure.is_refusal && !progress || failures >= MAX_FAILURES) {
                 return;
             }
             if !failure.may_pass || failures >= MAX_FAILURES {
@@ -1279,6 +1285,8 @@ impl Transfer {
             let Part { next, end, .. } = open(&self.run.parts)[at];
             if read == 0 {
                 if end == UNKNOWN_END {
+                    // An earlier attempt may have got further.
+                    self.file.set_len(next).map_err(|err| Failure::of_file(&err))?;
                     open(&self.run.parts)[at].end = next;
                     return Ok(());
                 }

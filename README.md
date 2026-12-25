@@ -44,6 +44,10 @@ Everything runs locally with zero telemetry — your bookmarks, containers, encr
 - **Tab Management**: middle-click (scroll click) to close, right-click tab actions (Pin, Mute, Sleep/Hibernate to save RAM, Duplicate, Close Others, Move Workspace), and reopen closed tab (`Ctrl+Shift+T`).
 - **Tools & Productivity**: a Tools button that lists every feature with a short explanation, one-click pinning to the toolbar, Command Palette (`Ctrl+K`), Bookmarks Bar (`Ctrl+Shift+B`), Reader Mode, Force Dark Mode, Always-on-Top window pin, Offline QR Code Share, Window Screenshot, Page-to-Markdown Clipper, UUID v4 & NanoID generators.
 
+**Downloads**
+- **Built-in download manager**: up to 16 connections per file, pause and resume (also after closing Zivar), automatic retries, a queue with its own order, a speed limit, and optional folders by kind. On Windows it takes over the file types you choose from websites, with your sign-ins, and asks first; other files, one-time links and form results download in the usual way.
+- **More than one link**: paste many at once, or a range such as `photo-[001-120].jpg`. Replace a link that stopped working without starting over, and compare a finished file with its MD5, SHA-1 or SHA-256.
+
 **Multimedia & Audio Experience**
 - **Built-in Audio FX Studio**: 6 one-click DSP presets (`Flat`, `Bass Boost`, `Cinema`, `Vocal`, `Lo-Fi`, `Night`), **0–300% Volume Booster**, 3-Band live EQ (`Bass`, `Mid`, `High`), and anti-clipping compressor.
 - **Live Audio Visualizer**: real-time 16-band Holo Blue frequency spectrum bar (`AnalyserNode`).

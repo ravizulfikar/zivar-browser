@@ -65,6 +65,9 @@ impl Server {
         if path == "/gone" {
             return output.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n").ok();
         }
+        if path == "/sign-in" {
+            return output.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 2\r\n\r\nhi").ok();
+        }
         if let Some(target) = path.strip_prefix("/to/") {
             let head = format!("HTTP/1.1 302 Found\r\nLocation: {target}\r\nSet-Cookie: ticket=7; Path=/\r\nContent-Length: 0\r\n\r\n");
             return output.write_all(head.as_bytes()).ok();
@@ -376,6 +379,20 @@ fn a_dead_link_can_be_replaced() {
     let done = bench.until(1, downloads::DONE);
     assert!(is_whole(&server, &done) && done.filename == "a.zip");
     assert!(!open(&server.requests).iter().any(|request| request.contains("bytes=0-1")), "started over");
+}
+
+#[test]
+fn a_sign_in_page_does_not_replace_the_file() {
+    let (server, base) = Server::start(4 * MB);
+    server.delay.store(60, Ordering::SeqCst);
+    let bench = Bench::new("sign-in", DownloadSettings::default());
+    bench.add(1, format!("{base}/a.zip"));
+    bench.until_received(1, 1);
+    bench.engine.pause(1);
+    let paused = bench.until(1, downloads::PAUSED);
+    bench.engine.change_address(1, &format!("{base}/to//sign-in"), Login::default());
+    let failed = bench.until(1, downloads::FAILED);
+    assert!(failed.error.contains("Sign in") && failed.received == paused.received, "{failed:?}");
 }
 
 #[test]
