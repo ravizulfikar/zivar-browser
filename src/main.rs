@@ -6029,6 +6029,7 @@ fn main() -> wry::Result<()> {
                             active_workspace = workspace;
                             unsplit!(id);
                             activate!(id);
+                            wake_shown!();
                             apply_layout(
                                 &window,
                                 &chrome_webview,
