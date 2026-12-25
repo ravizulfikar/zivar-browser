@@ -122,8 +122,6 @@ pub struct Push {
     /// The service workers that showed a notification since the start, as container and scope.
     shown: HashSet<(Option<String>, String)>,
     closings: Vec<Closing>,
-    /// Tabs whose page still has to close its own notifications before Zivar quits.
-    pages_left: HashSet<u32>,
 }
 
 fn file_path() -> std::path::PathBuf {
@@ -150,7 +148,6 @@ impl Push {
             workers: HashMap::new(),
             shown: HashSet::new(),
             closings: Vec::new(),
-            pages_left: HashSet::new(),
         };
         push.connect_if_needed();
         push
@@ -440,38 +437,40 @@ impl Push {
         pages: impl Iterator<Item = &'a crate::Tab>,
     ) {
         self.client = None;
-        for tab in pages {
-            let ask = HSTRING::from(r#"{"zivarCloseNotifications":true}"#);
-            if unsafe { tab.webview.webview().PostWebMessageAsJson(&ask) }.is_ok() {
-                self.pages_left.insert(tab.id);
-            }
-        }
         // A container without a tab closed its notifications together with its last tab.
         let shown = self
             .shown
             .drain()
             .filter_map(|(container, scope)| Some((webview_of(container.as_deref())?, scope)))
             .collect();
-        self.close(toolbar, shown, None);
+        self.close(toolbar, shown, pages.filter(|tab| ask_page(tab)).map(|tab| tab.id).collect(), None);
+        let until = Instant::now() + QUIT_WITHIN;
+        self.closings.iter_mut().for_each(|closing| closing.until = closing.until.min(until));
     }
 
-    /// Closes the notifications of a container together with its last tab, because afterwards
-    /// nothing reaches them. The tab stays until then.
-    pub fn close_container(&mut self, toolbar: &WebView, tab: crate::Tab) {
-        let of_tab = |(container, _): &(Option<String>, String)| *container == tab.container;
-        if tab.container.is_none() || !self.shown.iter().any(of_tab) {
+    /// Drops a tab once the notifications that nothing reaches without it are closed: those of its
+    /// page, and those of its container when this is the last tab in it.
+    pub fn close_tab(&mut self, toolbar: &WebView, tab: crate::Tab, is_last: bool) {
+        let mut scopes = Vec::new();
+        if is_last && tab.container.is_some() {
+            let of_tab = |(container, _): &(Option<String>, String)| *container == tab.container;
+            scopes.extend(self.shown.extract_if(of_tab).map(|(_, scope)| scope));
+        }
+        let asks_page = tab.notifying_until.is_some() && ask_page(&tab);
+        if scopes.is_empty() && !asks_page {
             return;
         }
-        let scopes: Vec<String> = self.shown.extract_if(of_tab).map(|(_, scope)| scope).collect();
+        let pages = asks_page.then_some(tab.id).into_iter().collect();
         let tab = Rc::new(tab);
         let shown = scopes.into_iter().map(|scope| (&tab.webview, scope)).collect();
-        self.close(toolbar, shown, Some(Rc::clone(&tab)));
+        self.close(toolbar, shown, pages, Some(Rc::clone(&tab)));
     }
 
     fn close(
         &mut self,
         toolbar: &WebView,
         shown: Vec<(&WebView, String)>,
+        pages: HashSet<u32>,
         tab: Option<Rc<crate::Tab>>,
     ) {
         let left: Rc<RefCell<Vec<Shown>>> = Rc::default();
@@ -493,22 +492,27 @@ impl Push {
             core: toolbar.webview(),
             left,
             asked: Rc::default(),
+            pages,
             until: Instant::now() + CLOSE_WITHIN,
             _tab: tab,
         });
-        let _ = self.proxy.send_event(UserEvent::PushClosing);
+        // An earlier one keeps the event coming.
+        if self.closings.len() == 1 {
+            let _ = self.proxy.send_event(UserEvent::PushClosing);
+        }
     }
 
     /// A page closed the notifications that it showed itself.
     pub fn page_closed(&mut self, tab: u32) {
-        self.pages_left.remove(&tab);
+        for closing in &mut self.closings {
+            closing.pages.remove(&tab);
+        }
     }
 
     /// Goes on with closing notifications. `true` when all are closed or it took too long.
     pub fn is_closed(&mut self) -> bool {
-        let pages_left = !self.pages_left.is_empty();
         self.closings.retain(|closing| {
-            let done = closing.left.borrow().is_empty() && !pages_left;
+            let done = closing.left.borrow().is_empty() && closing.pages.is_empty();
             !done && Instant::now() < closing.until
         });
         if self.closings.is_empty() {
@@ -530,8 +534,20 @@ impl Push {
     }
 }
 
-/// How long quitting may take when notifications have to be closed first.
-const CLOSE_WITHIN: Duration = Duration::from_millis(2500);
+/// How long a closed tab may live on for its notifications. A slow computer needs a while.
+const CLOSE_WITHIN: Duration = Duration::from_secs(30);
+
+/// The same for quitting, when the window is gone already.
+const QUIT_WITHIN: Duration = Duration::from_secs(5);
+
+/// Asks a page to close the notifications that it showed itself. It answers with
+/// `notifications_closed`.
+fn ask_page(tab: &crate::Tab) -> bool {
+    // A paused page would not answer.
+    crate::resume_webview(&tab.webview, true);
+    let ask = HSTRING::from(r#"{"zivarCloseNotifications":true}"#);
+    unsafe { tab.webview.webview().PostWebMessageAsJson(&ask) }.is_ok()
+}
 
 /// A service worker with notifications, in the profile that DevTools names once it is asked.
 struct Shown {
@@ -545,8 +561,10 @@ struct Closing {
     left: Rc<RefCell<Vec<Shown>>>,
     /// The targets that were asked already.
     asked: Rc<RefCell<HashSet<String>>>,
+    /// The tabs whose page did not confirm yet.
+    pages: HashSet<u32>,
     until: Instant,
-    /// Keeps the profile of a container alive.
+    /// Keeps the page and the profile of a closed tab alive.
     _tab: Option<Rc<crate::Tab>>,
 }
 

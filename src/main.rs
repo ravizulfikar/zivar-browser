@@ -2600,6 +2600,19 @@ fn main() -> wry::Result<()> {
                 }
             };
         }
+        // Drops a closed tab, on Windows only after its notifications are gone.
+        macro_rules! drop_tab {
+            ($tab:expr) => {
+                let tab = $tab;
+                #[cfg(target_os = "windows")]
+                {
+                    let is_last = !tabs.values().any(|t| t.container == tab.container);
+                    push.close_tab(&chrome_webview, tab, is_last);
+                }
+                #[cfg(not(target_os = "windows"))]
+                drop(tab);
+            };
+        }
         #[cfg(target_os = "windows")]
         macro_rules! bring_forward {
             ($tab:expr) => {
@@ -2656,13 +2669,13 @@ fn main() -> wry::Result<()> {
                     {
                         window.set_visible(false);
                         push::hide_notifications(&chrome_webview);
-                        let pages = || tabs.values().filter(|t| t.notifying_until.is_some());
-                        // A paused page could not close its notifications.
-                        pages().for_each(|t| resume_webview(&t.webview, true));
+                        for tab in downloading_tabs.drain(..) {
+                            drop_tab!(tab);
+                        }
                         push.close_all(
                             &chrome_webview,
                             |container| push_webview(container, &chrome_webview, &tabs, active_tab),
-                            pages(),
+                            tabs.values().filter(|t| t.notifying_until.is_some()),
                         );
                         quitting = true;
                     }
@@ -3123,7 +3136,11 @@ fn main() -> wry::Result<()> {
                             }
                         }
                         save_downloads!();
-                        downloading_tabs.retain(|tab| has_active_download(&downloads, tab.id));
+                        for tab in downloading_tabs
+                            .extract_if(.., |tab| !has_active_download(&downloads, tab.id))
+                        {
+                            drop_tab!(tab);
+                        }
                         sync!();
                     }
                 },
@@ -3943,10 +3960,7 @@ fn main() -> wry::Result<()> {
                                 if has_active_download(&downloads, id) {
                                     downloading_tabs.push(removed);
                                 } else {
-                                    #[cfg(target_os = "windows")]
-                                    if !tabs.values().any(|t| t.container == removed.container) {
-                                        push.close_container(&chrome_webview, removed);
-                                    }
+                                    drop_tab!(removed);
                                 }
                             }
                             if split_tab == Some(id) {
@@ -5725,10 +5739,7 @@ fn main() -> wry::Result<()> {
                                 if has_active_download(&downloads, tid) {
                                     downloading_tabs.push(removed);
                                 } else {
-                                    #[cfg(target_os = "windows")]
-                                    if !tabs.values().any(|t| t.container == removed.container) {
-                                        push.close_container(&chrome_webview, removed);
-                                    }
+                                    drop_tab!(removed);
                                 }
                             }
                             if split_tab == Some(tid) {
