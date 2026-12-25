@@ -161,7 +161,7 @@ PANELS.settings = {
   title: "Settings",
   icon: PAGE_ICONS.settings,
   search: "Search settings",
-  uses: (s) => s.settings,
+  uses: (s) => [s.settings, s.connectionWaits],
   live(s) {
     const note = document.getElementById("set-blocked");
     if (note) note.textContent = s.blockedCount ? `Stops them before they load, which also saves memory. ${s.blockedCount.toLocaleString()} blocked since Zivar started.` : "Stops them before they load, which also saves memory";
@@ -203,6 +203,7 @@ PANELS.settings = {
         sites,
         row("Clear browsing data", `Removes history, cookies and cache, and signs you out of websites in the workspace “${appState.activeWorkspace}”. Other workspaces and containers stay signed in.`,
           sureButton(null, "Clear data", "Clear and sign out", send("clear_browsing_data")))),
+      connectionSettings(),
       group("Downloads", null,
         row("Download folder", s.downloadDir || "Your system's Downloads folder",
           s.downloadDir && button("Reset", send("reset_download_dir")),
@@ -219,6 +220,120 @@ PANELS.settings = {
     notifySites.forEach((list, jar) => window.onNotificationSites(jar, list));
     sendIpc({ type: "list_notification_sites" });
   },
+};
+
+// The DNS services that Zivar offers, by the addresses that src/connection.rs knows them by.
+const DNS_SERVICES = [
+  ["https://1.1.1.1/dns-query https://1.0.0.1/dns-query", "Cloudflare (1.1.1.1)"],
+  ["https://8.8.8.8/dns-query https://8.8.4.4/dns-query", "Google (8.8.8.8)"],
+  ["https://9.9.9.9/dns-query https://149.112.112.112/dns-query", "Quad9 (9.9.9.9)"],
+  ["https://94.140.14.14/dns-query https://94.140.15.15/dns-query", "AdGuard (94.140.14.14)"],
+];
+
+// Which own server is being filled in, although nothing was saved yet.
+const connectionDraft = { ownDns: false, ownProxy: false };
+
+function connectionSettings() {
+  if (!appState.connectionSupported) {
+    return group("Network", null, row("DNS and proxy", "Zivar uses those of your system. Choosing others works only on Windows for now."));
+  }
+  const { dns, proxy, proxyServer } = appState.settings.connection;
+  const draft = connectionDraft;
+  const problem = (part) => h("p.set-note.set-error", { id: part + "-problem", role: "alert" });
+
+  const isListed = !dns || DNS_SERVICES.some(([server]) => server === dns);
+  const ownDns = draft.ownDns || !isListed;
+  const server = field("1.1.1.1 or https://dns.example.com/dns-query", { id: "dns-server", keep: "dns-server", value: isListed ? "" : dns, "aria-label": "DNS server", onEnter: () => saveDns() });
+  const saveServer = button("Save", () => saveDns(), "primary", { id: "dns-save" });
+  const saveDns = () => {
+    if (!server.value.trim()) return server.focus();
+    // Zivar first asks the server something, which can take a few seconds.
+    saveServer.disabled = true;
+    saveServer.textContent = "Checking…";
+    showConnectionProblem("dns", "");
+    sendIpc({ type: "set_dns", server: server.value });
+  };
+
+  const ownProxy = draft.ownProxy || proxy === "server";
+  const kind = choice("Kind of proxy", [["http", "HTTP"], ["socks5", "SOCKS5"]], proxyServer.kind, () => syncKind());
+  const address = field("proxy.example.com:8080", { id: "proxy-address", keep: "proxy-address", value: proxyServer.address, "aria-label": "Address and port of the proxy", onEnter: () => saveProxy() });
+  const username = field("Username, if it needs one", { keep: "proxy-username", value: proxyServer.username, onEnter: () => saveProxy() });
+  const password = field(proxyServer.password ? "Password (saved)" : "Password", { type: "password", "aria-label": "Password for the proxy", onEnter: () => saveProxy() });
+  const bypass = field("Websites without the proxy, such as *.example.com or 192.168.0.0/16", { keep: "proxy-bypass", value: proxyServer.bypass.replaceAll(";", ", "), "aria-label": "Websites without the proxy", onEnter: () => saveProxy() });
+  const login = line(username, password);
+  kind.dataset.keep = "proxy-kind";
+  kind.addEventListener("input", () => syncKind());
+  const syncKind = () => { login.hidden = kind.value === "socks5"; };
+  syncKind();
+  const saveProxy = () => {
+    if (!address.value.trim()) return address.focus();
+    const signsIn = kind.value === "http";
+    sendIpc({
+      type: "set_proxy_server", kind: kind.value, address: address.value, bypass: bypass.value,
+      username: signsIn ? username.value : "",
+      // An empty field keeps the saved password, which this page never gets to see.
+      password: password.value || (username.value.trim() !== proxyServer.username ? "" : null),
+    });
+  };
+
+  return group("Network", "Only for Zivar. Other programs on this computer keep their own.",
+    ...[
+      appState.connectionWaits && h("div.set-row.set-waits", { role: "status" },
+        rowText("Restart Zivar to use the new network settings", "Your tabs open again, except incognito tabs."),
+        h("div.set-controls", null, button("Restart browser", () => sendIpc({ type: "restart" }), "primary"))),
+      row("DNS server", dns
+        ? "Finds the addresses of websites. Lookups are encrypted and never go to the DNS server of Windows."
+        : "Finds the addresses of websites. Zivar now asks the DNS server of Windows.",
+        choice("DNS server", [["", "Same as system"], ...DNS_SERVICES, ["own", "Another server"]], ownDns ? "own" : dns, (picked) => {
+          draft.ownDns = picked === "own";
+          if (draft.ownDns) focusNext = "dns-server";
+          else sendIpc({ type: "set_dns", server: picked });
+          renderDrawer();
+        })),
+      ownDns && stack("Your DNS server", "It has to support DNS over HTTPS. Zivar tries it before it saves.",
+        line(server, saveServer),
+        problem("dns")),
+      row("Proxy", {
+        system: "Passes your connections on. Zivar now uses the proxy of Windows, if there is one.",
+        direct: "Zivar connects directly, also when Windows has a proxy.",
+        server: "All websites go through your proxy, which also finds their addresses. Voice and video calls can still connect directly.",
+      }[proxy],
+        choice("Proxy", [["system", "Same as system"], ["direct", "No proxy"], ["server", "Own proxy"]], ownProxy ? "server" : proxy, (mode) => {
+          draft.ownProxy = mode === "server";
+          if (draft.ownProxy && !proxyServer.address) focusNext = "proxy-address";
+          sendIpc({ type: "set_proxy_mode", mode });
+          renderDrawer();
+        })),
+      ownProxy && stack("Your proxy", null,
+        line(kind, address),
+        login,
+        line(bypass, button("Save", saveProxy, "primary")),
+        problem("proxy")),
+    ].filter(Boolean));
+}
+
+function showConnectionProblem(part, text) {
+  const note = document.getElementById(part + "-problem");
+  if (note) note.textContent = text;
+}
+
+// Zivar saved a DNS server or proxy, or says why not. What was typed stays when it did not.
+window.onConnectionSaved = function (part, error) {
+  if (error) {
+    const save = document.getElementById(part + "-save");
+    if (save) {
+      save.disabled = false;
+      save.textContent = "Save";
+    }
+    showConnectionProblem(part, error);
+    return;
+  }
+  // The settings now have the values, in the form that Zivar gave them.
+  connectionDraft[part === "dns" ? "ownDns" : "ownProxy"] = false;
+  const { typed } = memoryOf("settings");
+  for (const key of Object.keys(typed)) if (key.startsWith(part)) delete typed[key];
+  drawerBody.querySelectorAll(`[data-keep^="${part}"]`).forEach((el) => el.removeAttribute("data-keep"));
+  if (currentPanel === "settings") renderDrawer();
 };
 
 // Lists the websites that may send notifications. There is one list for every jar with an open
@@ -909,7 +1024,7 @@ function updateView() {
     case "installing":
       return { title: `Installing Zivar ${u.version}`, note: "Almost done. You can keep browsing.", progress: 90 + u.percent / 10 };
     case "ready":
-      return { title: `Zivar ${u.version} is installed`, note: "Restart the browser to use it. Your tabs open again, except incognito tabs.", button: "Restart browser", action: "update_restart" };
+      return { title: `Zivar ${u.version} is installed`, note: "Restart the browser to use it. Your tabs open again, except incognito tabs.", button: "Restart browser", action: "restart" };
     case "failed":
       return { title: "Zivar was not updated", note: u.message, button: "Try again", action: "update_install" };
     default:

@@ -62,6 +62,7 @@ Everything runs locally with zero telemetry — your bookmarks, containers, encr
 - **Local Password Vault & Passkeys**: AES-256-GCM encrypted credential store (`vault.enc`) with one-click autofill, plus WebAuthn / FIDO2 Passkey support (Native OS Windows Hello / Touch ID or Zivar Local ES256 Software Authenticator).
 - **Browser Data Import**: Zivar offers to import bookmarks & history from Google Chrome on the first start, with a choice of profile. Edge, Brave and Firefox are in Settings. Passwords come over with a file exported from Chrome (Passwords panel).
 - **Web push and notifications**: receives web push on Windows, also from services such as OneSignal, and asks you before a website may send any. Messages arrive while Zivar is running. The push server is Mozilla's; `pushServer` in `data.json` names another one.
+- **Own DNS and proxy**: Zivar can use its own DNS server (Cloudflare, Google, Quad9, AdGuard, or any server with DNS over HTTPS) and its own proxy (HTTP with an optional login, or SOCKS5) instead of those of Windows, also for the API client and updates. Set it under Settings > Network; it counts after a restart of the browser. “Same as system” is the default. Windows only.
 
 ## Installation
 

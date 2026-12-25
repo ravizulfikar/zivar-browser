@@ -101,8 +101,7 @@ impl ApiClient {
             .http_status_as_error(false)
             .allow_non_standard_methods(true)
             .user_agent(concat!("Zivar/", env!("CARGO_PKG_VERSION")))
-            .tls_config(tls(true))
-            .build();
+            .tls_config(tls(true));
         Self { agent: api_connect::agent(config), kept: Arc::default(), dir }
     }
 

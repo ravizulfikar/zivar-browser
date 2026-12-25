@@ -132,6 +132,9 @@ pub struct AppSettings {
     /// Tools pinned to the toolbar, by their id in chrome.html.
     #[serde(default = "default_toolbar_tools")]
     pub toolbar_tools: Vec<String>,
+    /// The DNS server and the proxy. They count after a restart, see `connection::in_use`.
+    #[serde(default)]
+    pub connection: crate::connection::Connection,
 }
 
 impl Default for AppSettings {
@@ -157,6 +160,7 @@ impl Default for AppSettings {
             network_panel_width: default_network_panel_width(),
             agent_access: false,
             toolbar_tools: default_toolbar_tools(),
+            connection: Default::default(),
         }
     }
 }

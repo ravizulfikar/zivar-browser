@@ -128,14 +128,13 @@ fn http_agent() -> ureq::Agent {
         // Trusts what the computer trusts, so Zivar also updates behind a company proxy.
         .root_certs(ureq::tls::RootCerts::PlatformVerifier)
         .build();
-    ureq::config::Config::builder()
+    let config = ureq::config::Config::builder()
         .tls_config(tls)
         .user_agent(format!("Zivar-Browser/{VERSION}"))
         .timeout_connect(Some(Duration::from_secs(20)))
         .timeout_recv_response(Some(Duration::from_secs(30)))
-        .timeout_per_read(Some(Duration::from_secs(30)))
-        .build()
-        .new_agent()
+        .timeout_per_read(Some(Duration::from_secs(30)));
+    crate::api_connect::agent(config)
 }
 
 fn newest_release(agent: &ureq::Agent) -> Result<Release, String> {
@@ -284,19 +283,19 @@ fn install(installer: &Path, progress: &dyn Fn(u32)) -> Result<(), String> {
 }
 
 /// Lets the installer complete an update as soon as this Zivar has closed, and open the new
-/// version if `reopen` is set. Without an installed update this does nothing.
+/// version if `reopen` is set. Without an installed update this does nothing and returns `false`.
 #[cfg(target_os = "windows")]
-pub fn finish_after_exit(reopen: bool) {
+pub fn finish_after_exit(reopen: bool) -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
 
-    let Some(installer) = INSTALLED.lock().ok().and_then(|mut waiting| waiting.take()) else { return };
+    let Some(installer) = INSTALLED.lock().ok().and_then(|mut waiting| waiting.take()) else { return false };
     let mut arguments = format!("/finish-update {}", std::process::id());
     if reopen {
         arguments.push_str(" /reopen");
         // The new window belongs to another program, which may not come to the front by itself.
         let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
     }
-    let _ = spawn_without_identity(&installer, &arguments);
+    spawn_without_identity(&installer, &arguments).is_ok()
 }
 
 /// Programs that Zivar starts count as part of its Windows package. The installer replaces that
