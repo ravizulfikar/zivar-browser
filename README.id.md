@@ -27,6 +27,11 @@
   <a href="#build-dari-source">Pengembangan</a>
 </p>
 
+<p align="center">
+  <a href="https://youtu.be/gX4gYC4xOIA"><img src="docs/video/cover-id.png" width="640" alt="Tonton video ZIVAR Browser (1 menit)"></a><br>
+  <a href="https://youtu.be/gX4gYC4xOIA">Tonton videonya di YouTube (1 menit)</a>
+</p>
+
 ---
 
 ## Apa itu ZIVAR Browser?
