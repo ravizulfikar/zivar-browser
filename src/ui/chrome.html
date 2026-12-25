@@ -2072,6 +2072,62 @@
       display: none;
     }
 
+    .about-card {
+      display: flex;
+      align-items: center;
+      gap: 20px;
+      padding: 20px;
+      background: var(--bg-card);
+      border-radius: 10px;
+    }
+
+    .about-logo {
+      width: 64px;
+      height: 64px;
+      flex-shrink: 0;
+    }
+
+    .about-name {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 600;
+    }
+
+    .about-link {
+      margin-top: 8px;
+      padding: 0;
+      border: none;
+      background: none;
+      color: var(--accent);
+      font-size: 13px;
+    }
+
+    .about-link:hover {
+      text-decoration: underline;
+    }
+
+    .about-update {
+      flex-wrap: wrap;
+      min-height: 72px;
+      padding: 14px 20px;
+      gap: 12px 16px;
+    }
+
+    .about-update .list-title,
+    .about-update .list-sub {
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+
+    .about-update progress {
+      flex-basis: 100%;
+      margin: 0;
+    }
+
+    .about-update [hidden] {
+      display: none;
+    }
+
     .list-main {
       flex: 1;
       min-width: 0;
@@ -3002,6 +3058,7 @@
       <button class="menu-item" role="menuitem" id="m-cmd"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.3-4.3"/></svg><span>All commands</span><kbd>Ctrl+K</kbd></button>
       <div class="menu-sep"></div>
       <button class="menu-item" role="menuitem" id="m-settings"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg><span>Settings</span></button>
+      <button class="menu-item" role="menuitem" id="m-about"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 11.5V16M12 8v.01"/></svg><span>About Zivar</span></button>
     </div>
 
     <div class="pop" id="tools-menu" role="dialog" aria-label="Tools"></div>
@@ -3119,12 +3176,12 @@
           <button class="drawer-tab" data-panel="developer"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/></svg><span>Developer</span><span class="drawer-nav-count" id="nav-count-dev"></span></button>
           <button class="drawer-tab" data-panel="api"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M12 5l7 7-7 7"/></svg><span>API client</span></button>
           <button class="drawer-tab" data-panel="utils"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h9"/></svg><span>Dev utilities</span></button>
+          <button class="drawer-tab" data-panel="about"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 11.5V16M12 8v.01"/></svg><span>About</span></button>
         </div>
         <label class="ws-row">Workspace
           <select id="workspace-select"></select>
         </label>
         <div class="drawer-shield">
-          <span>Zivar 0.8.0</span>
           <strong id="drawer-adblock-pill">0 blocked</strong>
         </div>
       </div>
@@ -3651,6 +3708,7 @@
     onMenu("m-agents", () => window.openPanel("agents"));
     onMenu("m-cmd", () => toggleCmdPalette(true));
     onMenu("m-settings", () => window.openPanel("settings"));
+    onMenu("m-about", () => window.openPanel("about"));
     agentBtn.addEventListener("click", () => togglePop(document.getElementById("agent-menu"), { anchor: agentBtn, alignRight: true }));
     onMenu("agent-settings", () => window.openPanel("agents"));
     on("agent-deny", () => answerAgent(false));
@@ -4986,7 +5044,84 @@
       vault: ["Passwords and passkeys", "Encrypted on this computer with your master password."],
       agents: ["AI agents", "Programs such as Claude Code can use Zivar for you, over the Model Context Protocol (MCP)."],
       settings: ["Settings", ""],
+      about: ["About", ""],
     };
+
+    // ---- About page and updates ----
+    // How far the update is. The app reports it; null until the person asks for an update.
+    let updateState = null;
+    window.onUpdateState = function (state) {
+      updateState = state;
+      syncUpdate();
+    };
+
+    function renderAbout(body) {
+      body.innerHTML = `
+        <div class="about-card">
+          <svg class="about-logo" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+            <defs><linearGradient id="about-g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#45c4f2"/><stop offset="1" stop-color="#0878ab"/></linearGradient></defs>
+            <circle cx="16" cy="16" r="15" fill="url(#about-g)"/>
+            <ellipse cx="16" cy="16" rx="6.6" ry="14.2" stroke="#fff" stroke-opacity=".38" stroke-width="1.5"/>
+            <path stroke="#fff" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round" d="M5.2 10.6Q16 7.4 26.3 10.6L5.7 21.4Q16 24.6 26.8 21.4"/>
+          </svg>
+          <div>
+            <h2 class="about-name">Zivar Browser</h2>
+            <div class="list-sub">Version <span id="about-version"></span></div>
+            <button class="about-link" id="about-site">zivar.my.id</button>
+          </div>
+        </div>
+        <div class="about-card about-update">
+          <div class="list-main" role="status">
+            <div class="list-title" id="update-title"></div>
+            <div class="list-sub" id="update-note"></div>
+          </div>
+          <button class="pill-btn primary" id="update-btn"></button>
+          <progress id="update-bar" max="100" aria-labelledby="update-title" hidden></progress>
+        </div>
+      `;
+      document.getElementById("about-version").textContent = appState.version;
+      document.getElementById("about-site").addEventListener("click", () => sendIpc({ type: "new_tab", url: "https://zivar.my.id" }));
+      document.getElementById("update-btn").addEventListener("click", () => sendIpc({ type: updateView().action }));
+      syncUpdate();
+    }
+
+    // The words, the button and the progress for each step of an update.
+    function updateView() {
+      const u = updateState || {};
+      const mb = (bytes) => (bytes / 1048576).toFixed(1);
+      switch (u.phase) {
+        case "checking":
+          return { title: "Checking for updates", note: "This takes a moment." };
+        case "latest":
+          return { title: "Zivar is up to date", note: `Version ${appState.version} is the newest version.`, button: "Check for updates", action: "update_install" };
+        case "available":
+          return { title: `Zivar ${u.version} is available`, note: "This copy of Zivar cannot update itself. Download the new version from its release page.", button: "Open release page", action: "open_releases" };
+        case "downloading":
+          return { title: `Downloading Zivar ${u.version}`, note: `${mb(u.received)} of ${mb(u.total)} MB. You can keep browsing.`, progress: (u.received / u.total) * 90 };
+        case "installing":
+          return { title: `Installing Zivar ${u.version}`, note: "Almost done. You can keep browsing.", progress: 90 + u.percent / 10 };
+        case "ready":
+          return { title: `Zivar ${u.version} is installed`, note: "Restart the browser to use it. Your tabs open again, except incognito tabs.", button: "Restart browser", action: "update_restart" };
+        case "failed":
+          return { title: "Zivar was not updated", note: u.message, button: "Try again", action: "update_install" };
+        default:
+          return { title: "Updates", note: "Zivar downloads and installs the newest version. You can keep browsing meanwhile.", button: "Check for updates", action: "update_install" };
+      }
+    }
+
+    function syncUpdate() {
+      const title = document.getElementById("update-title");
+      if (!title) return;
+      const view = updateView();
+      const button = document.getElementById("update-btn");
+      const bar = document.getElementById("update-bar");
+      title.textContent = view.title;
+      document.getElementById("update-note").textContent = view.note;
+      button.hidden = !view.button;
+      button.textContent = view.button || "";
+      bar.hidden = view.progress === undefined;
+      bar.value = view.progress || 0;
+    }
 
     // What the open panel shows. It is redrawn only when this changes, so a page loading
     // in the background never clears a half-filled form.
@@ -6106,6 +6241,8 @@
           document.getElementById("agent-" + name).textContent = setup[name];
           document.getElementById(`agent-${name}-copy`).addEventListener("click", () => copyText(setup[name]));
         }
+      } else if (currentPanel === "about") {
+        renderAbout(drawerBody);
       } else if (currentPanel === "settings") {
         const s = appState.settings;
         drawerBody.innerHTML = `
