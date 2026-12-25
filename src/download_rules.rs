@@ -43,6 +43,72 @@ pub struct DownloadSettings {
     pub notify: bool,
     /// Shows a download button on the videos of a page.
     pub video_button: bool,
+    /// When downloads may run.
+    pub schedule: Schedule,
+    /// Offers to download links to files of the chosen types that the person copies.
+    pub clipboard: bool,
+    /// Downloads go on without the window, until all of them are over.
+    pub keep_going: bool,
+    /// Uses several connections to the internet for one file.
+    pub all_networks: bool,
+    /// The names of the networks to use. Empty for all of them.
+    pub networks: Vec<String>,
+}
+
+/// The time of the day in which downloads may run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Schedule {
+    pub on: bool,
+    /// As `22:00`. The end can be on the next day.
+    pub from: String,
+    pub to: String,
+    /// The days on which it starts, 0 for Sunday.
+    pub days: Vec<u8>,
+}
+
+impl Default for Schedule {
+    fn default() -> Self {
+        Self { on: false, from: "22:00".into(), to: "06:00".into(), days: (0..7).collect() }
+    }
+}
+
+const DAY: u16 = 24 * 60;
+
+/// The minutes since midnight of a time such as `22:00`.
+fn minutes_of(time: &str) -> Option<u16> {
+    let (hours, minutes) = time.split_once(':')?;
+    let (hours, minutes) = (hours.parse::<u16>().ok()?, minutes.parse::<u16>().ok()?);
+    (hours < 24 && minutes < 60).then_some(hours * 60 + minutes)
+}
+
+impl Schedule {
+    fn tidy(mut self) -> Self {
+        let standard = Self::default();
+        if minutes_of(&self.from).is_none() || minutes_of(&self.to).is_none() {
+            (self.from, self.to) = (standard.from, standard.to);
+        }
+        self.days.retain(|&day| day < 7);
+        self.days.sort_unstable();
+        self.days.dedup();
+        if self.days.is_empty() {
+            self.days = standard.days;
+        }
+        self
+    }
+
+    /// Whether downloads may run on this day of the week, at this many minutes since midnight.
+    pub fn is_open(&self, (day, minutes): (u8, u16)) -> bool {
+        let (Some(from), Some(to)) = (minutes_of(&self.from), minutes_of(&self.to)) else { return true };
+        if !self.on {
+            return true;
+        }
+        // An end that is not after the start is on the next day.
+        let length = if to > from { to - from } else { to + DAY - from };
+        let started_today = minutes >= from && minutes - from < length;
+        let started_yesterday = minutes + DAY - from < length;
+        started_today && self.days.contains(&day) || started_yesterday && self.days.contains(&((day + 6) % 7))
+    }
 }
 
 impl Default for DownloadSettings {
@@ -58,6 +124,11 @@ impl Default for DownloadSettings {
             skipped_sites: DEFAULT_SKIPPED_SITES.split(' ').map(str::to_string).collect(),
             notify: true,
             video_button: true,
+            schedule: Schedule::default(),
+            clipboard: false,
+            keep_going: true,
+            all_networks: false,
+            networks: Vec::new(),
         }
     }
 }
@@ -79,6 +150,8 @@ impl DownloadSettings {
             let is_fine = !host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || "-._".contains(c));
             is_fine.then_some(host)
         });
+        self.schedule = self.schedule.tidy();
+        self.networks.truncate(32);
         self
     }
 
@@ -94,8 +167,7 @@ impl DownloadSettings {
         self.capture && !self.skipped_sites.iter().any(is_skipped) && self.has_type(filename)
     }
 
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-    fn has_type(&self, filename: &str) -> bool {
+    pub fn has_type(&self, filename: &str) -> bool {
         let extension = extension(filename).to_ascii_uppercase();
         !extension.is_empty()
             && self.types.iter().any(|entry| match entry.strip_suffix('*') {
@@ -316,6 +388,21 @@ mod tests {
         let settings = DownloadSettings { connections: 0, at_once: 99, ..Default::default() }.tidy();
         assert_eq!((settings.connections, settings.at_once), (1, 10));
         assert_eq!(DownloadSettings::default().tidy(), DownloadSettings::default());
+    }
+
+    #[test]
+    fn a_schedule_can_end_on_the_next_day() {
+        let night = Schedule { on: true, days: vec![1], ..Schedule::default() };
+        let open = |day, hours: u16| night.is_open((day, hours * 60));
+        assert!(!open(1, 21) && open(1, 22) && open(1, 23) && open(2, 0) && open(2, 5));
+        assert!(!open(2, 6) && !open(2, 22) && !open(1, 5));
+        assert!(Schedule { on: false, ..night.clone() }.is_open((3, 720)));
+        let day = Schedule { on: true, from: "08:30".into(), to: "17:00".into(), days: vec![6, 6, 9] }.tidy();
+        assert_eq!(day.days, [6]);
+        assert!(day.is_open((6, 510)) && !day.is_open((6, 509)) && !day.is_open((6, 1020)) && !day.is_open((0, 600)));
+        let whole = Schedule { on: true, from: "00:00".into(), to: "00:00".into(), days: vec![] }.tidy();
+        assert!((0..7).all(|day| whole.is_open((day, 0)) && whole.is_open((day, 1439))));
+        assert_eq!(Schedule { from: "25:00".into(), ..Schedule::default() }.tidy(), Schedule::default());
     }
 
     #[test]

@@ -1435,6 +1435,41 @@
       font-variant-numeric: tabular-nums;
     }
 
+    #video-ask-list .check-list {
+      max-height: 230px;
+    }
+
+    #video-ask-list > .check-row {
+      padding-left: 0;
+      margin-top: 8px;
+    }
+
+    .video-more {
+      display: grid;
+      gap: 8px;
+      margin-top: 12px;
+    }
+
+    .video-more:empty {
+      display: none;
+    }
+
+    .video-more > label {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+    }
+
+    .video-more select {
+      min-width: 0;
+      max-width: 250px;
+      margin-left: auto;
+    }
+
+    .video-more .pill-btn {
+      justify-self: start;
+    }
+
     #video-ask progress {
       width: 100%;
       margin-top: 12px;
@@ -2761,12 +2796,23 @@
       <h2 id="video-ask-title"></h2>
       <input class="ua-input" id="video-ask-name" type="text" aria-label="File name" autocomplete="off" spellcheck="false">
       <div class="video-choices" id="video-ask-choices" role="radiogroup" aria-label="Quality"></div>
+      <div id="video-ask-list"></div>
+      <div class="video-more" id="video-ask-more"></div>
       <p id="video-ask-text" role="status"></p>
       <progress id="video-ask-progress" aria-label="Progress"></progress>
       <div class="import-actions">
         <button class="pill-btn" data-answer="cancel">Cancel</button>
         <button class="pill-btn" data-answer="later">Later</button>
         <button class="pill-btn primary" data-answer="yes"></button>
+      </div>
+    </div>
+
+    <div class="pop import-card" id="after-card" role="alertdialog" aria-labelledby="after-title">
+      <h2 id="after-title"></h2>
+      <p>All downloads are over.</p>
+      <div class="import-actions">
+        <button class="pill-btn primary" id="after-stop">Cancel</button>
+        <button class="pill-btn" id="after-now">Do it now</button>
       </div>
     </div>
 
@@ -3097,12 +3143,13 @@
       const isBusy = step === "looking" || step === "installing";
       videoEl("title").textContent = {
         tools: "Get the video tools?", installing: "Getting the video tools", looking: "Looking for the video",
-        choose: "Download this video?", failed: "This video did not work",
+        choose: "Download this video?", list: "Download this playlist?", failed: "This video did not work",
       }[step];
       videoEl("text").textContent = {
         tools: `To save this video, Zivar needs yt-dlp, Deno and FFmpeg. It downloads them once from GitHub (about ${card.megabytes} MB). They only run while you download a video.`,
         installing: `${card.percent}% done. Zivar looks for the video after this.`,
         looking: card.title || hostOf(card.page),
+        list: "Each video is a download of its own, in one folder. Only download videos that you may keep.",
         choose: `From ${hostOf(card.page)}. Only download videos that you may keep.`,
         failed: card.message + ".",
       }[step];
@@ -3110,16 +3157,20 @@
       bar.hidden = !isBusy;
       if (step === "installing") bar.value = card.percent / 100;
       else bar.removeAttribute("value");
-      videoEl("name").hidden = step !== "choose";
+      const isChoice = step === "choose" || step === "list";
+      videoEl("name").hidden = !isChoice;
+      videoEl("name").setAttribute("aria-label", step === "list" ? "Folder name" : "File name");
       const yes = videoAsk.querySelector("[data-answer=yes]");
       yes.hidden = isBusy;
       yes.textContent = { tools: "Get them", failed: "Try again" }[step] || "Download";
-      videoAsk.querySelector("[data-answer=later]").hidden = step !== "choose";
+      videoAsk.querySelector("[data-answer=later]").hidden = !isChoice;
+      yes.disabled = false;
       if (!isNew) return;
       const list = videoEl("choices");
-      list.replaceChildren();
-      if (step !== "choose") return;
+      for (const part of ["choices", "list", "more"]) videoEl(part).replaceChildren();
+      if (!isChoice) return;
       videoEl("name").value = card.name;
+      if (step === "list") return renderPlaylist(card, yes);
       // The best that still fits most screens. The list starts with the highest one.
       const usual = card.choices.findIndex((choice) => !choice.sound && (Number(/(\d+)p/.exec(choice.label)?.[1]) || 9999) <= 1080);
       card.choices.forEach((choice, index) => {
@@ -3127,6 +3178,47 @@
         input.checked = index === Math.max(0, usual);
         list.append(h("label", null, input, h("span", null, choice.label), h("span", null, choice.size ? "about " + formatBytes(choice.size) : "")));
       });
+      const { subtitles, inPlaylist } = card;
+      if (subtitles.length) {
+        const written = subtitles.map((_, at) => at).filter((at) => !subtitles[at].isAutomatic);
+        const options = subtitles.map(({ name, isAutomatic }, at) => [String(at), isAutomatic ? `${name} (made by a program)` : name]);
+        if (written.length > 1) options.unshift([written.join(","), "All languages"]);
+        const box = h("select", { id: "video-ask-subtitles" }, [["", "None"], ...options].map(([id, name]) => h("option", { value: id }, name)));
+        // A file with only sound has no place for them.
+        list.onchange = () => {
+          box.disabled = card.choices[Number(list.querySelector("input:checked").value)].sound !== "";
+        };
+        list.onchange();
+        videoEl("more").append(h("label", null, "Subtitles", box));
+      } else list.onchange = null;
+      if (inPlaylist) videoEl("more").append(button("Show the whole playlist", () => sendIpc({ type: "answer_video", id: card.id, answer: { step: "playlist" } })));
+    }
+
+    const MOST_LISTED = 500;
+
+    function renderPlaylist(card, yes) {
+      const { videos, choices } = card;
+      const ticks = videos.map((video, at) => h("input", { type: "checkbox", value: at, checked: true }));
+      const all = h("input", { type: "checkbox", checked: true });
+      const label = h("span");
+      const count = () => {
+        const picked = ticks.filter((tick) => tick.checked).length;
+        all.checked = picked === ticks.length;
+        all.indeterminate = picked > 0 && picked < ticks.length;
+        label.textContent = `${picked} of ${plural(videos.length, "video")}${videos.length >= MOST_LISTED ? ". Only the first are listed." : ""}`;
+        yes.disabled = !picked;
+        videoAsk.querySelector("[data-answer=later]").disabled = !picked;
+      };
+      all.onchange = () => { for (const tick of ticks) tick.checked = all.checked; count(); };
+      const time = (seconds) => seconds ? `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}` : "";
+      const rows = h("div.check-list", { onchange: count }, videos.map((video, at) => h("label.check-row", { title: video.title }, ticks[at], h("span", null, video.title), h("span", null, time(video.seconds)))));
+      count();
+      videoEl("list").append(h("label.check-row", null, all, label), rows);
+      const quality = h("select", { id: "video-ask-quality" }, choices.map((choice, at) => h("option", { value: at }, choice.label)));
+      const usual = choices.findIndex((choice) => choice.label.includes("1080"));
+      quality.value = Math.max(0, usual);
+      videoEl("more").append(h("label", null, "Quality", quality),
+        h("label", null, h("input", { type: "checkbox", id: "video-ask-subtitles" }), "Indonesian and English subtitles, if a video has them"));
     }
 
     function answerVideoAsk(answer) {
@@ -3138,7 +3230,12 @@
       else if (step === "failed") send({ step: "again" });
       else if (step === "choose") {
         const picked = videoEl("choices").querySelector("input:checked");
-        send({ step: "download", name: videoEl("name").value, choice: Number(picked.value), now: answer === "yes" });
+        const box = videoEl("subtitles");
+        const subtitles = box && !box.disabled && box.value ? box.value.split(",").map(Number) : [];
+        send({ step: "download", name: videoEl("name").value, choice: Number(picked.value), subtitles, now: answer === "yes" });
+      } else if (step === "list") {
+        const picked = [...videoEl("list").querySelectorAll(".check-list input:checked")].map((tick) => Number(tick.value));
+        if (picked.length) send({ step: "download_list", name: videoEl("name").value, picked, choice: Number(videoEl("quality").value), subtitles: videoEl("subtitles").checked, now: answer === "yes" });
       }
     }
 
@@ -3147,9 +3244,39 @@
       if (button) answerVideoAsk(button.dataset.answer);
     });
     videoAsk.addEventListener("keydown", (e) => {
-      if (e.key !== "Escape" && !(e.key === "Enter" && e.target.tagName === "INPUT")) return;
+      if (e.key !== "Escape" && !(e.key === "Enter" && e.target.tagName === "INPUT" && e.target.type !== "checkbox")) return;
       e.stopPropagation();
       answerVideoAsk(e.key === "Escape" ? "cancel" : "yes");
+    });
+
+    // ---- What the person chose for the end of all downloads ----
+    const afterCard = document.getElementById("after-card");
+    let afterTimer = 0;
+
+    // Counts down to it, so that there is time to stop it. `null` takes the card away.
+    window.onAfterDownloads = function (card) {
+      clearInterval(afterTimer);
+      afterCard.classList.toggle("open", !!card);
+      if (card) {
+        const end = Date.now() + card.seconds * 1000;
+        const what = card.action === "sleep" ? "The computer goes to sleep" : "The computer shuts down";
+        const show = () => {
+          document.getElementById("after-title").textContent = `${what} in ${plural(Math.max(0, Math.ceil((end - Date.now()) / 1000)), "second")}`;
+        };
+        show();
+        afterTimer = setInterval(show, 500);
+        document.getElementById("after-stop").focus();
+      }
+      placeFixedPops();
+      syncOverlaySize();
+    };
+    for (const [id, now] of [["after-stop", false], ["after-now", true]]) {
+      document.getElementById(id).addEventListener("click", () => sendIpc({ type: "answer_after_downloads", now }));
+    }
+    afterCard.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      sendIpc({ type: "answer_after_downloads", now: false });
     });
 
     // One list for normal tabs and one for every container with an open tab.
@@ -3315,6 +3442,7 @@
       if (notifyAsk.classList.contains("open")) placePop(notifyAsk, { left: appState.settings.sidebarMode ? 300 : 12, top: popTop() });
       if (downloadAsk.classList.contains("open")) placePop(downloadAsk, { right: 20, top: popTop() });
       if (videoAsk.classList.contains("open")) placePop(videoAsk, { right: 20, top: popTop() });
+      if (afterCard.classList.contains("open")) placePop(afterCard, { left: (win.width - afterCard.offsetWidth) / 2, top: (win.height - afterCard.offsetHeight) / 2 });
       if (agentCard.classList.contains("open")) placePop(agentCard, { left: (win.width - agentCard.offsetWidth) / 2, top: (win.height - agentCard.offsetHeight) / 2 });
       if (toastEl.classList.contains("open")) {
         // Zivar's own pages have their controls at the top.
@@ -4724,14 +4852,17 @@
         ? `${formatBytes(d.received)} of ${formatBytes(d.total)} (${Math.min(100, Math.floor(d.received / d.total * 100))}%)`
         : `${formatBytes(d.received)} so far`;
       if (d.state === "active") {
-        const { speed, connections } = downloadPace.get(d.id) || {};
+        const { speed, connections, networks = [] } = downloadPace.get(d.id) || {};
         // Picture and sound of a video still have to be put together.
         if (d.video && d.total && d.received >= d.total) return "Finishing…";
         if (!speed) return d.received ? amount : "Starting…";
         const left = d.total && formatTime((d.total - d.received) / speed) + " left";
-        return [amount, formatBytes(speed) + "/s", left, connections > 1 && `${connections} connections`].filter(Boolean).join(" · ");
+        return [amount, formatBytes(speed) + "/s", left, connections > 1 && `${connections} connections`, networks.length > 1 && `${networks.length} networks`].filter(Boolean).join(" · ");
       }
-      if (d.state === "queued") return d.received ? `Waiting · ${amount}` : "Waiting for its turn";
+      if (d.state === "queued") {
+        const wait = appState.downloadsWait ? `Waiting until ${appState.settings.downloads.schedule.from}` : d.received ? "Waiting" : "Waiting for its turn";
+        return d.received ? `${wait} · ${amount}` : wait;
+      }
       if (d.state === "paused") return d.awaitsLink ? "Waiting for a new link" : d.received ? `Paused · ${amount}` : "Paused";
       if (d.state === "done") return formatBytes(d.total);
       if (d.state === "canceled") return "Canceled";
@@ -4750,12 +4881,12 @@
       if (row) updateDownloadRow(row, d);
     }
 
-    window.onDownloadProgress = function (id, received, speed, connections, total) {
+    window.onDownloadProgress = function (id, received, speed, connections, total, networks) {
       const d = appState && appState.downloads.find((x) => x.id === id);
       if (!d) return;
       d.received = received;
       if (total) d.total = total;
-      downloadPace.set(id, { speed, connections });
+      downloadPace.set(id, { speed, connections, networks });
       showDownloadProgress(d);
     };
 

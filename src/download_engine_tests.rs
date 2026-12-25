@@ -23,6 +23,9 @@ struct Server {
     busy: AtomicUsize,
     /// The first line and the headers of each request.
     requests: Mutex<Vec<String>>,
+    /// The addresses that asked, and those that get no answer.
+    origins: Mutex<std::collections::HashSet<String>>,
+    blocked: Mutex<Vec<String>>,
 }
 
 impl Server {
@@ -52,6 +55,11 @@ impl Server {
                     return None;
                 }
             }
+            let origin = output.peer_addr().ok()?.ip().to_string();
+            if open(&self.blocked).contains(&origin) {
+                return None;
+            }
+            open(&self.origins).insert(origin);
             open(&self.requests).push(request.clone());
             let busy = self.busy.fetch_add(1, Ordering::SeqCst) + 1;
             let result = self.answer(&request, &mut output, busy);
@@ -138,7 +146,7 @@ impl Bench {
     }
 
     fn new_file(&self, url: String) -> New {
-        New { url, page: String::new(), name: None, dir: self.dir.clone(), private: false, total: None, resumable: false, video: None }
+        New { url, page: String::new(), name: None, dir: self.dir.clone(), private: false, total: None, resumable: false, video: None, folder: String::new() }
     }
 
     fn add(&self, id: u32, url: String) {
@@ -496,4 +504,51 @@ fn an_idle_connection_takes_over_half_of_the_largest_part() {
     assert_eq!(ends, [(0, 4 * mb), (4 * mb, 8 * mb)]);
     assert_eq!(divide(Some(100), 4).len(), 1);
     assert_eq!(divide(Some(3 * mb), 4).len(), 3);
+}
+
+#[test]
+fn a_schedule_makes_downloads_wait() {
+    let (server, base) = Server::start(6 * MB);
+    server.delay.store(40, Ordering::SeqCst);
+    let bench = Bench::new("schedule", DownloadSettings::default());
+    bench.add(1, format!("{base}/a.zip"));
+    bench.until_received(1, MB as u64);
+    bench.engine.set_open(false);
+    let waiting = bench.until(1, downloads::QUEUED);
+    assert!(waiting.received >= MB as u64);
+    bench.add(2, format!("{base}/b.zip"));
+    bench.add(3, format!("{base}/c.zip"));
+    server.delay.store(0, Ordering::SeqCst);
+    bench.engine.start_anyway(3);
+    assert!(is_whole(&server, &bench.until(3, downloads::DONE)));
+    assert_eq!(bench.engine.queue(), [1, 2]);
+    open(&server.requests).clear();
+    bench.engine.set_open(true);
+    assert!(is_whole(&server, &bench.until(1, downloads::DONE)));
+    let starts: Vec<_> = open(&server.requests).iter().filter(|request| request.contains("/a.zip")).filter(|request| request.contains("bytes=0-") && !request.contains("bytes=0-0\r")).cloned().collect();
+    assert!(starts.is_empty(), "goes on where it stopped: {starts:?}");
+}
+
+/// Two ways to this computer, which the server can tell apart by where they come from.
+#[cfg(target_os = "linux")]
+fn two_networks(_: &DownloadSettings, _: &str) -> Vec<Network> {
+    let network = |name: &str, last| Network { name: name.into(), kind: "other", is_virtual: false, address: [127, 0, 0, last].into(), index: 0 };
+    vec![network("Wi-Fi", 2), network("Ponsel", 3), network("Mati", 4)]
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_comes_through_all_networks_that_work() {
+    let (server, base) = Server::start(12 * MB);
+    server.delay.store(20, Ordering::SeqCst);
+    open(&server.blocked).push("127.0.0.4".into());
+    let bench = Bench::new("networks", DownloadSettings { connections: 2, ..Default::default() });
+    *open(&bench.engine.0.networks) = two_networks;
+    bench.add(1, format!("{base}/a.zip"));
+    assert_eq!(bench.until_received(1, MB as u64), 4);
+    assert!(["127.0.0.2", "127.0.0.3"].iter().all(|from| open(&server.origins).contains(*from)));
+    // One of them goes away in the middle.
+    open(&server.blocked).push("127.0.0.3".into());
+    server.hangs_up_after.store(300_000, Ordering::SeqCst);
+    assert!(is_whole(&server, &bench.until(1, downloads::DONE)));
 }

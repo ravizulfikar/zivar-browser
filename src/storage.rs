@@ -68,6 +68,9 @@ pub struct DownloadItem {
     /// The checksum of the finished file: the method and the value.
     #[serde(default)]
     pub sum: Option<(String, String)>,
+    /// Goes on by itself when Zivar opens the next time.
+    #[serde(default)]
+    pub goes_on: bool,
     /// When it was added, in seconds since 1970.
     #[serde(default)]
     pub added: u64,
@@ -157,6 +160,9 @@ pub struct AppSettings {
     pub download_dir: String,
     #[serde(default)]
     pub downloads: crate::download_rules::DownloadSettings,
+    /// The person knows that downloads go on after the window is closed.
+    #[serde(default)]
+    pub background_told: bool,
     #[serde(default)]
     pub network_panel_left: bool,
     #[serde(default = "default_network_panel_width")]
@@ -192,6 +198,7 @@ impl Default for AppSettings {
             block_popups: true,
             download_dir: String::new(),
             downloads: Default::default(),
+            background_told: false,
             network_panel_left: false,
             network_panel_width: default_network_panel_width(),
             agent_access: false,

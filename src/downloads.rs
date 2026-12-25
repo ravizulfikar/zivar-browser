@@ -45,19 +45,28 @@ pub struct Offer {
     pub login: Login,
     /// Whose sign-ins it uses and whether it is incognito, when no tab can tell.
     pub owner: Option<(Option<String>, bool)>,
+    /// Nobody clicked it, so it waits for an answer whatever the settings say.
+    pub must_ask: bool,
 }
 
 /// What the person wants to do as soon as the sign-ins are known.
 #[derive(Debug)]
 pub enum Wish {
-    /// Downloads from these addresses, now or once the person resumes them.
-    Add { urls: Vec<String>, jar: Option<String>, page: String, incognito: bool, now: bool },
+    /// Downloads from these addresses, each with the page that has the link, now or once the
+    /// person resumes them.
+    Add { links: Vec<(String, String)>, jar: Option<String>, incognito: bool, now: bool },
     Resume(u32),
     ChangeAddress(u32, String),
     /// Finds out how to save the video with this question.
     Video(u32),
     /// The same for a video that is a plain file.
     VideoFile(u32),
+    /// Finds out which videos the playlist in this question has.
+    Playlist(u32),
+    /// Offers to download a link that the person copied.
+    Copied { url: String, jar: Option<String> },
+    /// Looks for files on a website, see `grabber`.
+    Grab(u32, crate::grabber::Order),
 }
 
 pub const ACTIVE: &str = "active";
@@ -395,7 +404,7 @@ mod tracker {
             let proxy = proxy.clone();
             read_logins_of(core, &[url.clone()], move |mut logins| {
                 let login = logins.pop().unwrap_or_default();
-                let offer = Offer { id, tab_id, filename, url, page, total: total as u64, login, owner: None };
+                let offer = Offer { id, tab_id, filename, url, page, total: total as u64, login, owner: None, must_ask: false };
                 let _ = proxy.send_event(UserEvent::Download(DownloadEvent::Offered(Box::new(offer))));
             });
             Ok(true)
