@@ -32,8 +32,10 @@ pub fn add(install_dir: &Path) -> io::Result<()> {
     let manifest = folder.join(MANIFEST_NAME);
     fs::create_dir_all(&folder)?;
     write_file(&manifest, MANIFEST.replace("{VERSION}", VERSION).as_bytes())?;
+    // Task Manager looks for the logos next to the program, not next to the manifest.
     for (name, data) in LOGOS {
         write_file(&folder.join(name), data)?;
+        write_file(&install_dir.join(name), data)?;
     }
     let status = hidden("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
@@ -51,4 +53,7 @@ pub fn remove(install_dir: &Path) {
         .status();
     // Windows adds a folder of its own in here, so removing only our files is not enough.
     let _ = fs::remove_dir_all(install_dir.join(FOLDER));
+    for (name, _) in LOGOS {
+        let _ = fs::remove_file(install_dir.join(name));
+    }
 }
