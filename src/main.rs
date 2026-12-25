@@ -2685,6 +2685,15 @@ fn main() -> wry::Result<()> {
                 }
             };
         }
+        // Fills the pages in front again if they sleep.
+        macro_rules! wake_shown {
+            () => {
+                wake_tab!(active_tab);
+                if let Some(other) = split_tab {
+                    wake_tab!(other);
+                }
+            };
+        }
         macro_rules! sync {
             () => {
                 sync_chrome_ui(
@@ -4099,10 +4108,7 @@ fn main() -> wry::Result<()> {
                                 update_fullscreen!();
                             }
                             activate!(id);
-                            wake_tab!(active_tab);
-                            if let Some(other) = split_tab {
-                                wake_tab!(other);
-                            }
+                            wake_shown!();
                             relayout!();
                             if let Some(tab) = tabs.get(&active_tab) {
                                 let _ = tab.webview.focus();
@@ -5073,6 +5079,7 @@ fn main() -> wry::Result<()> {
                                 .find(|tid| tabs.get(tid).is_some_and(|t| t.workspace == active_workspace))
                             {
                                 activate!(first_id);
+                                wake_shown!();
                             } else {
                                 let new_id = next_tab_id;
                                 next_tab_id += 1;
