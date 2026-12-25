@@ -193,7 +193,7 @@ impl Push {
         let origin = origin_of(address)?;
         let page = Page {
             tab: tab.id,
-            container: tab.container.clone(),
+            container: tab.jar.clone(),
             origin,
             request: request.request,
         };
@@ -452,8 +452,8 @@ impl Push {
     /// page, and those of its container when this is the last tab in it.
     pub fn close_tab(&mut self, toolbar: &WebView, tab: crate::Tab, is_last: bool) {
         let mut scopes = Vec::new();
-        if is_last && tab.container.is_some() {
-            let of_tab = |(container, _): &(Option<String>, String)| *container == tab.container;
+        if is_last && tab.jar.is_some() {
+            let of_tab = |(container, _): &(Option<String>, String)| *container == tab.jar;
             scopes.extend(self.shown.extract_if(of_tab).map(|(_, scope)| scope));
         }
         let asks_page = tab.notifying_until.is_some() && ask_page(&tab);

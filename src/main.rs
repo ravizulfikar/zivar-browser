@@ -10,6 +10,7 @@ mod import;
 mod mcp;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod network;
+mod pages;
 #[cfg(target_os = "windows")]
 mod push;
 #[cfg(target_os = "windows")]
@@ -72,6 +73,9 @@ const NEWTAB_DEFAULT_ATTRS: &str = r#"data-theme="dark" data-search="google""#;
 /// `<html>` attributes that give the new tab page the browser's theme and search engine.
 static NEWTAB_ATTRS: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
 const CHROME_HTML: &str = include_str!("ui/chrome.html");
+/// The parts of chrome.html in files of their own. Opened on its own, the page finds them itself.
+const CHROME_STYLES: [(&str, &str); 1] = [("pages.css", include_str!("ui/pages.css"))];
+const CHROME_SCRIPTS: [(&str, &str); 1] = [("pages.js", include_str!("ui/pages.js"))];
 const APP_ICON_RGBA: &[u8] = include_bytes!("../assets/icon_64.rgba");
 
 const CONTENT_SHORTCUT_JS: &str = r#"
@@ -572,6 +576,12 @@ const NOTIFICATION_BRIDGE_JS: &str = r#"
 enum IpcCommand {
     Ready,
     Navigate { url: String },
+    /// Opens one of Zivar's own pages, such as the settings.
+    OpenPage { page: String },
+    /// Picks the website that the developer page works on.
+    SetPageTab { id: u32 },
+    /// Goes to the website that the page in front works on.
+    ShowPageTab,
     NewTab { url: Option<String>, incognito: Option<bool>, group: Option<u32> },
     SwitchTab { id: u32 },
     CloseTab { id: u32 },
@@ -636,6 +646,8 @@ enum IpcCommand {
     DeleteUserscript { id: u32 },
     SwitchWorkspace { name: String },
     AddWorkspace { name: String },
+    EditWorkspace { name: String, new_name: String, color: String },
+    DeleteWorkspace { name: String },
     SendApiRequest { method: String, url: String, headers: String, body: String },
     PickColor,
     ToggleFontInspector,
@@ -729,6 +741,37 @@ enum IpcCommand {
     MinimizeWindow,
     ToggleMaximize,
     CloseWindow,
+}
+
+impl IpcCommand {
+    /// Whether it does something with the website in front, which a page of Zivar is not.
+    fn needs_website(&self) -> bool {
+        self.shows_on_website()
+            || matches!(
+                self,
+                Self::Print
+                    | Self::SavePage
+                    | Self::ToggleReaderMode
+                    | Self::ExportMarkdown
+                    | Self::TogglePip
+                    | Self::GenerateQr
+                    | Self::ToggleSplit
+            )
+    }
+
+    /// Whether the developer and password pages start it for the website they work on.
+    fn shows_on_website(&self) -> bool {
+        matches!(
+            self,
+            Self::ToggleDevtools
+                | Self::PickColor
+                | Self::ToggleFontInspector
+                | Self::ToggleDomInspector
+                | Self::ToggleCssOutlines
+                | Self::FormatJsonPage
+                | Self::AutofillVault { .. }
+        )
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -937,8 +980,20 @@ struct PasskeySummary {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct WorkspaceSummary<'a> {
+    name: &'a str,
+    color: &'a str,
+    /// Null for the first workspace, which cannot be deleted.
+    jar: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct BrowserState<'a> {
+    version: &'a str,
     active_tab_id: u32,
+    /// The website that tools work on: the tab in front, or the one before a page of Zivar.
+    page_tab_id: Option<u32>,
     split_tab_id: Option<u32>,
     split_pair: Option<(u32, u32)>,
     always_on_top: bool,
@@ -952,7 +1007,7 @@ struct BrowserState<'a> {
     mock_rules: &'a [storage::MockRule],
     passkeys: Vec<PasskeySummary>,
     net_throttle: &'a str,
-    workspaces: &'a [String],
+    workspaces: Vec<WorkspaceSummary<'a>>,
     active_workspace: &'a str,
     containers: &'a [storage::Container],
     dev_logs: &'a [DevLogEntry],
@@ -979,6 +1034,8 @@ struct Tab {
     workspace: String,
     container: Option<String>,
     container_color: Option<String>,
+    /// Where its cookies and sign-ins are kept, see `PersistedData::jar`.
+    jar: Option<String>,
     devtools_open: bool,
     last_active_at: u64,
     can_go_back: bool,
@@ -1003,6 +1060,11 @@ struct Tab {
 }
 
 impl Tab {
+    /// Whether it shows one of Zivar's own pages, such as the settings.
+    fn is_own_page(&self) -> bool {
+        pages::is_own(&self.url)
+    }
+
     /// Whether AI agents may use the tab: their own ones, and shared ones on the shared site.
     fn is_open_to_agents(&self) -> bool {
         if self.container.as_deref() == Some(agent::CONTAINER) {
@@ -1068,12 +1130,46 @@ fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
 
 /// WebView2 loads custom schemes through a stand-in http address. This gives the real one back.
 fn public_url(url: String) -> String {
+    if let Some(page) = pages::from_empty_page(&url) {
+        return page;
+    }
     if url.starts_with("http://rustbrowser.") { NEWTAB_URL.to_string() } else { url }
+}
+
+/// The page of the toolbar with all of its parts in it.
+fn chrome_html() -> String {
+    let mut html = CHROME_HTML.to_string();
+    for (name, css) in CHROME_STYLES {
+        let link = format!("<link rel=\"stylesheet\" href=\"{name}\" />");
+        html = html.replacen(&link, &format!("<style>\n{css}</style>"), 1);
+    }
+    for (name, js) in CHROME_SCRIPTS {
+        let link = format!("<script src=\"{name}\"></script>");
+        html = html.replacen(&link, &format!("<script>\n{js}</script>"), 1);
+    }
+    html
+}
+
+/// Whether a page is there at once, so that nothing has to show that it loads.
+fn is_instant(url: &str) -> bool {
+    url == NEWTAB_URL || pages::is_own(url)
+}
+
+/// The website that tools work on. A page of Zivar works on the tab that was in front before it.
+fn page_tab(tabs: &HashMap<u32, Tab>, active_tab: u32) -> Option<u32> {
+    let active = tabs.get(&active_tab)?;
+    if !active.is_own_page() {
+        return Some(active_tab);
+    }
+    let before = tabs.get(&active.opener?)?;
+    (before.workspace == active.workspace && !before.is_own_page()).then_some(before.id)
 }
 
 /// The opposite of `public_url`. wry translates only the first address of a tab, and WebView2
 /// ignores custom schemes that it is asked to open later.
 fn loadable_url(url: &str) -> String {
+    let own_page = pages::empty_page(url);
+    let url = own_page.as_deref().unwrap_or(url);
     match url.strip_prefix("rustbrowser://") {
         Some(rest) if cfg!(target_os = "windows") => format!("http://rustbrowser.{rest}"),
         _ => url.to_string(),
@@ -1108,6 +1204,9 @@ fn normalize_url(input: &str, search_engine: &str) -> String {
     }
     if trimmed.starts_with("rustbrowser://") {
         return trimmed.to_string();
+    }
+    if let Some(page) = pages::typed(trimmed) {
+        return page;
     }
     if let Ok(parsed) = Url::parse(trimmed) {
         if matches!(parsed.scheme(), "http" | "https" | "about" | "data" | "file" | "blob") {
@@ -1456,18 +1555,18 @@ fn show_notification_asks(chrome_webview: &WebView, asks: &[push::Ask]) {
     }
 }
 
-/// A webview that reaches the service workers of a container. The toolbar shares its profile with
-/// normal tabs, but a container needs one of its own tabs.
+/// A webview that reaches the service workers of a jar. The toolbar shares its profile with the
+/// first workspace, but other workspaces and containers need one of their own tabs.
 #[cfg(target_os = "windows")]
 fn push_webview<'a>(
-    container: Option<&str>,
+    jar: Option<&str>,
     toolbar: &'a WebView,
     tabs: &'a HashMap<u32, Tab>,
     active_tab: u32,
 ) -> Option<&'a WebView> {
-    let Some(container) = container else { return Some(toolbar) };
+    let Some(jar) = jar else { return Some(toolbar) };
     tabs.values()
-        .filter(|t| t.container.as_deref() == Some(container))
+        .filter(|t| t.jar.as_deref() == Some(jar))
         .min_by_key(|t| (t.sleeping, t.id != active_tab))
         .map(|t| &t.webview)
 }
@@ -1507,7 +1606,7 @@ fn sync_newtab_settings(settings: &storage::AppSettings, tabs: &HashMap<u32, Tab
         *attrs = format!("data-theme=\"{theme}\" data-search=\"{search}\"");
     }
     let script = own_page_settings_script(settings);
-    for tab in tabs.values().filter(|t| t.url == NEWTAB_URL || t.error_page || t.crashed) {
+    for tab in tabs.values().filter(|t| is_instant(&t.url) || t.error_page || t.crashed) {
         let _ = tab.webview.evaluate_script(&script);
     }
 }
@@ -1612,9 +1711,9 @@ fn send_to_back(webview: &WebView) {
 #[cfg(not(target_os = "windows"))]
 fn send_to_back(_webview: &WebView) {}
 
-/// Whether containers can share the normal tabs' WebView2 processes, each in its own profile.
-/// On a runtime without profile support wry ignores the profile name, which would mix the
-/// container's cookies with those of normal tabs, so containers keep their own data folder there.
+/// Whether containers and workspaces can share the normal tabs' WebView2 processes, each in its own
+/// profile. On a runtime without profile support wry ignores the profile name, which would mix
+/// their cookies with those of normal tabs, so they keep their own data folder there.
 #[cfg(target_os = "windows")]
 fn container_profiles_supported() -> bool {
     static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -1628,18 +1727,19 @@ fn container_profiles_supported() -> bool {
     false
 }
 
-/// Picks the web context and WebView2 profile that keep a container's cookies and logins apart.
-fn container_context<'a>(
-    name: &str,
+/// Picks the web context and WebView2 profile that hold a jar, see `PersistedData::jar`.
+fn jar_context<'a>(
+    jar: Option<&str>,
     normal_ctx: &'a mut WebContext,
     container_contexts: &'a mut HashMap<String, WebContext>,
 ) -> (&'a mut WebContext, Option<String>) {
+    let Some(name) = jar else { return (normal_ctx, None) };
     if container_profiles_supported() {
-        return (normal_ctx, Some(storage::container_profile_name(name)));
+        return (normal_ctx, Some(storage::jar_profile_name(name)));
     }
     let ctx = container_contexts
         .entry(name.to_string())
-        .or_insert_with(|| WebContext::new(Some(storage::container_data_dir(name))));
+        .or_insert_with(|| WebContext::new(Some(storage::jar_data_dir(name))));
     (ctx, None)
 }
 
@@ -1686,10 +1786,13 @@ fn create_tab(
 
     let mut builder = WebViewBuilder::new_with_web_context(web_context)
         .with_custom_protocol("rustbrowser".into(), |_webview_id, req| {
-            let html = if error_page::is_crash_page(&req.uri().to_string()) {
+            let address = req.uri().to_string();
+            let attrs = NEWTAB_ATTRS.read().map(|a| a.clone()).unwrap_or_default();
+            let html = if error_page::is_crash_page(&address) {
                 error_page::CRASH_HTML.to_string()
+            } else if pages::is_empty_page(&address) {
+                pages::empty_html(&attrs)
             } else {
-                let attrs = NEWTAB_ATTRS.read().map(|a| a.clone()).unwrap_or_default();
                 NEWTAB_HTML.replacen(NEWTAB_DEFAULT_ATTRS, &attrs, 1)
             };
             Response::builder()
@@ -1832,14 +1935,14 @@ fn create_tab(
         // The page that opened this tab loads the address, so that both stay linked.
         builder = match opener {
             Some(opener) => builder.with_environment(opener.webview.environment()),
-            None => builder.with_url(initial_url),
+            None => builder.with_url(loadable_url(initial_url)),
         };
     }
     #[cfg(not(target_os = "windows"))]
     {
         let _ = (container_profile, opener);
         let new_win_proxy = proxy.clone();
-        builder = builder.with_url(initial_url).with_new_window_req_handler(move |url, _| {
+        builder = builder.with_url(loadable_url(initial_url)).with_new_window_req_handler(move |url, _| {
             let _ = new_win_proxy.send_event(UserEvent::OpenNewTab { opener: id, url });
             wry::NewWindowResponse::Deny
         });
@@ -1863,13 +1966,13 @@ fn create_tab(
 
     Ok(Tab {
         id,
-        title: if initial_url == NEWTAB_URL {
-            "New Tab".to_string()
-        } else {
-            "Loading...".to_string()
+        title: match pages::title(initial_url) {
+            Some(title) => title.to_string(),
+            None if initial_url == NEWTAB_URL => "New Tab".to_string(),
+            None => "Loading...".to_string(),
         },
         url: initial_url.to_string(),
-        loading: initial_url != NEWTAB_URL,
+        loading: !is_instant(initial_url),
         incognito,
         pinned: false,
         muted: false,
@@ -1878,6 +1981,7 @@ fn create_tab(
         workspace: "Default".to_string(),
         container: None,
         container_color: None,
+        jar: None,
         devtools_open: false,
         last_active_at: storage::now_secs(),
         can_go_back: false,
@@ -1974,13 +2078,6 @@ fn toast(chrome_webview: &WebView, message: &str) {
         let _ = chrome_webview
             .evaluate_script(&format!("if(window.onToast) window.onToast({json});"));
     }
-}
-
-/// Opens one of the drawer's panels, such as the downloads.
-fn open_panel(chrome_webview: &WebView, panel: &str) {
-    let _ = chrome_webview.focus();
-    let _ = chrome_webview
-        .evaluate_script(&format!("if(window.openPanel) window.openPanel('{panel}');"));
 }
 
 fn inject_matching_userscripts(tab: &Tab, userscripts: &[storage::Userscript]) {
@@ -2297,7 +2394,9 @@ fn sync_chrome_ui(
     blocked_count: u64,
 ) {
     let state = BrowserState {
+        version: env!("CARGO_PKG_VERSION"),
         active_tab_id: active_tab,
+        page_tab_id: page_tab(tabs, active_tab),
         split_tab_id: split_tab,
         split_pair: extra.split_pair,
         always_on_top: extra.always_on_top,
@@ -2349,7 +2448,12 @@ fn sync_chrome_ui(
         } else {
             &extra.net_throttle
         },
-        workspaces: &data.workspaces,
+        workspaces: data
+            .workspaces
+            .iter()
+            .filter_map(|name| Some((name, data.workspace_info.get(name)?)))
+            .map(|(name, info)| WorkspaceSummary { name, color: &info.color, jar: info.jar.as_deref() })
+            .collect(),
         active_workspace,
         containers: &data.containers,
         dev_logs,
@@ -2380,6 +2484,7 @@ fn main() -> wry::Result<()> {
         return Ok(());
     }
     let mut data = storage::load_data();
+    data.complete_workspaces();
     let adblock_flag = Arc::new(AtomicBool::new(data.settings.adblock_enabled));
     NOTIFICATIONS_ENABLED.store(data.settings.notifications_enabled, Ordering::Relaxed);
     #[cfg(target_os = "windows")]
@@ -2433,7 +2538,7 @@ fn main() -> wry::Result<()> {
 
     let ipc_proxy = proxy.clone();
     let mut chrome_builder = WebViewBuilder::new_with_web_context(&mut normal_ctx)
-        .with_html(CHROME_HTML)
+        .with_html(chrome_html())
         .with_bounds(chrome_r)
         .with_ipc_handler(move |req| {
             if let Ok(cmd) = serde_json::from_str::<IpcCommand>(req.body()) {
@@ -2535,14 +2640,15 @@ fn main() -> wry::Result<()> {
     let first_active = first_tabs.iter().position(|t| t.active).unwrap_or(0);
 
     let mut active_tab: u32 = 1;
+    // The tab that was last in front in each workspace.
+    let mut front_tabs: HashMap<String, u32> = HashMap::new();
     for (idx, saved) in first_tabs.into_iter().enumerate() {
         let id = next_tab_id;
         next_tab_id += 1;
         let is_active = idx == first_active;
-        let (ctx, profile) = match &saved.container {
-            Some(name) => container_context(name, &mut normal_ctx, &mut container_contexts),
-            None => (&mut normal_ctx, None),
-        };
+        let jar = data.jar(saved.container.as_deref(), &saved.workspace);
+        let (ctx, profile) =
+            jar_context(jar.as_deref(), &mut normal_ctx, &mut container_contexts);
         if let Ok(mut tab) = create_tab(
             id,
             // Other tabs sleep until they are opened, so a large session costs little memory.
@@ -2576,6 +2682,7 @@ fn main() -> wry::Result<()> {
                 data.containers.iter().find(|c| c.name == *name).map(|c| c.color.clone())
             });
             tab.container = saved.container;
+            tab.jar = jar;
             if let Some(group) = saved.group {
                 tab.group = Some(group.id);
                 if !extra_ui.tab_groups.iter().any(|g| g.id == group.id) {
@@ -2659,9 +2766,66 @@ fn main() -> wry::Result<()> {
         // Puts a tab in front, with the other side of split view if it has one.
         macro_rules! activate {
             ($tab:expr) => {
+                let before = page_tab(&tabs, active_tab);
                 active_tab = $tab;
                 split_tab = other_side(extra_ui.split_pair, active_tab);
+                front_tabs.insert(active_workspace.clone(), active_tab);
+                // A page of Zivar works on the website that was in front before it.
+                if let Some(tab) = tabs.get_mut(&active_tab).filter(|t| t.is_own_page()) {
+                    tab.opener = before.or(tab.opener);
+                }
             };
+        }
+        // Gives the focus to a tab. Zivar's own pages are drawn by the toolbar's webview.
+        macro_rules! focus_tab {
+            () => {
+                if let Some(tab) = tabs.get(&active_tab) {
+                    let target = if tab.is_own_page() { &chrome_webview } else { &tab.webview };
+                    let _ = target.focus();
+                }
+            };
+        }
+        // Makes a tab in the workspace in use and gives its id. It still has to be put in front.
+        macro_rules! make_tab {
+            ($url:expr) => {{
+                let id = next_tab_id;
+                next_tab_id += 1;
+                let size = window.inner_size().to_logical::<f64>(window.scale_factor());
+                let (_, content, _) = compute_rects(
+                    size.width,
+                    size.height,
+                    &data.settings,
+                    chrome_height,
+                    split_tab.is_some(),
+                    &viewport_preset,
+                );
+                let jar = data.jar(None, &active_workspace);
+                let (ctx, profile) =
+                    jar_context(jar.as_deref(), &mut normal_ctx, &mut container_contexts);
+                let created = create_tab(
+                    id,
+                    $url,
+                    false,
+                    &window,
+                    content,
+                    &proxy,
+                    ctx,
+                    &adblock_flag,
+                    data.settings.force_dark_mode,
+                    &next_download_id,
+                    &data.settings.user_agent,
+                    profile.as_deref(),
+                    None,
+                    true,
+                );
+                created.ok().map(|mut tab| {
+                    tab.workspace = active_workspace.clone();
+                    tab.jar = jar;
+                    tabs.insert(id, tab);
+                    tab_order.push(id);
+                    id
+                })
+            }};
         }
         // Ends split view if a tab that goes away was a side of it.
         macro_rules! unsplit {
@@ -2680,7 +2844,7 @@ fn main() -> wry::Result<()> {
                     if tab.sleeping {
                         tab.sleeping = false;
                         tab.loading = true;
-                        let _ = tab.webview.load_url(&tab.url);
+                        let _ = tab.webview.load_url(&loadable_url(&tab.url));
                     }
                 }
             };
@@ -2757,11 +2921,28 @@ fn main() -> wry::Result<()> {
                 let tab = $tab;
                 #[cfg(target_os = "windows")]
                 {
-                    let is_last = !tabs.values().any(|t| t.container == tab.container);
+                    let is_last = !tabs.values().any(|t| t.jar == tab.jar);
                     push.close_tab(&chrome_webview, tab, is_last);
                 }
                 #[cfg(not(target_os = "windows"))]
                 drop(tab);
+            };
+        }
+        // Closes a tab that was taken out of `tabs`. A running download keeps it alive.
+        macro_rules! discard_tab {
+            ($tab:expr) => {
+                let removed = $tab;
+                #[cfg(target_os = "windows")]
+                {
+                    drop_asks!(removed.id);
+                    push.release(&removed.webview);
+                }
+                let _ = removed.webview.set_visible(false);
+                if has_active_download(&downloads, removed.id) {
+                    downloading_tabs.push(removed);
+                } else {
+                    drop_tab!(removed);
+                }
             };
         }
         #[cfg(target_os = "windows")]
@@ -2877,7 +3058,7 @@ fn main() -> wry::Result<()> {
             Event::UserEvent(user_event) => match user_event {
                 UserEvent::TitleChanged(id, title) => {
                     if let Some(tab) = tabs.get_mut(&id) {
-                        if !tab.sleeping && !tab.crashed {
+                        if !tab.sleeping && !tab.crashed && !tab.is_own_page() {
                             tab.title = if title.is_empty() {
                                 tab.url.clone()
                             } else {
@@ -2915,11 +3096,20 @@ fn main() -> wry::Result<()> {
                         if !tab.sleeping && real {
                             tab.has_page = true;
                             tab.url = url.clone();
+                            if let Some(title) = pages::title(&url) {
+                                tab.title = title.to_string();
+                                tab.loading = false;
+                            }
                             if !tab.incognito {
                                 let title =
                                     if same_page { tab.title.clone() } else { String::new() };
                                 storage::record_history(&mut data, title, url);
                                 storage::save_data(&data);
+                            }
+                            // Going back can lead a side of split view to a page of Zivar.
+                            if tab.is_own_page() && split_tab.is_some() {
+                                unsplit!(id);
+                                relayout!();
                             }
                         }
                         sync!();
@@ -2930,8 +3120,8 @@ fn main() -> wry::Result<()> {
                     if loading {
                         drop_asks!(id);
                     } else if let Some(tab) = tabs.get(&id) {
-                        if let Some(container) = &tab.container {
-                            notification_pages.learn_container(&tab.webview, container);
+                        if let Some(jar) = &tab.jar {
+                            notification_pages.learn_container(&tab.webview, jar);
                             deliver_push!();
                         }
                     }
@@ -2945,7 +3135,7 @@ fn main() -> wry::Result<()> {
                     }
                     blocked_count += adblock::take_blocked_requests();
                     if let Some(tab) = tabs.get_mut(&id) {
-                        tab.loading = if tab.sleeping { false } else { loading };
+                        tab.loading = loading && !tab.sleeping && !tab.is_own_page();
                         if loading {
                             tab.error_page = false;
                             // A reload that overtakes the crash page brings the page back without
@@ -3279,7 +3469,7 @@ fn main() -> wry::Result<()> {
                         if let Some(item) = downloads.iter_mut().find(|d| d.id == id) {
                             item.needs_confirm = true;
                             sync!();
-                            open_panel(&chrome_webview, "downloads");
+                            send!(IpcCommand::OpenPage { page: "downloads".to_string() });
                         }
                     }
                     DownloadEvent::Finished { id, state } => {
@@ -3356,15 +3546,21 @@ fn main() -> wry::Result<()> {
                 }
                 #[cfg(target_os = "windows")]
                 UserEvent::NotificationPage { url, container } => {
-                    let container = container.filter(|c| data.containers.iter().any(|k| k.name == *c));
+                    let container = container.filter(|c| {
+                        data.containers.iter().any(|k| k.name == *c)
+                            || data.workspace_with_jar(Some(c)).is_some()
+                    });
                     let open = tabs
                         .values()
-                        .find(|t| !t.incognito && t.container == container && t.url == url)
+                        .find(|t| !t.incognito && t.jar == container && t.url == url)
                         .map(|t| t.id);
                     if let Some(id) = open {
                         bring_forward!(id);
                     } else {
-                        if let Some(container) = container {
+                        if let Some(workspace) = data.workspace_with_jar(container.as_deref()) {
+                            active_workspace.clone_from(workspace);
+                            send!(IpcCommand::NewTab { url: Some(url), incognito: Some(false), group: None });
+                        } else if let Some(container) = container {
                             send!(IpcCommand::NewContainerTab { container, url: Some(url) });
                         } else {
                             send!(IpcCommand::NewTab { url: Some(url), incognito: Some(false), group: None });
@@ -3476,7 +3672,7 @@ fn main() -> wry::Result<()> {
                                 && !tab.pinned
                                 && !tab.audible
                                 && Some(tid) != extra_ui.last_media_tab_id
-                                && !tab.url.starts_with("rustbrowser://")
+                                && !is_instant(&tab.url)
                                 && now.saturating_sub(tab.last_active_at) >= 180
                             {
                                 tab.sleeping = true;
@@ -3528,12 +3724,10 @@ fn main() -> wry::Result<()> {
                         tab_events::finish_new_window(request, None);
                         return;
                     };
-                    let (ctx, profile) = if let Some(name) = &source.container {
-                        container_context(name, &mut normal_ctx, &mut container_contexts)
-                    } else if source.incognito {
+                    let (ctx, profile) = if source.incognito {
                         (&mut incognito_ctx, None)
                     } else {
-                        (&mut normal_ctx, None)
+                        jar_context(source.jar.as_deref(), &mut normal_ctx, &mut container_contexts)
                     };
                     // A click by an AI agent must not take the person away from their page.
                     let by_agent = opener != active_tab && source.agent_until.is_some();
@@ -3572,6 +3766,7 @@ fn main() -> wry::Result<()> {
                     tab.workspace = source.workspace.clone();
                     tab.container = source.container.clone();
                     tab.container_color = source.container_color.clone();
+                    tab.jar = source.jar.clone();
                     tab.group = source.group;
                     tab.loading = !url.is_empty() && url != "about:blank";
                     tab_events::finish_new_window(request, Some(&tab.webview));
@@ -3656,8 +3851,8 @@ fn main() -> wry::Result<()> {
                                 if tabs.values().filter(own).count() >= agent::MAX_TABS {
                                     Err("Too many tabs are open. Close some with close_tab.".into())
                                 } else {
-                                    let (ctx, profile) = container_context(
-                                        agent::CONTAINER,
+                                    let (ctx, profile) = jar_context(
+                                        Some(agent::CONTAINER),
                                         &mut normal_ctx,
                                         &mut container_contexts,
                                     );
@@ -3692,6 +3887,7 @@ fn main() -> wry::Result<()> {
                                         Ok(mut tab) => {
                                             tab.workspace = active_workspace.clone();
                                             tab.container = Some(agent::CONTAINER.to_string());
+                                            tab.jar = tab.container.clone();
                                             tab.container_color =
                                                 Some(agent::CONTAINER_COLOR.to_string());
                                             tabs.insert(id, tab);
@@ -3719,7 +3915,7 @@ fn main() -> wry::Result<()> {
                                     let slept = tabs.get_mut(&id).filter(|t| t.sleeping).map(|tab| {
                                         tab.sleeping = false;
                                         tab.loading = true;
-                                        let _ = tab.webview.load_url(&tab.url);
+                                        let _ = tab.webview.load_url(&loadable_url(&tab.url));
                                     });
                                     if slept.is_some() {
                                         sync!();
@@ -3957,14 +4153,30 @@ fn main() -> wry::Result<()> {
                             });
                         }
                     }
-                    "history" | "downloads" | "bookmarks" => open_panel(&chrome_webview, &action),
-                    "clear_data" => open_panel(&chrome_webview, "settings"),
+                    "history" | "downloads" | "bookmarks" => {
+                        send!(IpcCommand::OpenPage { page: action });
+                    }
+                    "clear_data" => {
+                        send!(IpcCommand::OpenPage { page: "settings".to_string() });
+                    }
                     other => {
                         if let Some(n) = other.strip_prefix("tab_").and_then(|n| n.parse().ok()) {
                             send!(IpcCommand::SelectTab { index: n });
                         }
                     }
                 },
+                UserEvent::IpcMessage(cmd)
+                    if cmd.needs_website() && tabs.get(&active_tab).is_some_and(|t| t.is_own_page()) =>
+                {
+                    match page_tab(&tabs, active_tab) {
+                        // Shows its result on the website, so go there first.
+                        Some(id) if cmd.shows_on_website() => {
+                            send!(IpcCommand::SwitchTab { id });
+                            send!(cmd);
+                        }
+                        _ => toast(&chrome_webview, "Go to a website first, then try this again"),
+                    }
+                }
                 UserEvent::IpcMessage(cmd) => match cmd {
                     IpcCommand::Ready => {
                         sync_window_state(&window, &chrome_webview);
@@ -3997,10 +4209,13 @@ fn main() -> wry::Result<()> {
                         let target = normalize_url(&url, &data.settings.search_engine);
                         if let Some(tab) = tabs.get_mut(&active_tab) {
                             tab.url = target.clone();
-                            tab.loading = target != NEWTAB_URL;
+                            tab.loading = !is_instant(&target);
                             let _ = tab.webview.load_url(&loadable_url(&target));
-                            let _ = tab.webview.focus();
+                            if let Some(title) = pages::title(&target) {
+                                tab.title = title.to_string();
+                            }
                         }
+                        focus_tab!();
                         sync_chrome_ui(
                             &chrome_webview,
                             &tabs,
@@ -4033,10 +4248,11 @@ fn main() -> wry::Result<()> {
                             split_tab.is_some(),
                             &viewport_preset,
                         );
-                        let ctx = if is_incog {
-                            &mut incognito_ctx
+                        let jar = data.jar(None, &active_workspace).filter(|_| !is_incog);
+                        let (ctx, profile) = if is_incog {
+                            (&mut incognito_ctx, None)
                         } else {
-                            &mut normal_ctx
+                            jar_context(jar.as_deref(), &mut normal_ctx, &mut container_contexts)
                         };
                         if let Ok(mut tab) = create_tab(
                             id,
@@ -4050,11 +4266,12 @@ fn main() -> wry::Result<()> {
                             data.settings.force_dark_mode,
                             &next_download_id,
                             &data.settings.user_agent,
-                            None,
+                            profile.as_deref(),
                             None,
                             true,
                         ) {
                             tab.workspace = active_workspace.clone();
+                            tab.jar = jar;
                             if let Some(group) =
                                 extra_ui.tab_groups.iter_mut().find(|g| Some(g.id) == group)
                             {
@@ -4107,12 +4324,11 @@ fn main() -> wry::Result<()> {
                                 page_fullscreen = false;
                                 update_fullscreen!();
                             }
+                            active_workspace.clone_from(&tabs[&id].workspace);
                             activate!(id);
                             wake_shown!();
                             relayout!();
-                            if let Some(tab) = tabs.get(&active_tab) {
-                                let _ = tab.webview.focus();
-                            }
+                            focus_tab!();
                             sync!();
                         }
                     }
@@ -4142,18 +4358,8 @@ fn main() -> wry::Result<()> {
                                 if !removed.incognito && removed.has_page && removed.url != NEWTAB_URL {
                                     closed_tabs.push(removed.session(&extra_ui.tab_groups));
                                 }
-                                #[cfg(target_os = "windows")]
-                                {
-                                    drop_asks!(removed.id);
-                                    push.release(&removed.webview);
-                                }
-                                let _ = removed.webview.set_visible(false);
                                 opener = removed.opener;
-                                if has_active_download(&downloads, id) {
-                                    downloading_tabs.push(removed);
-                                } else {
-                                    drop_tab!(removed);
-                                }
+                                discard_tab!(removed);
                             }
                             // The other side of split view is on screen already, so it stays.
                             let partner = split_tab.filter(|_| active_tab == id);
@@ -4173,36 +4379,7 @@ fn main() -> wry::Result<()> {
                                 )
                             });
                             if next.is_none() {
-                                let new_id = next_tab_id;
-                                next_tab_id += 1;
-                                let sz = window.inner_size().to_logical::<f64>(window.scale_factor());
-                                let (_, c_rect, _) = compute_rects(
-                                    sz.width,
-                                    sz.height,
-                                    &data.settings,
-                                    chrome_height,
-                                    false,
-                                    &viewport_preset,
-                                );
-                                if let Ok(mut tab) = create_tab(
-                                    new_id,
-                                    NEWTAB_URL,
-                                    false,
-                                    &window,
-                                    c_rect,
-                                    &proxy,
-                                    &mut normal_ctx,
-                                    &adblock_flag,
-                                    data.settings.force_dark_mode,
-                                    &next_download_id,
-                                    &data.settings.user_agent,
-                                    None,
-                                    None,
-                                    true,
-                                ) {
-                                    tab.workspace = active_workspace.clone();
-                                    tabs.insert(new_id, tab);
-                                    tab_order.push(new_id);
+                                if let Some(new_id) = make_tab!(NEWTAB_URL) {
                                     activate!(new_id);
                                 }
                             } else if let Some(next) = next.filter(|_| active_tab == id) {
@@ -4215,7 +4392,9 @@ fn main() -> wry::Result<()> {
                         }
                     }
                     IpcCommand::ReopenClosedTab => {
-                        if let Some(closed) = closed_tabs.pop() {
+                        // Each workspace brings back its own tabs, with its own sign-ins.
+                        let last = closed_tabs.iter().rposition(|t| t.workspace == active_workspace);
+                        if let Some(closed) = last.map(|at| closed_tabs.remove(at)) {
                             let id = next_tab_id;
                             next_tab_id += 1;
                             let sz = window.inner_size().to_logical::<f64>(window.scale_factor());
@@ -4227,14 +4406,12 @@ fn main() -> wry::Result<()> {
                                 split_tab.is_some(),
                                 &viewport_preset,
                             );
-                            let (ctx, profile) = match &closed.container {
-                                Some(name) => container_context(
-                                    name,
-                                    &mut normal_ctx,
-                                    &mut container_contexts,
-                                ),
-                                None => (&mut normal_ctx, None),
-                            };
+                            let jar = data.jar(closed.container.as_deref(), &active_workspace);
+                            let (ctx, profile) = jar_context(
+                                jar.as_deref(),
+                                &mut normal_ctx,
+                                &mut container_contexts,
+                            );
                             if let Ok(mut tab) = create_tab(
                                 id,
                                 &closed.url,
@@ -4257,8 +4434,8 @@ fn main() -> wry::Result<()> {
                                     found.map(|c| c.color.clone())
                                 });
                                 tab.container = closed.container;
-                                let same_place = closed.workspace == active_workspace;
-                                if let Some(group) = closed.group.filter(|_| same_place) {
+                                tab.jar = jar;
+                                if let Some(group) = closed.group {
                                     tab.group = Some(group.id);
                                     if !extra_ui.tab_groups.iter().any(|g| g.id == group.id) {
                                         extra_ui.tab_groups.push(group);
@@ -4315,7 +4492,7 @@ fn main() -> wry::Result<()> {
                     }
                     IpcCommand::Reload => {
                         if let Some(tab) = tabs.get_mut(&active_tab) {
-                            tab.loading = tab.url != NEWTAB_URL;
+                            tab.loading = !is_instant(&tab.url);
                             let _ = tab.webview.reload();
                         }
                         sync_chrome_ui(
@@ -4424,10 +4601,16 @@ fn main() -> wry::Result<()> {
                         sync!();
                     }
                     IpcCommand::ClearBrowsingData => {
-                        // The interface shares its profile with normal tabs, so this clears theirs.
-                        let cleared = chrome_webview.clear_all_browsing_data().is_ok();
+                        // Each workspace has its own sign-ins, so this clears those of the one in
+                        // use. The first one shares its profile with the interface.
+                        let jar = data.jar(None, &active_workspace);
+                        let inside = match &jar {
+                            None => Some(&chrome_webview),
+                            Some(_) => tabs.values().find(|t| t.jar == jar).map(|t| &t.webview),
+                        };
+                        let cleared = inside.is_some_and(|w| w.clear_all_browsing_data().is_ok());
                         #[cfg(target_os = "windows")]
-                        push.forget_profile(None);
+                        push.forget_profile(jar.as_deref());
                         data.history.clear();
                         downloads.retain(|d| d.state == downloads::ACTIVE);
                         save_downloads!();
@@ -4466,7 +4649,7 @@ fn main() -> wry::Result<()> {
                     IpcCommand::Home => {
                         if let Some(tab) = tabs.get_mut(&active_tab) {
                             tab.url = data.settings.home_url.clone();
-                            tab.loading = tab.url != NEWTAB_URL;
+                            tab.loading = !is_instant(&tab.url);
                             let _ = tab.webview.load_url(&loadable_url(&tab.url));
                         }
                         sync_chrome_ui(
@@ -4518,7 +4701,10 @@ fn main() -> wry::Result<()> {
                         }
                     }
                     IpcCommand::SplitWith { id } => {
-                        if id != active_tab && tabs.contains_key(&id) {
+                        let own_page = [id, active_tab]
+                            .iter()
+                            .any(|id| tabs.get(id).is_some_and(|t| t.is_own_page()));
+                        if id != active_tab && tabs.contains_key(&id) && !own_page {
                             // Next to the tab in use, on the side where it already is. A tab of
                             // another group stays where it is, because it would leave its group.
                             let group_of = |id| tabs.get(&id).and_then(|t| t.group);
@@ -4541,72 +4727,21 @@ fn main() -> wry::Result<()> {
                         }
                     }
                     IpcCommand::ToggleSplit => {
+                        // The pages of Zivar are drawn over the whole window, not over one half.
+                        let mut sites = shown_tabs!();
+                        sites.retain(|id| !tabs[id].is_own_page());
                         if split_tab.is_some() {
                             unsplit!(active_tab);
-                        } else if let Some(other) = split_partner(&shown_tabs!(), active_tab) {
+                        } else if let Some(other) = split_partner(&sites, active_tab) {
                             extra_ui.split_pair = Some((active_tab, other));
                             activate!(active_tab);
                             wake_tab!(other);
-                        } else {
-                            let new_id = next_tab_id;
-                            next_tab_id += 1;
-                            let sz = window.inner_size().to_logical::<f64>(window.scale_factor());
-                            let (_, c_rect, _) = compute_rects(
-                                sz.width,
-                                sz.height,
-                                &data.settings,
-                                chrome_height,
-                                true,
-                                &viewport_preset,
-                            );
-                            if let Ok(mut tab) = create_tab(
-                                new_id,
-                                NEWTAB_URL,
-                                false,
-                                &window,
-                                c_rect,
-                                &proxy,
-                                &mut normal_ctx,
-                                &adblock_flag,
-                                data.settings.force_dark_mode,
-                                &next_download_id,
-                                &data.settings.user_agent,
-                                None,
-                                None,
-                                true,
-                            ) {
-                                tab.workspace = active_workspace.clone();
-                                tabs.insert(new_id, tab);
-                                tab_order.push(new_id);
-                                extra_ui.split_pair = Some((active_tab, new_id));
-                                activate!(active_tab);
-                            }
+                        } else if let Some(new_id) = make_tab!(NEWTAB_URL) {
+                            extra_ui.split_pair = Some((active_tab, new_id));
+                            activate!(active_tab);
                         }
-                        apply_layout(
-                            &window,
-                            &chrome_webview,
-                            &tabs,
-                            &tab_order,
-                            active_tab,
-                            split_tab,
-                            &data.settings,
-                            chrome_height,
-                            &viewport_preset,
-                        );
-                        sync_chrome_ui(
-                            &chrome_webview,
-                            &tabs,
-                            &tab_order,
-                            active_tab,
-                            split_tab,
-                            &data,
-                            &downloads,
-                            &active_workspace,
-                            &dev_logs,
-                            &extra_ui,
-                            &viewport_preset,
-                            blocked_count,
-                        );
+                        relayout!();
+                        sync!();
                     }
                     IpcCommand::ToggleSidebar => {
                         data.settings.sidebar_mode = !data.settings.sidebar_mode;
@@ -4860,7 +4995,7 @@ fn main() -> wry::Result<()> {
                         read(&chrome_webview, None);
                         let mut seen = std::collections::HashSet::new();
                         for tab in tabs.values() {
-                            if let Some(name) = tab.container.as_ref().filter(|c| seen.insert(*c)) {
+                            if let Some(name) = tab.jar.as_ref().filter(|jar| seen.insert(*jar)) {
                                 read(&tab.webview, Some(name.clone()));
                             }
                         }
@@ -4871,7 +5006,7 @@ fn main() -> wry::Result<()> {
                             None => Some(&chrome_webview),
                             Some(_) => tabs
                                 .values()
-                                .find(|t| t.container == container)
+                                .find(|t| t.jar == container)
                                 .map(|t| &t.webview),
                         };
                         if let Some(webview) = webview {
@@ -4952,12 +5087,12 @@ fn main() -> wry::Result<()> {
                         );
                     }
                     IpcCommand::RunDevJs { code } => {
-                        if let Some(tab) = tabs.get(&active_tab) {
+                        if let Some(tab) = page_tab(&tabs, active_tab).and_then(|id| tabs.get(&id)) {
                             let _ = tab.webview.evaluate_script(&code);
                         }
                     }
                     IpcCommand::InjectDevCss { css } => {
-                        if let Some(tab) = tabs.get(&active_tab) {
+                        if let Some(tab) = page_tab(&tabs, active_tab).and_then(|id| tabs.get(&id)) {
                             if let Ok(css_json) = serde_json::to_string(&css) {
                                 let script = format!(
                                     "(function(){{let s=document.getElementById('__rb_dev_css');if(!s){{s=document.createElement('style');s.id='__rb_dev_css';(document.head||document.documentElement).appendChild(s);}}s.textContent={css_json};}})();"
@@ -4973,7 +5108,7 @@ fn main() -> wry::Result<()> {
                         }
                     }
                     IpcCommand::ClearSiteData => {
-                        if let Some(tab) = tabs.get(&active_tab) {
+                        if let Some(tab) = page_tab(&tabs, active_tab).and_then(|id| tabs.get(&id)) {
                             let script = "(function(){try{localStorage.clear();sessionStorage.clear();}catch(_){}document.cookie.split(';').forEach(c=>{const k=c.split('=')[0].trim();if(k)document.cookie=k+'=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/';});location.reload();})();";
                             let _ = tab.webview.evaluate_script(script);
                         }
@@ -5015,7 +5150,7 @@ fn main() -> wry::Result<()> {
                             },
                         );
                         storage::save_data(&data);
-                        if let Some(tab) = tabs.get(&active_tab) {
+                        if let Some(tab) = page_tab(&tabs, active_tab).and_then(|id| tabs.get(&id)) {
                             inject_matching_userscripts(tab, &data.userscripts);
                         }
                         sync_chrome_ui(
@@ -5072,138 +5207,172 @@ fn main() -> wry::Result<()> {
                         );
                     }
                     IpcCommand::SwitchWorkspace { name } => {
-                        if data.workspaces.contains(&name) {
+                        if data.workspaces.contains(&name) && name != active_workspace {
                             active_workspace = name;
-                            if let Some(&first_id) = tab_order
-                                .iter()
-                                .find(|tid| tabs.get(tid).is_some_and(|t| t.workspace == active_workspace))
-                            {
-                                activate!(first_id);
+                            let here = |id: &u32| {
+                                tabs.get(id).is_some_and(|t| t.workspace == active_workspace)
+                            };
+                            let last = front_tabs.get(&active_workspace).copied().filter(here);
+                            let first = || tab_order.iter().copied().find(here);
+                            let next = match last.or_else(first) {
+                                Some(id) => Some(id),
+                                None => make_tab!(NEWTAB_URL),
+                            };
+                            if let Some(id) = next {
+                                activate!(id);
                                 wake_shown!();
-                            } else {
-                                let new_id = next_tab_id;
-                                next_tab_id += 1;
-                                let sz = window.inner_size().to_logical::<f64>(window.scale_factor());
-                                let (_, c_rect, _) = compute_rects(
-                                    sz.width,
-                                    sz.height,
-                                    &data.settings,
-                                    chrome_height,
-                                    false,
-                                    &viewport_preset,
-                                );
-                                if let Ok(mut tab) = create_tab(
-                                    new_id,
-                                    NEWTAB_URL,
-                                    false,
-                                    &window,
-                                    c_rect,
-                                    &proxy,
-                                    &mut normal_ctx,
-                                    &adblock_flag,
-                                    data.settings.force_dark_mode,
-                                    &next_download_id,
-                                    &data.settings.user_agent,
-                                    None,
-                                    None,
-                                    true,
-                                ) {
-                                    tab.workspace = active_workspace.clone();
-                                    tabs.insert(new_id, tab);
-                                    tab_order.push(new_id);
-                                    activate!(new_id);
-                                }
                             }
-                            apply_layout(
-                                &window,
-                                &chrome_webview,
-                                &tabs,
-                                &tab_order,
-                                active_tab,
-                                split_tab,
-                                &data.settings,
-                                chrome_height,
-                                &viewport_preset,
-                            );
-                            sync_chrome_ui(
-                                &chrome_webview,
-                                &tabs,
-                                &tab_order,
-                                active_tab,
-                                split_tab,
-                                &data,
-                                &downloads,
-                                &active_workspace,
-                                &dev_logs,
-                                &extra_ui,
-                                &viewport_preset,
-                                blocked_count,
-                            );
+                            relayout!();
+                            focus_tab!();
+                            sync!();
                         }
                     }
                     IpcCommand::AddWorkspace { name } => {
-                        let clean = name.trim().to_string();
-                        if !clean.is_empty() && !data.workspaces.contains(&clean) {
-                            data.workspaces.push(clean.clone());
+                        let name = name.trim().to_string();
+                        if data.add_workspace(&name) {
                             storage::save_data(&data);
-                            active_workspace = clean;
-                            let new_id = next_tab_id;
-                            next_tab_id += 1;
-                            let sz = window.inner_size().to_logical::<f64>(window.scale_factor());
-                            let (_, c_rect, _) = compute_rects(
-                                sz.width,
-                                sz.height,
-                                &data.settings,
-                                chrome_height,
-                                false,
-                                &viewport_preset,
-                            );
-                            if let Ok(mut tab) = create_tab(
-                                new_id,
-                                NEWTAB_URL,
-                                false,
-                                &window,
-                                c_rect,
-                                &proxy,
-                                &mut normal_ctx,
-                                &adblock_flag,
-                                data.settings.force_dark_mode,
-                                &next_download_id,
-                                &data.settings.user_agent,
-                                None,
-                                None,
-                                true,
-                            ) {
-                                tab.workspace = active_workspace.clone();
-                                tabs.insert(new_id, tab);
-                                tab_order.push(new_id);
-                                activate!(new_id);
+                            send!(IpcCommand::SwitchWorkspace { name });
+                        } else {
+                            toast(&chrome_webview, "A workspace needs a name that is not in use yet");
+                        }
+                    }
+                    IpcCommand::EditWorkspace { name, new_name, color } => {
+                        let new_name = new_name.trim().to_string();
+                        if data.edit_workspace(&name, &new_name, &color) {
+                            for tab in tabs.values_mut().filter(|t| t.workspace == name) {
+                                tab.workspace.clone_from(&new_name);
                             }
-                            apply_layout(
-                                &window,
-                                &chrome_webview,
-                                &tabs,
-                                &tab_order,
-                                active_tab,
-                                split_tab,
-                                &data.settings,
-                                chrome_height,
-                                &viewport_preset,
-                            );
-                            sync_chrome_ui(
-                                &chrome_webview,
-                                &tabs,
-                                &tab_order,
-                                active_tab,
-                                split_tab,
-                                &data,
-                                &downloads,
-                                &active_workspace,
-                                &dev_logs,
-                                &extra_ui,
-                                &viewport_preset,
-                                blocked_count,
-                            );
+                            for tab in closed_tabs.iter_mut().filter(|t| t.workspace == name) {
+                                tab.workspace.clone_from(&new_name);
+                            }
+                            if let Some(front) = front_tabs.remove(&name) {
+                                front_tabs.insert(new_name.clone(), front);
+                            }
+                            if active_workspace == name {
+                                active_workspace = new_name;
+                            }
+                            data.session =
+                                session_tabs(&tabs, &tab_order, active_tab, &extra_ui.tab_groups);
+                            storage::save_data(&data);
+                        } else {
+                            toast(&chrome_webview, "A workspace needs a name that is not in use yet");
+                        }
+                        sync!();
+                    }
+                    IpcCommand::DeleteWorkspace { name } => {
+                        // The first workspace has no jar of its own and always stays.
+                        let jar = data.workspace_info.get(&name).and_then(|w| w.jar.clone());
+                        if let Some(jar) = jar {
+                            #[cfg(target_os = "windows")]
+                            {
+                                // Only a page inside the profile can delete it.
+                                let in_use = active_workspace.clone();
+                                active_workspace.clone_from(&name);
+                                let inside = tabs
+                                    .values()
+                                    .find(|t| t.jar.as_deref() == Some(&jar))
+                                    .map(|t| t.id)
+                                    .or_else(|| make_tab!("about:blank"));
+                                active_workspace = in_use;
+                                push.forget_profile(Some(&jar));
+                                if let Some(tab) = inside.and_then(|id| tabs.get(&id)) {
+                                    if !tab_events::delete_profile(&tab.webview) {
+                                        toast(
+                                            &chrome_webview,
+                                            "Its sign-ins could not be deleted from this computer",
+                                        );
+                                    }
+                                }
+                            }
+                            #[cfg(not(target_os = "windows"))]
+                            let _ = jar;
+                            if active_workspace == name {
+                                let main = data.workspace_with_jar(None).cloned();
+                                active_workspace = main.unwrap_or_default();
+                                let here = |id: &u32| {
+                                    tabs.get(id).is_some_and(|t| t.workspace == active_workspace)
+                                };
+                                let last = front_tabs.get(&active_workspace).copied().filter(here);
+                                let first = || tab_order.iter().copied().find(here);
+                                let next = match last.or_else(first) {
+                                    Some(id) => Some(id),
+                                    None => make_tab!(NEWTAB_URL),
+                                };
+                                if let Some(id) = next {
+                                    activate!(id);
+                                    wake_shown!();
+                                }
+                            }
+                            let gone: Vec<u32> =
+                                tabs.values().filter(|t| t.workspace == name).map(|t| t.id).collect();
+                            for id in gone {
+                                tab_order.retain(|&t| t != id);
+                                if let Some(removed) = tabs.remove(&id) {
+                                    discard_tab!(removed);
+                                }
+                                unsplit!(id);
+                            }
+                            closed_tabs.retain(|t| t.workspace != name);
+                            front_tabs.remove(&name);
+                            data.workspaces.retain(|w| *w != name);
+                            data.workspace_info.remove(&name);
+                            data.session =
+                                session_tabs(&tabs, &tab_order, active_tab, &extra_ui.tab_groups);
+                            storage::save_data(&data);
+                            relayout!();
+                            focus_tab!();
+                            sync!();
+                        }
+                    }
+                    IpcCommand::OpenPage { page } => {
+                        let Some(url) = pages::typed(&pages::address(&page)) else { return };
+                        let Some(active) = tabs.get(&active_tab) else { return };
+                        let open = tab_order.iter().copied().find(|id| {
+                            tabs.get(id).is_some_and(|t| t.workspace == active_workspace && t.url == url)
+                        });
+                        if active.url == url {
+                            focus_tab!();
+                        } else if active.is_own_page() || active.url == NEWTAB_URL {
+                            send!(IpcCommand::Navigate { url });
+                        } else if let Some(id) = open {
+                            send!(IpcCommand::SwitchTab { id });
+                        } else {
+                            // Beside the tab in use, where closing it leads back to.
+                            let partner = split_tab;
+                            let before = active_tab;
+                            if let Some(id) = make_tab!(&url) {
+                                let end = [Some(before), partner]
+                                    .iter()
+                                    .flatten()
+                                    .filter_map(|t| tab_order.iter().position(|o| o == t))
+                                    .max()
+                                    .map_or(tab_order.len(), |at| at + 1);
+                                let next = tab_order.get(end).copied().filter(|&t| t != id);
+                                move_tab(&mut tab_order, id, next);
+                                arrange_tabs!();
+                                activate!(id);
+                                relayout!();
+                                focus_tab!();
+                                sync!();
+                            }
+                        }
+                    }
+                    IpcCommand::SetPageTab { id } => {
+                        if tabs.get(&id).is_some_and(|t| !t.is_own_page()) {
+                            if let Some(tab) = tabs.get_mut(&active_tab).filter(|t| t.is_own_page()) {
+                                tab.opener = Some(id);
+                                extra_ui.site_local_storage.clear();
+                                extra_ui.site_cookies.clear();
+                            }
+                            // It has to be awake for the tools to reach it.
+                            wake_tab!(id);
+                            relayout!();
+                            sync!();
+                        }
+                    }
+                    IpcCommand::ShowPageTab => {
+                        if let Some(id) = page_tab(&tabs, active_tab) {
+                            send!(IpcCommand::SwitchTab { id });
                         }
                     }
                     IpcCommand::SendApiRequest { method, url, headers, body } => {
@@ -5538,7 +5707,7 @@ fn main() -> wry::Result<()> {
                         });
                     }
                     IpcCommand::InspectSiteStorage => {
-                        if let Some(tab) = tabs.get(&active_tab) {
+                        if let Some(tab) = page_tab(&tabs, active_tab).and_then(|id| tabs.get(&id)) {
                             let script = r#"
 (function(){
   try {
@@ -5562,7 +5731,7 @@ fn main() -> wry::Result<()> {
                         }
                     }
                     IpcCommand::SetSiteStorage { kind, key, value } => {
-                        if let Some(tab) = tabs.get(&active_tab) {
+                        if let Some(tab) = page_tab(&tabs, active_tab).and_then(|id| tabs.get(&id)) {
                             if let (Ok(k_json), Ok(v_json)) =
                                 (serde_json::to_string(&key), serde_json::to_string(&value))
                             {
@@ -5577,7 +5746,7 @@ fn main() -> wry::Result<()> {
                         }
                     }
                     IpcCommand::DeleteSiteStorage { kind, key } => {
-                        if let Some(tab) = tabs.get(&active_tab) {
+                        if let Some(tab) = page_tab(&tabs, active_tab).and_then(|id| tabs.get(&id)) {
                             if let Ok(k_json) = serde_json::to_string(&key) {
                                 let script = if kind == "cookie" {
                                     format!("document.cookie = {k_json} + '=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/';")
@@ -5739,7 +5908,7 @@ fn main() -> wry::Result<()> {
                             .map(|u| normalize_url(u, &data.settings.search_engine))
                             .unwrap_or_else(|| NEWTAB_URL.to_string());
                         let (ctx, profile) =
-                            container_context(&container, &mut normal_ctx, &mut container_contexts);
+                            jar_context(Some(&container), &mut normal_ctx, &mut container_contexts);
                         let id = next_tab_id;
                         next_tab_id += 1;
                         let sz = window.inner_size().to_logical::<f64>(window.scale_factor());
@@ -5769,6 +5938,7 @@ fn main() -> wry::Result<()> {
                         ) {
                             tab.workspace = active_workspace.clone();
                             tab.container = Some(container);
+                            tab.jar = tab.container.clone();
                             tab.container_color = Some(color);
                             tabs.insert(id, tab);
                             tab_order.push(id);
@@ -5802,7 +5972,7 @@ fn main() -> wry::Result<()> {
                     }
                     IpcCommand::AddContainer { name, color } => {
                         let clean = name.trim().to_string();
-                        if !clean.is_empty() && !data.containers.iter().any(|c| c.name == clean) {
+                        if data.is_container_name_free(&clean) {
                             data.containers.push(storage::Container { name: clean, color });
                             storage::save_data(&data);
                             sync_chrome_ui(
@@ -5896,12 +6066,11 @@ fn main() -> wry::Result<()> {
                                 split_tab.is_some(),
                                 &viewport_preset,
                             );
-                            let (ctx, profile) = if let Some(ref cname) = ctr {
-                                container_context(cname, &mut normal_ctx, &mut container_contexts)
-                            } else if incog {
+                            let jar = src.jar.clone();
+                            let (ctx, profile) = if incog {
                                 (&mut incognito_ctx, None)
                             } else {
-                                (&mut normal_ctx, None)
+                                jar_context(jar.as_deref(), &mut normal_ctx, &mut container_contexts)
                             };
                             if let Ok(mut tab) = create_tab(
                                 new_id,
@@ -5921,6 +6090,7 @@ fn main() -> wry::Result<()> {
                             ) {
                                 tab.workspace = ws;
                                 tab.container = ctr;
+                                tab.jar = jar;
                                 tab.container_color = ctr_color;
                                 tab.group = group;
                                 tabs.insert(new_id, tab);
@@ -5976,17 +6146,7 @@ fn main() -> wry::Result<()> {
                                 if !removed.incognito && removed.has_page && removed.url != NEWTAB_URL {
                                     closed_tabs.push(removed.session(&extra_ui.tab_groups));
                                 }
-                                #[cfg(target_os = "windows")]
-                                {
-                                    drop_asks!(removed.id);
-                                    push.release(&removed.webview);
-                                }
-                                let _ = removed.webview.set_visible(false);
-                                if has_active_download(&downloads, tid) {
-                                    downloading_tabs.push(removed);
-                                } else {
-                                    drop_tab!(removed);
-                                }
+                                discard_tab!(removed);
                             }
                             unsplit!(tid);
                         }
@@ -6021,13 +6181,34 @@ fn main() -> wry::Result<()> {
                         );
                     }
                     IpcCommand::MoveTabToWorkspace { id, workspace } => {
-                        if data.workspaces.contains(&workspace) {
-                            if let Some(tab) = tabs.get_mut(&id) {
-                                tab.workspace = workspace.clone();
-                                tab.group = None;
-                            }
-                            active_workspace = workspace;
+                        let source = tabs.get(&id).filter(|t| t.workspace != workspace);
+                        if let Some(source) = source.filter(|_| data.workspaces.contains(&workspace)) {
+                            let jar = data.jar(source.container.as_deref(), &workspace);
+                            let stays = source.incognito || source.jar == jar;
                             unsplit!(id);
+                            active_workspace = workspace;
+                            let mut id = id;
+                            if stays {
+                                if let Some(tab) = tabs.get_mut(&id) {
+                                    tab.workspace = active_workspace.clone();
+                                    tab.group = None;
+                                }
+                            } else {
+                                // A page cannot change its sign-ins, so it opens anew over there.
+                                let (url, title) = (source.url.clone(), source.title.clone());
+                                let (pinned, muted) = (source.pinned, source.muted);
+                                if let Some(new_id) = make_tab!(&url) {
+                                    if let Some(tab) = tabs.get_mut(&new_id) {
+                                        (tab.title, tab.pinned, tab.muted) = (title, pinned, muted);
+                                    }
+                                    tab_order.retain(|&t| t != id);
+                                    if let Some(removed) = tabs.remove(&id) {
+                                        discard_tab!(removed);
+                                    }
+                                    id = new_id;
+                                }
+                                arrange_tabs!();
+                            }
                             activate!(id);
                             wake_shown!();
                             apply_layout(
@@ -6134,7 +6315,7 @@ fn main() -> wry::Result<()> {
                     IpcCommand::SleepTab { id } => {
                         if id != active_tab && Some(id) != split_tab {
                             if let Some(tab) = tabs.get_mut(&id) {
-                                if !tab.sleeping && !tab.url.starts_with("rustbrowser://") {
+                                if !tab.sleeping && !is_instant(&tab.url) {
                                     tab.sleeping = true;
                                     tab.loading = false;
                                     let _ = tab.webview.load_url("about:blank");
@@ -6161,7 +6342,7 @@ fn main() -> wry::Result<()> {
                         let mut count = 0u32;
                         for (&tid, tab) in tabs.iter_mut() {
                             if tid != active_tab && Some(tid) != split_tab {
-                                if !tab.sleeping && !tab.url.starts_with("rustbrowser://") {
+                                if !tab.sleeping && !is_instant(&tab.url) {
                                     tab.sleeping = true;
                                     tab.loading = false;
                                     let _ = tab.webview.load_url("about:blank");
@@ -6986,6 +7167,17 @@ fn main() -> wry::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_toolbar_page_has_all_of_its_parts_in_it() {
+        let html = chrome_html();
+        assert!(!html.contains("<link rel") && !html.contains("<script src"));
+        assert!(html.contains("PANELS.settings = {") && html.contains(".drawer-rail {"));
+        // A script would end early at these words.
+        for (_, js) in CHROME_SCRIPTS {
+            assert!(!js.contains("</script"));
+        }
+    }
 
     #[test]
     fn hashes_match_known_values() {

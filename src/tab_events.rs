@@ -283,6 +283,16 @@ pub fn set_muted(webview: &WebView, muted: bool) {
     }
 }
 
+/// Deletes the profile of this webview with all its cookies and sign-ins. `false` when the runtime
+/// is too old for it.
+pub fn delete_profile(webview: &WebView) -> bool {
+    let profile = || unsafe { webview.webview().cast::<ICoreWebView2_13>()?.Profile() };
+    profile()
+        .and_then(|p| p.cast::<ICoreWebView2Profile8>())
+        .and_then(|p| unsafe { p.Delete() })
+        .is_ok()
+}
+
 /// Opens the "Save as" dialog for the page. `false` when the runtime is too old for it.
 pub fn save_page(webview: &WebView) -> bool {
     let handler = ShowSaveAsUICompletedHandler::create(Box::new(|_, _| Ok(())));
