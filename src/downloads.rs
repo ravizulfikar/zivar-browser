@@ -2,6 +2,9 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use crate::download_engine::{Found, Login};
 
 #[derive(Debug)]
 pub enum DownloadEvent {
@@ -20,17 +23,67 @@ pub enum DownloadEvent {
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     NeedsConfirm { id: u32 },
     Finished { id: u32, state: &'static str },
+    /// A website started a download that Zivar's own engine may take over. WebView2 waits until
+    /// `decide` tells which of the two gets it.
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    Offered(Box<Offer>),
+    /// What the server told the engine about it.
+    LookedUp(Box<Offer>, Result<Found, String>),
+    /// The sign-ins that a page asked for with `read_logins`.
+    LoggedIn(Wish, Vec<Login>),
+}
+
+#[derive(Debug)]
+pub struct Offer {
+    pub id: u32,
+    pub tab_id: u32,
+    pub filename: String,
+    pub url: String,
+    pub page: String,
+    /// Zero when the server does not say.
+    pub total: u64,
+    pub login: Login,
+    /// Whose sign-ins it uses and whether it is incognito, when no tab can tell.
+    pub owner: Option<(Option<String>, bool)>,
+}
+
+/// What the person wants to do as soon as the sign-ins are known.
+#[derive(Debug)]
+pub enum Wish {
+    /// Downloads from these addresses, now or once the person resumes them.
+    Add { urls: Vec<String>, jar: Option<String>, page: String, incognito: bool, now: bool },
+    Resume(u32),
+    ChangeAddress(u32, String),
+    /// Finds out how to save the video with this question.
+    Video(u32),
+    /// The same for a video that is a plain file.
+    VideoFile(u32),
 }
 
 pub const ACTIVE: &str = "active";
+/// Waits for its turn, for the person to go on, or for the person to say whether it may start.
+pub const QUEUED: &str = "queued";
+pub const PAUSED: &str = "paused";
+pub const ASKING: &str = "asking";
 pub const DONE: &str = "done";
 pub const FAILED: &str = "failed";
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub const CANCELED: &str = "canceled";
 
+/// Whether a download in this state can still become a file without being started anew.
+pub fn is_unfinished(state: &str) -> bool {
+    matches!(state, ACTIVE | QUEUED | PAUSED | ASKING)
+}
+
+/// The unfinished file that Zivar's own engine writes beside the final one.
+pub fn part_path(path: &Path) -> PathBuf {
+    let mut path = path.as_os_str().to_os_string();
+    path.push(".zvpart");
+    path.into()
+}
+
 /// Kinds of files that can run a program or change the system once they are opened.
-#[cfg(any(target_os = "windows", test))]
-fn can_harm(path: &Path) -> bool {
+pub fn can_harm(path: &Path) -> bool {
     const EXTENSIONS: &[&str] = &[
         "accda", "accdb", "accde", "ade", "adp", "appcontent-ms", "appinstaller", "application",
         "appref-ms", "appx", "appxbundle", "asp", "aspx", "bas", "bat", "cab", "cer", "chm", "cmd",
@@ -53,7 +106,9 @@ fn can_harm(path: &Path) -> bool {
 /// " (1)", " (2)" and so on before the extension.
 pub fn unique_path(dir: &Path, filename: &str, reserved: &HashSet<PathBuf>) -> PathBuf {
     let filename = if filename.is_empty() { "download" } else { filename };
-    let is_free = |path: &PathBuf| !reserved.contains(path) && path.symlink_metadata().is_err();
+    let is_free = |path: &PathBuf| {
+        !reserved.contains(path) && path.symlink_metadata().is_err() && part_path(path).symlink_metadata().is_err()
+    };
     let first = dir.join(filename);
     if is_free(&first) {
         return first;
@@ -63,6 +118,42 @@ pub fn unique_path(dir: &Path, filename: &str, reserved: &HashSet<PathBuf>) -> P
         .map(|n| dir.join(format!("{stem} ({n}){ext}")))
         .find(is_free)
         .expect("some number is free")
+}
+
+/// Paths of downloads that are not over, by WebView2 as well as by Zivar's own engine.
+static CLAIMED: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
+
+fn claimed<T>(change: impl FnOnce(&mut HashSet<PathBuf>) -> T) -> T {
+    let mut claimed = CLAIMED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    change(claimed.get_or_insert_default())
+}
+
+/// Picks a free path as `unique_path` does, and keeps it from other downloads until `release`.
+pub fn claim(dir: &Path, filename: &str) -> PathBuf {
+    claimed(|claimed| {
+        let path = unique_path(dir, filename, claimed);
+        claimed.insert(path.clone());
+        path
+    })
+}
+
+/// Keeps a path that was picked before Zivar was closed.
+pub fn claim_again(path: &Path) {
+    claimed(|claimed| claimed.insert(path.to_path_buf()));
+}
+
+pub fn release(path: &Path) {
+    claimed(|claimed| claimed.remove(path));
+}
+
+/// Takes back the number that WebView2 puts behind a name when its own folder already has such a
+/// file. Zivar may save elsewhere, and counts itself.
+#[cfg(any(target_os = "windows", test))]
+fn without_number(suggested: &str, real: &str) -> String {
+    let ((stem, ext), (real_stem, real_ext)) = (split_extension(suggested), split_extension(real));
+    let number = stem.strip_prefix(real_stem).and_then(|rest| rest.strip_prefix(" (")?.strip_suffix(')'));
+    let is_numbered = number.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    if is_numbered && ext == real_ext { real } else { suggested }.to_string()
 }
 
 /// Splits off the extension with its dot, and keeps double ones such as `.tar.gz` whole.
@@ -142,13 +233,13 @@ pub fn pick_path(owner: isize, folder: bool) -> Option<String> {
 }
 
 #[cfg(target_os = "windows")]
-pub use tracker::{answer, attach, cancel};
+pub use tracker::{answer, attach, cancel, decide, is_offering, read_logins};
 
 /// Follows each download through WebView2, which wry only reports at the start and the end.
 #[cfg(target_os = "windows")]
 mod tracker {
     use super::*;
-    use crate::{UserEvent, storage};
+    use crate::{UserEvent, download_rules, storage};
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
     use std::rc::Rc;
@@ -158,7 +249,7 @@ mod tracker {
     use tao::event_loop::EventLoopProxy;
     use webview2_com::Microsoft::Web::WebView2::Win32::*;
     use webview2_com::{
-        BytesReceivedChangedEventHandler, DownloadStartingEventHandler,
+        BytesReceivedChangedEventHandler, DownloadStartingEventHandler, GetCookiesCompletedHandler,
         SaveFileSecurityCheckStartingEventHandler, StateChangedEventHandler, take_pwstr,
     };
     use windows::Win32::Foundation::HWND;
@@ -186,6 +277,129 @@ mod tracker {
         static RUNNING: RefCell<HashMap<u32, Running>> = RefCell::new(HashMap::new());
         /// Downloads that wait for the person to keep or discard them.
         static WAITING: RefCell<HashMap<u32, Waiting>> = RefCell::new(HashMap::new());
+        /// Downloads that the engine may take over.
+        static OFFERED: RefCell<HashMap<u32, Offered>> = RefCell::new(HashMap::new());
+    }
+
+    struct Offered {
+        args: ICoreWebView2DownloadStartingEventArgs,
+        deferral: ICoreWebView2Deferral,
+        tab_id: u32,
+        proxy: EventLoopProxy<UserEvent>,
+    }
+
+    /// Whether a download of this tab still waits for `decide`, which needs the tab.
+    pub fn is_offering(tab_id: u32) -> bool {
+        OFFERED.with_borrow(|offered| offered.values().any(|offer| offer.tab_id == tab_id))
+    }
+
+    /// Ends the wait of an offered download. WebView2 drops it when the engine takes it over.
+    pub fn decide(id: u32, take_over: bool) {
+        let Some(offer) = OFFERED.with_borrow_mut(|offered| offered.remove(&id)) else { return };
+        unsafe {
+            let _ = if take_over { offer.args.SetCancel(true) } else { start(&offer.args, offer.tab_id, &offer.proxy, id) };
+            let _ = offer.deferral.Complete();
+        }
+    }
+
+    /// Finds out what websites need to recognize the person, with the sign-ins of this webview.
+    /// `done` gets one answer for each address, in the same order.
+    pub fn read_logins(webview: &WebView, urls: &[String], done: impl FnOnce(Vec<Login>) + 'static) {
+        read_logins_of(&webview.webview(), urls, done);
+    }
+
+    fn read_logins_of(core: &ICoreWebView2, urls: &[String], done: impl FnOnce(Vec<Login>) + 'static) {
+        struct Reading<F> {
+            logins: Vec<Login>,
+            missing: usize,
+            done: Option<F>,
+        }
+        let login = Login { cookies: String::new(), user_agent: unsafe { user_agent(core) }.unwrap_or_default() };
+        let reading = Reading { logins: vec![login; urls.len()], missing: urls.len(), done: Some(done) };
+        let reading = Rc::new(RefCell::new(reading));
+        let answer = move |at: usize, cookies: String| {
+            let mut state = reading.borrow_mut();
+            state.logins[at].cookies = cookies;
+            state.missing -= 1;
+            let done = (state.missing == 0).then(|| state.done.take()).flatten();
+            let logins = if done.is_some() { std::mem::take(&mut state.logins) } else { Vec::new() };
+            drop(state);
+            if let Some(done) = done {
+                done(logins);
+            }
+        };
+        let manager = core.cast::<ICoreWebView2_2>().and_then(|core| unsafe { core.CookieManager() });
+        for (at, url) in urls.iter().enumerate() {
+            let reply = answer.clone();
+            let handler = GetCookiesCompletedHandler::create(Box::new(move |result, list| {
+                let cookies = result.ok().and(list).and_then(|list| unsafe { cookie_header(&list) }.ok());
+                reply(at, cookies.unwrap_or_default());
+                Ok(())
+            }));
+            let is_asked = manager.as_ref().is_ok_and(|manager| {
+                unsafe { manager.GetCookies(&HSTRING::from(url.as_str()), &handler) }.is_ok()
+            });
+            if !is_asked {
+                answer(at, String::new());
+            }
+        }
+    }
+
+    unsafe fn user_agent(core: &ICoreWebView2) -> windows::core::Result<String> {
+        let mut agent = PWSTR::null();
+        unsafe { core.Settings()?.cast::<ICoreWebView2Settings2>()?.UserAgent(&mut agent)? };
+        Ok(take_pwstr(agent))
+    }
+
+    unsafe fn cookie_header(list: &ICoreWebView2CookieList) -> windows::core::Result<String> {
+        unsafe {
+            let mut count = 0;
+            list.Count(&mut count)?;
+            let mut pairs = Vec::new();
+            for index in 0..count {
+                let cookie = list.GetValueAtIndex(index)?;
+                let (mut name, mut value) = (PWSTR::null(), PWSTR::null());
+                cookie.Name(&mut name)?;
+                cookie.Value(&mut value)?;
+                pairs.push(format!("{}={}", take_pwstr(name), take_pwstr(value)));
+            }
+            Ok(pairs.join("; "))
+        }
+    }
+
+    /// Offers a new download to the engine when the settings ask for that. Tells whether WebView2
+    /// has to wait now.
+    unsafe fn offer(
+        core: &ICoreWebView2,
+        args: &ICoreWebView2DownloadStartingEventArgs,
+        tab_id: u32,
+        proxy: &EventLoopProxy<UserEvent>,
+        id: u32,
+    ) -> windows::core::Result<bool> {
+        unsafe {
+            let operation = args.DownloadOperation()?;
+            let mut total = 0i64;
+            operation.TotalBytesToReceive(&mut total)?;
+            let filename = file_name(args, &operation)?;
+            let url = uri(&operation)?;
+            // Without a size there is no telling whether the engine would get the same file.
+            if total <= 0 || !download_rules::in_use().wants(&url, &filename) || was_interrupted(&operation)? {
+                return Ok(false);
+            }
+            let mut page = PWSTR::null();
+            core.Source(&mut page)?;
+            let page = take_pwstr(page);
+            let deferral = args.GetDeferral()?;
+            let offered = Offered { args: args.clone(), deferral, tab_id, proxy: proxy.clone() };
+            OFFERED.with_borrow_mut(|all| all.insert(id, offered));
+            let proxy = proxy.clone();
+            read_logins_of(core, &[url.clone()], move |mut logins| {
+                let login = logins.pop().unwrap_or_default();
+                let offer = Offer { id, tab_id, filename, url, page, total: total as u64, login, owner: None };
+                let _ = proxy.send_event(UserEvent::Download(DownloadEvent::Offered(Box::new(offer))));
+            });
+            Ok(true)
+        }
     }
 
     type Waiting = (ICoreWebView2SaveFileSecurityCheckStartingEventArgs, ICoreWebView2Deferral);
@@ -239,7 +453,13 @@ mod tracker {
             if may_be_only_download {
                 let _ = unsafe { outlive_empty_tab(&core, &controller) };
             }
-            unsafe { start(&args, tab_id, &proxy, next_id.fetch_add(1, Ordering::Relaxed)) }
+            let id = next_id.fetch_add(1, Ordering::Relaxed);
+            unsafe {
+                if offer(&core, &args, tab_id, &proxy, id).unwrap_or(false) {
+                    return Ok(());
+                }
+                start(&args, tab_id, &proxy, id)
+            }
         }));
         let _ = unsafe { core.add_DownloadStarting(&handler, &mut 0) };
 
@@ -300,6 +520,22 @@ mod tracker {
         let mut uri = PWSTR::null();
         unsafe { operation.Uri(&mut uri)? };
         Ok(take_pwstr(uri))
+    }
+
+    /// The name that WebView2 suggests for a file, without a number of its own.
+    unsafe fn file_name(
+        args: &ICoreWebView2DownloadStartingEventArgs,
+        operation: &ICoreWebView2DownloadOperation,
+    ) -> windows::core::Result<String> {
+        unsafe {
+            let (mut suggested, mut header) = (PWSTR::null(), PWSTR::null());
+            args.ResultFilePath(&mut suggested)?;
+            operation.ContentDisposition(&mut header)?;
+            let suggested = PathBuf::from(take_pwstr(suggested));
+            let suggested = suggested.file_name().unwrap_or_default().to_string_lossy();
+            let real = download_rules::name_from_header(&take_pwstr(header));
+            Ok(without_number(&suggested, &real.unwrap_or(download_rules::name_from_url(&uri(operation)?))))
+        }
     }
 
     unsafe fn received(operation: &ICoreWebView2DownloadOperation) -> windows::core::Result<i64> {
@@ -384,6 +620,7 @@ mod tracker {
             };
             // The connection can fail before the person answers.
             WAITING.with_borrow_mut(|waiting| waiting.remove(&id));
+            release(&download.path);
             if state == FAILED {
                 // WebView2 can leave a part under the file's real name, to resume it later. Zivar
                 // cannot resume, so the part must not look like a whole file.
@@ -404,10 +641,7 @@ mod tracker {
             let operation = args.DownloadOperation()?;
             let retried = retried_download(&operation, tab_id)?;
             let id = retried.unwrap_or(new_id);
-            let mut suggested = PWSTR::null();
-            args.ResultFilePath(&mut suggested)?;
-            let suggested = PathBuf::from(take_pwstr(suggested));
-            let name = suggested.file_name().unwrap_or_default().to_string_lossy();
+            let name = file_name(args, &operation)?;
             let mut total = 0i64;
             operation.TotalBytesToReceive(&mut total)?;
 
@@ -419,8 +653,7 @@ mod tracker {
                     download.progressed = Rc::clone(&progressed);
                     return download.path.clone();
                 }
-                let reserved = running.values().map(|d| d.path.clone()).collect();
-                let path = unique_path(&storage::downloads_dir(), &name, &reserved);
+                let path = claim(&storage::downloads_dir(), &name);
                 let download = Running {
                     operation: operation.clone(),
                     progressed: Rc::clone(&progressed),
@@ -519,6 +752,14 @@ mod tests {
         }
         for name in ["laporan.exe.pdf", "exe", "foto.jpg", "arsip.zip"] {
             assert!(!can_harm(Path::new(name)), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_number_of_webview2_is_taken_back() {
+        assert_eq!(without_number("a (1).tar.gz", "a.tar.gz"), "a.tar.gz");
+        for (suggested, real) in [("a (1).zip", "a (1).zip"), ("a (x).zip", "a.zip"), ("a (1).zip", "a.exe"), ("b.zip", "a.zip")] {
+            assert_eq!(without_number(suggested, real), suggested);
         }
     }
 

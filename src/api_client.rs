@@ -206,7 +206,7 @@ fn saved_message(saved: std::io::Result<String>) -> Value {
 }
 
 /// Uses the certificates that the system trusts, so local ones such as those of Laragon work.
-fn tls(verify: bool) -> TlsConfig {
+pub fn tls(verify: bool) -> TlsConfig {
     TlsConfig::builder()
         .provider(TlsProvider::NativeTls)
         .root_certs(RootCerts::PlatformVerifier)

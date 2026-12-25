@@ -1381,6 +1381,72 @@
       overflow-wrap: anywhere;
     }
 
+    .download-ask {
+      width: 400px;
+      padding: 18px;
+    }
+
+    .download-ask h2 {
+      margin-bottom: 12px;
+      font-size: 15px;
+    }
+
+    .download-ask .ua-input {
+      width: 100%;
+    }
+
+    .download-ask p {
+      margin-top: 10px;
+      overflow-wrap: anywhere;
+    }
+
+    #download-ask-harm {
+      color: var(--text);
+      padding-left: 10px;
+      border-left: 3px solid var(--danger);
+    }
+
+    .video-choices {
+      display: grid;
+      gap: 2px;
+      margin: 14px 0 2px;
+    }
+
+    .video-choices:empty {
+      display: none;
+    }
+
+    .video-choices label {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      padding: 6px 8px;
+      margin: 0 -8px;
+      border-radius: 6px;
+    }
+
+    .video-choices label:hover {
+      background: var(--hover);
+    }
+
+    .video-choices label span:last-child {
+      margin-left: auto;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    #video-ask progress {
+      width: 100%;
+      margin-top: 12px;
+    }
+
+    .download-ask-again {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 14px;
+    }
+
     .import-choices {
       display: grid;
       gap: 2px;
@@ -2575,6 +2641,7 @@
       <button class="menu-item" role="menuitem" id="m-find"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.3-4.3"/></svg><span>Find in page</span><kbd>Ctrl+F</kbd></button>
       <button class="menu-item" role="menuitem" id="m-print"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 9V4h10v5M7 18H4V9h16v9h-3M7 14h10v6H7z"/></svg><span>Print</span><kbd>Ctrl+P</kbd></button>
       <button class="menu-item" role="menuitem" id="m-save"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l5 5v13H6zM14 3v5h5"/></svg><span>Save page</span><kbd>Ctrl+S</kbd></button>
+      <button class="menu-item" role="menuitem" id="m-video"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="11" rx="2"/><path d="M12 8v11.5M8.5 16.5l3.5 3.5 3.5-3.5"/></svg><span>Download video</span></button>
       <button class="menu-item" role="menuitem" id="m-full"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg><span>Full screen</span><kbd>F11</kbd></button>
       <button class="menu-item" role="menuitem" id="m-reader"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h6a3 3 0 0 1 3 3v12a2.5 2.5 0 0 0-2.5-2H3zM21 5h-6a3 3 0 0 0-3 3v12a2.5 2.5 0 0 1 2.5-2H21z"/></svg><span>Reader mode</span></button>
       <button class="menu-item" role="menuitem" id="m-forcedark"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4 6.8 6.8 0 0 0 20 14.5z"/></svg><span>Dark pages</span><em></em></button>
@@ -2674,6 +2741,32 @@
         <button class="pill-btn" data-answer="later">Not now</button>
         <button class="pill-btn" data-answer="block">Block</button>
         <button class="pill-btn primary" data-answer="allow">Allow</button>
+      </div>
+    </div>
+
+    <div class="pop import-card download-ask" id="download-ask" role="dialog" aria-labelledby="download-ask-title">
+      <h2 id="download-ask-title"></h2>
+      <input class="ua-input" id="download-ask-name" type="text" aria-label="File name" autocomplete="off" spellcheck="false">
+      <p id="download-ask-about"></p>
+      <p id="download-ask-harm" hidden>This type of file can harm your computer. Download it only if you trust the website.</p>
+      <label class="download-ask-again"><input type="checkbox" id="download-ask-again" checked> Ask before each download</label>
+      <div class="import-actions">
+        <button class="pill-btn" data-answer="cancel">Cancel</button>
+        <button class="pill-btn" data-answer="later">Later</button>
+        <button class="pill-btn primary" data-answer="now">Download</button>
+      </div>
+    </div>
+
+    <div class="pop import-card download-ask" id="video-ask" role="dialog" aria-labelledby="video-ask-title">
+      <h2 id="video-ask-title"></h2>
+      <input class="ua-input" id="video-ask-name" type="text" aria-label="File name" autocomplete="off" spellcheck="false">
+      <div class="video-choices" id="video-ask-choices" role="radiogroup" aria-label="Quality"></div>
+      <p id="video-ask-text" role="status"></p>
+      <progress id="video-ask-progress" aria-label="Progress"></progress>
+      <div class="import-actions">
+        <button class="pill-btn" data-answer="cancel">Cancel</button>
+        <button class="pill-btn" data-answer="later">Later</button>
+        <button class="pill-btn primary" data-answer="yes"></button>
       </div>
     </div>
 
@@ -2943,6 +3036,122 @@
       answerNotifyAsk("later");
     });
 
+    // ---- Downloads that wait for a yes ----
+    const downloadAsk = document.getElementById("download-ask");
+    const askEl = (name) => document.getElementById("download-ask-" + name);
+
+    function renderDownloadAsk() {
+      // The one that came first is the last in the list.
+      const asks = appState.downloads.filter((d) => d.state === "asking");
+      const d = asks[asks.length - 1];
+      askEl("title").textContent = asks.length > 1 ? `Download this file? (1 of ${asks.length})` : "Download this file?";
+      const id = d ? String(d.id) : "";
+      if ((downloadAsk.dataset.ask || "") !== id) {
+        downloadAsk.dataset.ask = id;
+        downloadAsk.classList.toggle("open", !!d);
+        if (d) {
+          const folder = appState.settings.downloads.kindFolders ? `Downloads, in ${KIND_NAMES[d.kind]}` : "Downloads";
+          askEl("name").value = d.filename;
+          askEl("about").textContent = `${d.total ? formatBytes(d.total) : "Unknown size,"} from ${hostOf(d.url)}. ${d.resumable ? "It can be paused." : "It starts over after a pause."} Goes to ${folder}.`;
+          askEl("harm").hidden = !d.harmful;
+          askEl("again").checked = appState.settings.downloads.ask;
+        }
+      }
+      placeFixedPops();
+    }
+
+    function answerDownloadAsk(answer) {
+      const id = Number(downloadAsk.dataset.ask);
+      if (!askEl("again").checked) saveDownloadSettings({ ask: false });
+      if (answer === "cancel") sendIpc({ type: "cancel_download", id });
+      else sendIpc({ type: "answer_download", id, name: askEl("name").value, now: answer === "now" });
+    }
+
+    downloadAsk.addEventListener("click", (e) => {
+      const button = e.target.closest("[data-answer]");
+      if (button) answerDownloadAsk(button.dataset.answer);
+    });
+    downloadAsk.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape" && !(e.key === "Enter" && e.target === askEl("name"))) return;
+      e.stopPropagation();
+      answerDownloadAsk(e.key === "Escape" ? "cancel" : "now");
+    });
+
+    // ---- The video that the person wants to download ----
+    const videoAsk = document.getElementById("video-ask");
+    const videoEl = (name) => document.getElementById("video-ask-" + name);
+    let videoCard = null;
+
+    // What Zivar is doing about the video. `null` when it is over.
+    window.onVideo = function (card) {
+      const isNew = !videoCard || !card || videoCard.id !== card.id || videoCard.step !== card.step;
+      videoCard = card;
+      videoAsk.classList.toggle("open", !!card);
+      if (card) renderVideoAsk(card, isNew);
+      placeFixedPops();
+      syncOverlaySize();
+    };
+
+    function renderVideoAsk(card, isNew) {
+      const { step } = card;
+      const isBusy = step === "looking" || step === "installing";
+      videoEl("title").textContent = {
+        tools: "Get the video tools?", installing: "Getting the video tools", looking: "Looking for the video",
+        choose: "Download this video?", failed: "This video did not work",
+      }[step];
+      videoEl("text").textContent = {
+        tools: `To save this video, Zivar needs yt-dlp, Deno and FFmpeg. It downloads them once from GitHub (about ${card.megabytes} MB). They only run while you download a video.`,
+        installing: `${card.percent}% done. Zivar looks for the video after this.`,
+        looking: card.title || hostOf(card.page),
+        choose: `From ${hostOf(card.page)}. Only download videos that you may keep.`,
+        failed: card.message + ".",
+      }[step];
+      const bar = videoEl("progress");
+      bar.hidden = !isBusy;
+      if (step === "installing") bar.value = card.percent / 100;
+      else bar.removeAttribute("value");
+      videoEl("name").hidden = step !== "choose";
+      const yes = videoAsk.querySelector("[data-answer=yes]");
+      yes.hidden = isBusy;
+      yes.textContent = { tools: "Get them", failed: "Try again" }[step] || "Download";
+      videoAsk.querySelector("[data-answer=later]").hidden = step !== "choose";
+      if (!isNew) return;
+      const list = videoEl("choices");
+      list.replaceChildren();
+      if (step !== "choose") return;
+      videoEl("name").value = card.name;
+      // The best that still fits most screens. The list starts with the highest one.
+      const usual = card.choices.findIndex((choice) => !choice.sound && (Number(/(\d+)p/.exec(choice.label)?.[1]) || 9999) <= 1080);
+      card.choices.forEach((choice, index) => {
+        const input = h("input", { type: "radio", name: "video-choice", value: index });
+        input.checked = index === Math.max(0, usual);
+        list.append(h("label", null, input, h("span", null, choice.label), h("span", null, choice.size ? "about " + formatBytes(choice.size) : "")));
+      });
+    }
+
+    function answerVideoAsk(answer) {
+      if (!videoCard) return;
+      const { id, step } = videoCard;
+      const send = (answer) => sendIpc({ type: "answer_video", id, answer });
+      if (answer === "cancel") send({ step: "cancel" });
+      else if (step === "tools") send({ step: "install" });
+      else if (step === "failed") send({ step: "again" });
+      else if (step === "choose") {
+        const picked = videoEl("choices").querySelector("input:checked");
+        send({ step: "download", name: videoEl("name").value, choice: Number(picked.value), now: answer === "yes" });
+      }
+    }
+
+    videoAsk.addEventListener("click", (e) => {
+      const button = e.target.closest("[data-answer]");
+      if (button) answerVideoAsk(button.dataset.answer);
+    });
+    videoAsk.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape" && !(e.key === "Enter" && e.target.tagName === "INPUT")) return;
+      e.stopPropagation();
+      answerVideoAsk(e.key === "Escape" ? "cancel" : "yes");
+    });
+
     // One list for normal tabs and one for every container with an open tab.
     const notifySites = new Map();
 
@@ -3104,6 +3313,8 @@
       if (isFindOpen) placePop(findBar, { right: 20, top: popTop() });
       if (importCard.classList.contains("open")) placePop(importCard, { left: (win.width - importCard.offsetWidth) / 2, top: (win.height - importCard.offsetHeight) / 2 });
       if (notifyAsk.classList.contains("open")) placePop(notifyAsk, { left: appState.settings.sidebarMode ? 300 : 12, top: popTop() });
+      if (downloadAsk.classList.contains("open")) placePop(downloadAsk, { right: 20, top: popTop() });
+      if (videoAsk.classList.contains("open")) placePop(videoAsk, { right: 20, top: popTop() });
       if (agentCard.classList.contains("open")) placePop(agentCard, { left: (win.width - agentCard.offsetWidth) / 2, top: (win.height - agentCard.offsetHeight) / 2 });
       if (toastEl.classList.contains("open")) {
         // Zivar's own pages have their controls at the top.
@@ -3151,6 +3362,7 @@
     onMenu("m-vault", () => window.openPanel("passwords"));
     onMenu("m-find", () => toggleFindBar(true));
     onMenu("m-print", () => sendIpc({ type: "print" }));
+    onMenu("m-video", () => sendIpc({ type: "download_video" }));
     onMenu("m-save", () => sendIpc({ type: "save_page" }));
     onMenu("m-full", () => sendIpc({ type: "toggle_fullscreen" }));
     onMenu("m-reader", () => sendIpc({ type: "toggle_reader_mode" }));
@@ -4497,30 +4709,54 @@
       return (i === 0 ? n : n.toFixed(1)) + " " + units[i];
     }
 
+    // What changes many times a second: bytes per second and the number of connections.
+    const downloadPace = new Map();
+
+    function formatTime(seconds) {
+      if (seconds < 60) return `${Math.max(1, Math.round(seconds))} s`;
+      if (seconds < 3600) return `${Math.round(seconds / 60)} min`;
+      return `${Math.floor(seconds / 3600)} h ${Math.round(seconds % 3600 / 60)} min`;
+    }
+
     function describeDownload(d) {
       if (d.needsConfirm) return "This type of file can harm your computer. Keep it only if you trust where it came from.";
+      const amount = d.total
+        ? `${formatBytes(d.received)} of ${formatBytes(d.total)} (${Math.min(100, Math.floor(d.received / d.total * 100))}%)`
+        : `${formatBytes(d.received)} so far`;
       if (d.state === "active") {
-        return d.total
-          ? `${formatBytes(d.received)} of ${formatBytes(d.total)} (${Math.min(100, Math.floor(d.received / d.total * 100))}%)`
-          : `${formatBytes(d.received)} so far`;
+        const { speed, connections } = downloadPace.get(d.id) || {};
+        // Picture and sound of a video still have to be put together.
+        if (d.video && d.total && d.received >= d.total) return "Finishing…";
+        if (!speed) return d.received ? amount : "Starting…";
+        const left = d.total && formatTime((d.total - d.received) / speed) + " left";
+        return [amount, formatBytes(speed) + "/s", left, connections > 1 && `${connections} connections`].filter(Boolean).join(" · ");
       }
+      if (d.state === "queued") return d.received ? `Waiting · ${amount}` : "Waiting for its turn";
+      if (d.state === "paused") return d.awaitsLink ? "Waiting for a new link" : d.received ? `Paused · ${amount}` : "Paused";
       if (d.state === "done") return formatBytes(d.total);
-      return d.state === "canceled" ? "Canceled" : "Failed";
+      if (d.state === "canceled") return "Canceled";
+      return d.awaitsLink ? "Waiting for a new link" : d.error || "Failed";
     }
 
     function updateDownloadRow(row, d) {
       row.querySelector(".list-sub").textContent = describeDownload(d);
       const bar = row.querySelector("progress");
-      bar.hidden = d.state !== "active" || d.needsConfirm;
+      bar.hidden = d.needsConfirm || !(d.state === "active" || d.received && ["paused", "queued"].includes(d.state));
       if (d.total) { bar.max = d.total; bar.value = d.received; }
     }
 
-    window.onDownloadProgress = function (id, received) {
+    function showDownloadProgress(d) {
+      const row = isDrawerOpen && currentPanel === "downloads" && drawerBody.querySelector(`[data-download="${d.id}"]`);
+      if (row) updateDownloadRow(row, d);
+    }
+
+    window.onDownloadProgress = function (id, received, speed, connections, total) {
       const d = appState && appState.downloads.find((x) => x.id === id);
       if (!d) return;
       d.received = received;
-      const row = isDrawerOpen && currentPanel === "downloads" && drawerBody.querySelector(`[data-download="${id}"]`);
-      if (row) updateDownloadRow(row, d);
+      if (total) d.total = total;
+      downloadPace.set(id, { speed, connections });
+      showDownloadProgress(d);
     };
 
     // The body of the API client.
@@ -4924,6 +5160,10 @@
       }
       downloadsBtn.style.display = state.downloads.length ? "" : "none";
       downloadsBtn.classList.toggle("active", state.downloads.some((d) => d.state === "active"));
+      for (const id of downloadPace.keys()) {
+        if (!state.downloads.some((d) => d.id === id && d.state === "active")) downloadPace.delete(id);
+      }
+      renderDownloadAsk();
 
       syncPages(activeTab);
       renderAgents();

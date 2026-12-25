@@ -22,14 +22,14 @@ pub struct HistoryEntry {
     pub timestamp: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DownloadItem {
     pub id: u32,
     pub filename: String,
     pub url: String,
     pub path: String,
-    /// One of the states in `downloads`: active, done, failed or canceled.
+    /// One of the states in `downloads`.
     pub state: String,
     #[serde(default)]
     pub received: u64,
@@ -39,9 +39,42 @@ pub struct DownloadItem {
     /// Waits for the person to keep or discard a file that can harm the computer.
     #[serde(default, skip_deserializing)]
     pub needs_confirm: bool,
+    /// The page with the link, or empty.
+    #[serde(default)]
+    pub page: String,
+    /// Whose sign-ins it uses, see `Data::jar`.
+    #[serde(default)]
+    pub jar: Option<String>,
+    /// One of the kinds in `download_rules`.
+    #[serde(default)]
+    pub kind: String,
+    /// Zivar's own engine takes care of it, so it can be paused.
+    #[serde(default, skip_deserializing)]
+    pub own: bool,
+    #[serde(default)]
+    pub resumable: bool,
+    /// This kind of file can harm the computer, so its card says so.
+    #[serde(default, skip_deserializing)]
+    pub harmful: bool,
+    /// yt-dlp gets it, see `video`.
+    #[serde(default)]
+    pub video: bool,
+    /// Why it failed.
+    #[serde(default)]
+    pub error: String,
+    /// Goes on with the next link to a file of the same size.
+    #[serde(default, skip_deserializing)]
+    pub awaits_link: bool,
+    /// The checksum of the finished file: the method and the value.
+    #[serde(default)]
+    pub sum: Option<(String, String)>,
+    /// When it was added, in seconds since 1970.
+    #[serde(default)]
+    pub added: u64,
+    /// The tab that must stay open until it is over. Zero when no tab has to.
     #[serde(skip)]
     pub tab_id: u32,
-    #[serde(skip)]
+    #[serde(default, skip_deserializing)]
     pub incognito: bool,
 }
 
@@ -123,6 +156,8 @@ pub struct AppSettings {
     #[serde(default)]
     pub download_dir: String,
     #[serde(default)]
+    pub downloads: crate::download_rules::DownloadSettings,
+    #[serde(default)]
     pub network_panel_left: bool,
     #[serde(default = "default_network_panel_width")]
     pub network_panel_width: f64,
@@ -156,6 +191,7 @@ impl Default for AppSettings {
             startup: default_startup(),
             block_popups: true,
             download_dir: String::new(),
+            downloads: Default::default(),
             network_panel_left: false,
             network_panel_width: default_network_panel_width(),
             agent_access: false,
