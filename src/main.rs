@@ -2272,6 +2272,12 @@ fn is_busy(item: &storage::DownloadItem) -> bool {
     }
 }
 
+/// Whether the file is there and only waits for the person to keep or discard it, which can also
+/// be done the next time that Zivar runs.
+fn is_undecided(item: &storage::DownloadItem) -> bool {
+    item.own && item.needs_confirm && !item.incognito
+}
+
 /// Writes what the engine tells about a download into the list.
 fn take_report(item: &mut storage::DownloadItem, report: download_engine::Report) {
     item.state = report.state.to_string();
@@ -3527,7 +3533,7 @@ fn main() -> wry::Result<()> {
         macro_rules! rest_downloads {
             ($goes_on:expr) => {
                 for item in downloads.iter_mut().filter(|d| d.own && downloads::is_unfinished(&d.state)) {
-                    item.goes_on = $goes_on && is_busy(item);
+                    item.goes_on = $goes_on && is_busy(item) || is_undecided(item);
                     if item.state != downloads::ASKING {
                         item.state = downloads::PAUSED.to_string();
                     }
@@ -3543,7 +3549,7 @@ fn main() -> wry::Result<()> {
                 #[cfg(not(target_os = "windows"))]
                 let (goes_on, may_stay) = (false, false);
                 let stays = |d: &storage::DownloadItem| may_stay && d.own && !d.incognito && is_busy(d) && d.state != downloads::ASKING;
-                let is_running = |d: &&storage::DownloadItem| matches!(d.state.as_str(), downloads::ACTIVE | downloads::QUEUED) && !stays(d);
+                let is_running = |d: &&storage::DownloadItem| matches!(d.state.as_str(), downloads::ACTIVE | downloads::QUEUED) && !stays(d) && !is_undecided(d);
                 if downloads.iter().any(|d| is_running(&d)) && !quit_warning_shown {
                     quit_warning_shown = true;
                     let will_go_on = downloads.iter().filter(is_running).all(|d| d.own && !d.incognito);
@@ -3560,7 +3566,7 @@ fn main() -> wry::Result<()> {
                     }
                     if downloads.iter().any(stays) {
                         for item in downloads.iter_mut() {
-                            item.goes_on = stays(item);
+                            item.goes_on = stays(item) || is_undecided(item);
                             if item.own && downloads::is_unfinished(&item.state) && (item.incognito || item.state == downloads::ASKING) {
                                 engine.cancel(item.id);
                             } else if !item.own && downloads::is_unfinished(&item.state) {
@@ -3706,13 +3712,14 @@ fn main() -> wry::Result<()> {
                 }
                 UserEvent::Engine(download_engine::Event::Changed(report)) => {
                     let Some(item) = downloads.iter_mut().find(|d| d.id == report.id) else { return };
-                    let before = item.state.clone();
+                    let before = (item.state.clone(), item.needs_confirm);
                     take_report(item, *report);
-                    if item.state == before {
+                    if (item.state.as_str(), item.needs_confirm) == (before.0.as_str(), before.1) {
                         return;
                     }
                     let news = match item.state.as_str() {
                         downloads::DONE => "Downloaded",
+                        _ if item.needs_confirm => "Open Zivar to keep or discard this file",
                         downloads::FAILED => "Download failed",
                         _ => "",
                     };
@@ -3775,7 +3782,7 @@ fn main() -> wry::Result<()> {
             if !is_busy && countdown.is_none() {
                 // The last message still has to get to the screen.
                 std::thread::sleep(std::time::Duration::from_secs(2));
-                save_downloads!();
+                rest_downloads!(true);
                 update::finish_after_exit(false);
                 background = None;
                 *control_flow = ControlFlow::Exit;
@@ -4588,6 +4595,7 @@ fn main() -> wry::Result<()> {
                             }
                             if after.needs_confirm && !before.needs_confirm {
                                 send!(IpcCommand::OpenPage { page: "downloads".to_string() });
+                                follow_downloads!(true);
                             }
                             if after.state != before.state {
                                 let news = match after.state.as_str() {

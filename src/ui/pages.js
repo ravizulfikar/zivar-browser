@@ -293,7 +293,7 @@ function downloadTimes() {
       days),
     onWindows && row("Go on after the window is closed", "Zivar then stays beside the clock until all downloads are over", flip("Go on after the window is closed", "keepGoing")),
     onWindows && row("Offer to download copied links", "Asks when you copy a link to a file of the types above or to a YouTube video, in any program", flip("Offer to download copied links", "clipboard")),
-    appState.networksSupported && row("Use all networks", "Gets one file through several networks at once, such as cable and Wi-Fi. It helps when each has its own internet.", flip("Use all networks", "allNetworks")),
+    appState.networksSupported && row("Use all networks", "Gets one file through several networks at once, such as cable and Wi-Fi. It helps when each has its own internet, and goes around a VPN.", flip("Use all networks", "allNetworks")),
     appState.networksSupported && d.allNetworks && networkPicks(d));
 }
 
