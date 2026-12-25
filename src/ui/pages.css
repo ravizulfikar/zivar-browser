@@ -768,3 +768,46 @@ body.sidebar-collapsed .workspace-chip {
   border-radius: 10px;
   background: var(--bg-card);
 }
+
+/* ---- About ---- */
+.about-app {
+  gap: 20px;
+  padding: 20px 16px;
+}
+
+.about-logo {
+  width: 64px;
+  height: 64px;
+  flex-shrink: 0;
+}
+
+.about-app h2 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.about-link {
+  margin-top: 8px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--accent);
+}
+
+.about-link:hover {
+  text-decoration: underline;
+}
+
+.about-update {
+  flex-wrap: wrap;
+  gap: 12px 24px;
+}
+
+.about-update progress {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.about-update [hidden] {
+  display: none;
+}

@@ -18,12 +18,15 @@ use windows_sys::Win32::System::Com::{
 use windows_sys::Win32::System::Registry::{
     HKEY_CURRENT_USER, REG_DWORD, REG_SZ, RegDeleteTreeW, RegSetKeyValueW,
 };
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+};
 use windows_sys::Win32::System::Variant::VT_LPWSTR;
 use windows_sys::Win32::UI::Shell::PropertiesSystem::{
     GPS_READWRITE, SHGetPropertyStoreFromParsingName,
 };
 use windows_sys::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Programs, SHGetKnownFolderPath};
-use windows_sys::Win32::Foundation::PROPERTYKEY;
+use windows_sys::Win32::Foundation::{CloseHandle, PROPERTYKEY};
 use windows_sys::core::GUID;
 
 use crate::identity;
@@ -37,6 +40,7 @@ static WEBVIEW2_DLL: &[u8] = include_bytes!("../../target/release/WebView2Loader
 static APP_ICON: &[u8] = include_bytes!("../../assets/icon.ico");
 
 const BROWSER_NAME: &str = "zivar-browser.exe";
+const LOADER_NAME: &str = "WebView2Loader.dll";
 const UNINSTALLER_NAME: &str = "uninstall.exe";
 /// Renamed when the logo changes, because Explorer caches icons by file name.
 const ICON_NAME: &str = "icon_v3.ico";
@@ -44,6 +48,8 @@ const OLD_ICON_NAME: &str = "icon_v2.ico";
 const SHORTCUT_NAME: &str = "Zivar Browser.lnk";
 const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\ZivarBrowser";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// Marks a program file that an update moved aside because Zivar was still using it.
+const REPLACED: &str = ".replaced";
 
 pub fn to_wide(s: impl AsRef<OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain(Some(0)).collect()
@@ -84,42 +90,158 @@ pub fn install(desktop: bool, text: &Text, progress: &dyn Fn(u32)) -> Result<boo
 
     write_file(&browser, BROWSER_EXE).map_err(|e| cannot_write(&browser, e))?;
     progress(45);
-    let loader = dir.join("WebView2Loader.dll");
+    let loader = dir.join(LOADER_NAME);
     write_file(&loader, WEBVIEW2_DLL).map_err(|e| cannot_write(&loader, e))?;
     write_file(&icon, APP_ICON).map_err(|e| cannot_write(&icon, e))?;
-
-    let uninstaller = dir.join(UNINSTALLER_NAME);
-    std::env::current_exe()
-        .and_then(fs::read)
-        .and_then(|program| write_file(&uninstaller, &program))
-        .map_err(|e| cannot_write(&uninstaller, e))?;
+    let uninstaller = write_uninstaller(&dir).map_err(|(path, e)| cannot_write(&path, e))?;
     // Versions up to 0.3.1 used a script and an older icon.
     let _ = fs::remove_file(dir.join("uninstall.cmd"));
     let _ = fs::remove_file(dir.join(OLD_ICON_NAME));
+    remove_replaced(&dir);
     progress(65);
 
     register(&dir, &uninstaller, &icon).map_err(|e| format!("{}\n{e}", text.cannot_register))?;
     progress(75);
 
-    let mut shortcuts = vec![known_folder(&FOLDERID_Programs)];
-    if desktop {
-        shortcuts.push(known_folder(&FOLDERID_Desktop));
-    }
-    let mut all_made = true;
-    for folder in &shortcuts {
-        all_made &= folder
-            .as_ref()
-            .is_some_and(|f| create_shortcut(&f.join(SHORTCUT_NAME), &browser, &icon));
-    }
-    let app_id = identity::add(&dir).map_or("", |()| identity::APP_ID);
-    for folder in shortcuts.into_iter().chain([pinned_folder()]).flatten() {
-        set_shortcut_app_id(&folder.join(SHORTCUT_NAME), app_id);
-    }
+    let all_made = create_shortcuts(&dir, desktop);
+    set_app_ids(identity::add(&dir).map_or("", |()| identity::APP_ID), desktop);
     progress(95);
-    // Makes Explorer pick up a changed icon.
-    let _ = hidden("ie4uinit.exe").arg("-show").status();
+    refresh_icons();
     progress(100);
     Ok(all_made)
+}
+
+/// Puts a new version in place while Zivar keeps running. Windows does not let anyone
+/// overwrite a running program, but it can be moved aside. `finish_update` does the rest,
+/// once Zivar has closed.
+pub fn update_running(text: &Text, progress: &dyn Fn(u32)) -> Result<(), String> {
+    let dir = install_dir();
+    let cannot_write = |path: &Path, e: io::Error| format!("{}\n{}\n{e}", text.cannot_write, path.display());
+    fs::create_dir_all(&dir).map_err(|e| cannot_write(&dir, e))?;
+    remove_replaced(&dir);
+    progress(10);
+
+    let icon = dir.join(ICON_NAME);
+    write_file(&icon, APP_ICON).map_err(|e| cannot_write(&icon, e))?;
+    let uninstaller = write_uninstaller(&dir).map_err(|(path, e)| cannot_write(&path, e))?;
+    progress(40);
+    // The browser comes last, so an error before it leaves the old version complete.
+    for (name, data, reached) in [(LOADER_NAME, WEBVIEW2_DLL, 60), (BROWSER_NAME, BROWSER_EXE, 90)] {
+        let path = dir.join(name);
+        replace_in_use(&path, data).map_err(|e| cannot_write(&path, e))?;
+        progress(reached);
+    }
+    register(&dir, &uninstaller, &icon).map_err(|e| format!("{}\n{e}", text.cannot_register))?;
+    progress(100);
+    Ok(())
+}
+
+/// Completes `update_running` after the Zivar with this process ID has closed: the steps that
+/// would disturb a running Zivar, and then opening it again if `reopen` is set.
+pub fn finish_update(pid: u32, reopen: bool) {
+    wait_for_exit(pid);
+    let dir = install_dir();
+    let browser = dir.join(BROWSER_NAME);
+    let desktop = desktop_shortcut_exists();
+    // Windows closes a program whose package is replaced. The person may have opened Zivar
+    // again by now, and then the package stays as it is until the next update.
+    let app_id = (!is_locked(&browser))
+        .then(|| identity::add(&dir).map_or("", |()| identity::APP_ID));
+    if reopen {
+        let _ = Command::new(&browser).arg("--restore-session").current_dir(&dir).spawn();
+    }
+    create_shortcuts(&dir, desktop);
+    if let Some(app_id) = app_id {
+        set_app_ids(app_id, desktop);
+    }
+    let _ = fs::remove_file(dir.join(OLD_ICON_NAME));
+    remove_replaced(&dir);
+    refresh_icons();
+}
+
+/// Also gives up after a while, because a Zivar that hangs must not block the update.
+fn wait_for_exit(pid: u32) {
+    unsafe {
+        let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if !process.is_null() {
+            WaitForSingleObject(process, 30_000);
+            CloseHandle(process);
+        }
+    }
+}
+
+/// The uninstaller is a copy of this program.
+fn write_uninstaller(dir: &Path) -> Result<PathBuf, (PathBuf, io::Error)> {
+    let path = dir.join(UNINSTALLER_NAME);
+    match std::env::current_exe().and_then(fs::read).and_then(|program| write_file(&path, &program)) {
+        Ok(()) => Ok(path),
+        Err(e) => Err((path, e)),
+    }
+}
+
+/// Creates or repairs the shortcuts. Returns whether all of them exist now.
+fn create_shortcuts(dir: &Path, desktop: bool) -> bool {
+    let (browser, icon) = (dir.join(BROWSER_NAME), dir.join(ICON_NAME));
+    let mut all_made = true;
+    for folder in shortcut_folders(desktop) {
+        all_made &= folder.is_some_and(|f| create_shortcut(&f.join(SHORTCUT_NAME), &browser, &icon));
+    }
+    all_made
+}
+
+fn shortcut_folders(desktop: bool) -> Vec<Option<PathBuf>> {
+    let mut folders = vec![known_folder(&FOLDERID_Programs)];
+    if desktop {
+        folders.push(known_folder(&FOLDERID_Desktop));
+    }
+    folders
+}
+
+fn set_app_ids(app_id: &str, desktop: bool) {
+    for folder in shortcut_folders(desktop).into_iter().chain([pinned_folder()]).flatten() {
+        set_shortcut_app_id(&folder.join(SHORTCUT_NAME), app_id);
+    }
+}
+
+/// Makes Explorer pick up a changed icon.
+fn refresh_icons() {
+    let _ = hidden("ie4uinit.exe").arg("-show").status();
+}
+
+/// Like `write_file`, but also works while the old file is running.
+fn replace_in_use(path: &Path, data: &[u8]) -> io::Result<()> {
+    if !is_locked(path) {
+        return write_file(path, data);
+    }
+    let with = |suffix: &str| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        PathBuf::from(name)
+    };
+    let new = with(".new");
+    // A file of an earlier update can still be in use, for example by an AI agent.
+    let aside = (0..100)
+        .map(|n| with(&format!("{REPLACED}{n}")))
+        .find(|p| !p.exists())
+        .ok_or(io::ErrorKind::AlreadyExists)?;
+    let result = fs::write(&new, data).and_then(|()| fs::rename(path, &aside)).and_then(|()| {
+        retry(|| fs::rename(&new, path)).inspect_err(|_| {
+            let _ = fs::rename(&aside, path);
+        })
+    });
+    if result.is_err() {
+        let _ = fs::remove_file(&new);
+    }
+    result
+}
+
+/// Deletes the files that `replace_in_use` moved aside, except those still in use.
+fn remove_replaced(dir: &Path) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        if entry.file_name().to_string_lossy().contains(REPLACED) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// Removes the program but not the person's data. Only files that the installer wrote are
@@ -130,7 +252,7 @@ pub fn uninstall(text: &Text, progress: &dyn Fn(u32)) -> Result<(), String> {
     identity::remove(&dir);
     progress(30);
 
-    for name in [BROWSER_NAME, "WebView2Loader.dll", ICON_NAME, OLD_ICON_NAME, "uninstall.cmd"] {
+    for name in [BROWSER_NAME, LOADER_NAME, ICON_NAME, OLD_ICON_NAME, "uninstall.cmd"] {
         let path = dir.join(name);
         retry(|| match fs::remove_file(&path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -138,6 +260,7 @@ pub fn uninstall(text: &Text, progress: &dyn Fn(u32)) -> Result<(), String> {
         })
         .map_err(|e| format!("{}\n{}\n{e}", text.cannot_remove, path.display()))?;
     }
+    remove_replaced(&dir);
     progress(70);
 
     for folder in [known_folder(&FOLDERID_Programs), known_folder(&FOLDERID_Desktop)] {

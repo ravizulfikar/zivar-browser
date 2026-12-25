@@ -870,11 +870,69 @@ PANELS.about = {
   divider: true,
   uses: (s) => s.version,
   render(body) {
-    body.append(group(null, null,
-      row("Zivar Browser", `Version ${appState.version}`),
-      row("Website", "zivar.my.id", button("Open", () => sendIpc({ type: "new_tab", url: "https://zivar.my.id/" })))));
+    const logo = h("span.about-logo");
+    logo.innerHTML = `<svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><defs><linearGradient id="about-g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#45c4f2"/><stop offset="1" stop-color="#0878ab"/></linearGradient></defs><circle cx="16" cy="16" r="15" fill="url(#about-g)"/><ellipse cx="16" cy="16" rx="6.6" ry="14.2" stroke="#fff" stroke-opacity=".38" stroke-width="1.5"/><path stroke="#fff" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round" d="M5.2 10.6Q16 7.4 26.3 10.6L5.7 21.4Q16 24.6 26.8 21.4"/></svg>`;
+    const website = "https://zivar.my.id/";
+    body.append(
+      group(null, null,
+        h("div.set-row.about-app", null, logo,
+          h("div.set-text", null,
+            h("h2", null, "Zivar Browser"),
+            h("div.list-sub", { id: "about-version" }, `Version ${appState.version}`),
+            h("button.about-link", { title: website, onclick: () => sendIpc({ type: "new_tab", url: website }) }, "zivar.my.id")))),
+      group("Updates", null,
+        h("div.set-row.about-update", null,
+          h("div.set-text", { role: "status" }, h("div.list-title", { id: "update-title" }), h("div.list-sub", { id: "update-note" })),
+          button("", () => sendIpc({ type: updateView().action }), "primary", { id: "update-btn" }),
+          h("progress", { id: "update-bar", max: 100, "aria-labelledby": "update-title" }))));
+    syncUpdate();
   },
 };
+
+// How far the update is. The app reports it; null until the person asks for an update.
+let updateState = null;
+window.onUpdateState = (state) => {
+  updateState = state;
+  syncUpdate();
+};
+
+// The words, the button and the progress for each step of an update.
+function updateView() {
+  const u = updateState || {};
+  const mb = (bytes) => (bytes / 1048576).toFixed(1);
+  switch (u.phase) {
+    case "checking":
+      return { title: "Checking for updates", note: "This takes a moment." };
+    case "latest":
+      return { title: "Zivar is up to date", note: `Version ${appState.version} is the newest version.`, button: "Check for updates", action: "update_install" };
+    case "available":
+      return { title: `Zivar ${u.version} is available`, note: "This copy of Zivar cannot update itself. Download the new version from its release page.", button: "Open release page", action: "open_releases" };
+    case "downloading":
+      return { title: `Downloading Zivar ${u.version}`, note: `${mb(u.received)} of ${mb(u.total)} MB. You can keep browsing.`, progress: (u.received / u.total) * 90 };
+    case "installing":
+      return { title: `Installing Zivar ${u.version}`, note: "Almost done. You can keep browsing.", progress: 90 + u.percent / 10 };
+    case "ready":
+      return { title: `Zivar ${u.version} is installed`, note: "Restart the browser to use it. Your tabs open again, except incognito tabs.", button: "Restart browser", action: "update_restart" };
+    case "failed":
+      return { title: "Zivar was not updated", note: u.message, button: "Try again", action: "update_install" };
+    default:
+      return { title: "Get the newest version", note: "Zivar downloads and installs it while you keep browsing.", button: "Check for updates", action: "update_install" };
+  }
+}
+
+function syncUpdate() {
+  const title = document.getElementById("update-title");
+  if (!title) return;
+  const view = updateView();
+  const action = document.getElementById("update-btn");
+  const bar = document.getElementById("update-bar");
+  title.textContent = view.title;
+  document.getElementById("update-note").textContent = view.note;
+  action.hidden = !view.button;
+  action.textContent = view.button || "";
+  bar.hidden = view.progress === undefined;
+  bar.value = view.progress || 0;
+}
 
 // ---- Drawing the page of the tab in front ----
 

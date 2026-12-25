@@ -18,6 +18,7 @@ mod push_service;
 mod storage;
 #[cfg(target_os = "windows")]
 mod tab_events;
+mod update;
 mod vault;
 
 use agent::{Action, Destination};
@@ -575,6 +576,9 @@ const NOTIFICATION_BRIDGE_JS: &str = r#"
 #[serde(tag = "type", rename_all = "snake_case")]
 enum IpcCommand {
     Ready,
+    UpdateInstall,
+    UpdateRestart,
+    OpenReleases,
     Navigate { url: String },
     /// Opens one of Zivar's own pages, such as the settings.
     OpenPage { page: String },
@@ -849,6 +853,7 @@ enum UserEvent {
     PasskeyUsed(String),
     ScreenshotDone(String),
     ApiResponse(ApiResponseData),
+    Update(update::State),
     TitleChanged(u32, String),
     /// `same_page` is set when the page changed its own address without loading another one.
     UrlChanged { id: u32, url: String, same_page: bool },
@@ -2394,7 +2399,7 @@ fn sync_chrome_ui(
     blocked_count: u64,
 ) {
     let state = BrowserState {
-        version: env!("CARGO_PKG_VERSION"),
+        version: update::VERSION,
         active_tab_id: active_tab,
         page_tab_id: page_tab(tabs, active_tab),
         split_tab_id: split_tab,
@@ -2483,6 +2488,7 @@ fn main() -> wry::Result<()> {
         mcp::run();
         return Ok(());
     }
+    update::clean_up();
     let mut data = storage::load_data();
     data.complete_workspaces();
     let adblock_flag = Arc::new(AtomicBool::new(data.settings.adblock_enabled));
@@ -2571,7 +2577,9 @@ fn main() -> wry::Result<()> {
     sync_newtab_settings(&data.settings, &tabs);
     let mut tab_order: Vec<u32> = Vec::new();
     // Lets Ctrl+Shift+T bring back the last session, also when it is not restored by itself.
-    let restore_session = data.settings.startup == "restore" && !data.session.is_empty();
+    let after_update = std::env::args().any(|arg| arg == update::RESTORE_ARG);
+    let restore_session =
+        (data.settings.startup == "restore" || after_update) && !data.session.is_empty();
     let mut closed_tabs: Vec<storage::SessionTab> =
         if restore_session { Vec::new() } else { data.session.clone() };
     let mut downloads: Vec<storage::DownloadItem> = data.downloads.clone();
@@ -2617,6 +2625,9 @@ fn main() -> wry::Result<()> {
     let mut notification_asks: Vec<push::Ask> = Vec::new();
     #[cfg(target_os = "windows")]
     let mut quitting = false;
+    // Set when the person closes Zivar to start the version that was just installed.
+    #[cfg(target_os = "windows")]
+    let mut restarting = false;
     // The tab in front and since when.
     #[cfg(target_os = "windows")]
     let mut in_front = (0u32, std::time::Instant::now());
@@ -3025,6 +3036,7 @@ fn main() -> wry::Result<()> {
                             tabs.values().filter(|t| t.notifying_until.is_some()),
                         );
                         quitting = true;
+                        update::finish_after_exit(restarting);
                     }
                     #[cfg(not(target_os = "windows"))]
                     {
@@ -3218,6 +3230,12 @@ fn main() -> wry::Result<()> {
                 UserEvent::ApiResponse(res) => {
                     if let Ok(json) = serde_json::to_string(&res) {
                         let script = format!("if(window.onApiResponse) window.onApiResponse({json});");
+                        let _ = chrome_webview.evaluate_script(&script);
+                    }
+                }
+                UserEvent::Update(state) => {
+                    if let Ok(json) = serde_json::to_string(&state) {
+                        let script = format!("if(window.onUpdateState) window.onUpdateState({json});");
                         let _ = chrome_webview.evaluate_script(&script);
                     }
                 }
@@ -5383,6 +5401,28 @@ fn main() -> wry::Result<()> {
                         if let Some(id) = page_tab(&tabs, active_tab) {
                             send!(IpcCommand::SwitchTab { id });
                         }
+                    }
+                    IpcCommand::UpdateInstall => {
+                        let update_proxy = proxy.clone();
+                        update::start(move |state| {
+                            let _ = update_proxy.send_event(UserEvent::Update(state));
+                        });
+                    }
+                    IpcCommand::UpdateRestart => {
+                        #[cfg(target_os = "windows")]
+                        {
+                            restarting = true;
+                            quit!();
+                            // Running downloads can hold back the first try.
+                            restarting = quitting;
+                        }
+                    }
+                    IpcCommand::OpenReleases => {
+                        send!(IpcCommand::NewTab {
+                            url: Some(update::RELEASES_PAGE.to_string()),
+                            incognito: None,
+                            group: None,
+                        });
                     }
                     IpcCommand::SendApiRequest { method, url, headers, body } => {
                         let api_proxy = proxy.clone();
