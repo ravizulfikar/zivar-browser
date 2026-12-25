@@ -54,6 +54,8 @@ pub struct SessionTab {
     pub workspace: String,
     pub container: Option<String>,
     #[serde(default)]
+    pub group: Option<crate::groups::TabGroup>,
+    #[serde(default)]
     pub active: bool,
 }
 
@@ -481,6 +483,17 @@ mod tests {
         assert!(!data.settings.agent_access);
         assert_eq!(data.settings.toolbar_tools, ["network"]);
         assert!(data.session.is_empty() && data.downloads.is_empty());
+    }
+
+    #[test]
+    fn saved_tabs_keep_their_group_and_old_ones_have_none() {
+        let old = r#"{"url":"https://a.id/","title":"A","pinned":false,"workspace":"Default",
+            "container":null}"#;
+        let mut tab: SessionTab = serde_json::from_str(old).unwrap();
+        assert_eq!(tab.group, None);
+        tab.group = Some(crate::groups::TabGroup::new(7, &[]));
+        let saved = serde_json::to_string(&tab).unwrap();
+        assert_eq!(serde_json::from_str::<SessionTab>(&saved).unwrap(), tab);
     }
 
     #[test]
