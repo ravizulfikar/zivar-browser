@@ -69,6 +69,10 @@ fn default_network_panel_width() -> f64 {
     400.0
 }
 
+fn default_push_server() -> String {
+    "wss://push.services.mozilla.com/".to_string()
+}
+
 /// The network panel is easy to miss, so its button starts out in the toolbar.
 fn default_toolbar_tools() -> Vec<String> {
     vec!["network".to_string()]
@@ -96,6 +100,9 @@ pub struct AppSettings {
     pub show_bookmarks_bar: bool,
     #[serde(default = "default_true")]
     pub notifications_enabled: bool,
+    /// Receives web push messages for Zivar. Any server that speaks Mozilla's protocol works.
+    #[serde(default = "default_push_server")]
+    pub push_server: String,
     #[serde(default)]
     pub virtual_passkey_enabled: bool,
     #[serde(default = "default_true")]
@@ -135,6 +142,7 @@ impl Default for AppSettings {
             force_dark_mode: false,
             show_bookmarks_bar: false,
             notifications_enabled: true,
+            push_server: default_push_server(),
             virtual_passkey_enabled: false,
             eco_ram_mode: true,
             search_engine: default_search_engine(),
