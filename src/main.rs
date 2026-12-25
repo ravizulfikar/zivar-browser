@@ -3580,7 +3580,9 @@ fn main() -> wry::Result<()> {
                                     Ok(serde_json::Value::Null)
                                 }
                             },
-                            Action::Call { tab: id, method, params } => match open(id) {
+                            Action::Call { tab: id, method, params } => match open(id)
+                                .and_then(|tab| agent::check_call(method, tab.error_page).map(|()| tab))
+                            {
                                 Err(refusal) => Err(refusal),
                                 #[cfg(target_os = "windows")]
                                 Ok(tab) => {

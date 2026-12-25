@@ -44,6 +44,10 @@ them to click Allow there, then try again.";
 const SILENT: &str = "The page does not answer. It may be busy or show a message that waits for the \
 person. Ask them to look at that tab in Zivar.";
 
+const ERROR_PAGE: &str = "Zivar shows an error page here, and agents may not click or type on it. To \
+try again, use navigate with \"reload\". If it warns about the security of the website, only the \
+person may continue: ask them to look at that tab in Zivar.";
+
 /// Whether the person lets agents in at all.
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
@@ -181,6 +185,12 @@ pub fn site_of(address: &str) -> Option<String> {
     let url = Url::parse(address).ok().filter(|u| matches!(u.scheme(), "http" | "https"))?;
     let host = url.host_str()?;
     Some(url.port().map_or_else(|| host.to_string(), |port| format!("{host}:{port}")))
+}
+
+/// Refuses clicks and keys on an error page. It can hold a certificate warning, and only the person
+/// may go past that, whether with its button or with keys that the engine listens for.
+pub fn check_call(method: &str, on_error_page: bool) -> Result<(), Refusal> {
+    if on_error_page && method.starts_with("Input.") { Err(ERROR_PAGE.into()) } else { Ok(()) }
 }
 
 /// Agents only get web pages: no files of this computer and no pages made from the address.
@@ -901,6 +911,16 @@ mod tests {
         assert_ne!(site_of("https://a.id.evil.com/"), site_of("https://a.id/"));
         assert_eq!(site_of("file:///C:/x"), None);
         assert_eq!(site_of("about:blank"), None);
+    }
+
+    #[test]
+    fn error_pages_can_be_read_but_not_touched() {
+        for touch in ["Input.dispatchMouseEvent", "Input.dispatchKeyEvent", "Input.insertText"] {
+            assert!(check_call(touch, true).is_err());
+            assert!(check_call(touch, false).is_ok());
+        }
+        assert!(check_call("Runtime.evaluate", true).is_ok());
+        assert!(check_call("Page.captureScreenshot", true).is_ok());
     }
 
     #[test]
