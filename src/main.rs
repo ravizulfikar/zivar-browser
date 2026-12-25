@@ -3309,6 +3309,11 @@ fn main() -> wry::Result<()> {
                 }
                 #[cfg(target_os = "windows")]
                 UserEvent::PageEntered(id) => {
+                    // A page that a tab switch hides reports the focus once more, after the page
+                    // that really got it. Nobody can enter a page that is not on screen.
+                    if id != active_tab && split_tab != Some(id) {
+                        return;
+                    }
                     entered_page = Some(id);
                     let _ = proxy.send_event(UserEvent::FollowPage(id));
                 }
