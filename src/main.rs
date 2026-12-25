@@ -854,6 +854,9 @@ enum UserEvent {
     FocusTab(u32),
     #[cfg(target_os = "windows")]
     PageFocused(u32),
+    /// The person clicked or tabbed into a page.
+    #[cfg(target_os = "windows")]
+    PageEntered(u32),
     #[cfg(target_os = "windows")]
     NotificationShown(u32, bool),
     #[cfg(target_os = "windows")]
@@ -1214,6 +1217,19 @@ fn move_tab(order: &mut Vec<u32>, id: u32, before: Option<u32>) {
     order.insert(at, id);
 }
 
+/// Whether one tab stands before another. Split view shows its two pages in this order.
+fn comes_before(order: &[u32], first: u32, second: u32) -> bool {
+    let at = |id| order.iter().position(|t| *t == id);
+    at(first) < at(second)
+}
+
+/// The tab next to `active` in the same workspace, for split view: the one after it, or else the
+/// one before.
+fn split_partner(shown: &[u32], active: u32) -> Option<u32> {
+    let at = shown.iter().position(|t| *t == active)?;
+    shown.get(at + 1).or_else(|| shown[..at].last()).copied()
+}
+
 fn viewport_dimensions(preset: &str) -> Option<(f64, f64)> {
     match preset {
         "mobile" => Some((390.0, 844.0)),
@@ -1469,6 +1485,7 @@ fn apply_layout(
     window: &Window,
     chrome_webview: &WebView,
     tabs: &HashMap<u32, Tab>,
+    tab_order: &[u32],
     active_tab: u32,
     split_tab: Option<u32>,
     settings: &storage::AppSettings,
@@ -1485,8 +1502,12 @@ fn apply_layout(
         viewport_preset,
     );
     let fullscreen = FULLSCREEN.load(Ordering::Relaxed);
-    let left_r = if fullscreen { rect(0.0, 0.0, size.width, size.height) } else { left_r };
     let split_tab = split_tab.filter(|_| !fullscreen);
+    let (active_r, split_r) = match right_r.zip(split_tab) {
+        _ if fullscreen => (rect(0.0, 0.0, size.width, size.height), None),
+        Some((right_r, split)) if comes_before(tab_order, split, active_tab) => (right_r, Some(left_r)),
+        _ => (left_r, right_r),
+    };
     let _ = chrome_webview.set_visible(!fullscreen);
     place_chrome(window, chrome_webview, chrome_r, chrome);
 
@@ -1494,19 +1515,19 @@ fn apply_layout(
     for (&id, tab) in tabs {
         if id == active_tab {
             resume_webview(&tab.webview, settings.eco_ram_mode);
-            let _ = tab.webview.set_bounds(left_r);
+            let _ = tab.webview.set_bounds(active_r);
             let _ = tab.webview.set_visible(true);
         } else if Some(id) == split_tab {
-            if let Some(rr) = right_r {
+            if let Some(split_r) = split_r {
                 resume_webview(&tab.webview, settings.eco_ram_mode);
-                let _ = tab.webview.set_bounds(rr);
+                let _ = tab.webview.set_bounds(split_r);
                 let _ = tab.webview.set_visible(true);
             }
         } else if tab.agent_until.is_some() {
             // Behind the tab in front, so an AI agent can use it while the person looks elsewhere.
             // A hidden page would not draw, and clicks and screenshots would wait forever.
             resume_webview(&tab.webview, settings.eco_ram_mode);
-            let _ = tab.webview.set_bounds(left_r);
+            let _ = tab.webview.set_bounds(active_r);
             send_to_back(&tab.webview);
             let _ = tab.webview.set_visible(true);
         } else {
@@ -2505,6 +2526,7 @@ fn main() -> wry::Result<()> {
         &window,
         &chrome_webview,
         &tabs,
+        &tab_order,
         active_tab,
         split_tab,
         &data.settings,
@@ -2535,12 +2557,36 @@ fn main() -> wry::Result<()> {
                     &window,
                     &chrome_webview,
                     &tabs,
+                    &tab_order,
                     active_tab,
                     split_tab,
                     &data.settings,
                     chrome_height,
                     &viewport_preset,
                 )
+            };
+        }
+        // Only the tabs of this workspace are on screen.
+        macro_rules! shown_tabs {
+            () => {
+                tab_order
+                    .iter()
+                    .copied()
+                    .filter(|t| tabs.get(t).is_some_and(|t| t.workspace == active_workspace))
+                    .collect::<Vec<u32>>()
+            };
+        }
+        macro_rules! wake_tab {
+            ($tab:expr) => {
+                if let Some(tab) = tabs.get_mut(&$tab) {
+                    tab.last_active_at = storage::now_secs();
+                    resume_webview(&tab.webview, data.settings.eco_ram_mode);
+                    if tab.sleeping {
+                        tab.sleeping = false;
+                        tab.loading = true;
+                        let _ = tab.webview.load_url(&tab.url);
+                    }
+                }
             };
         }
         macro_rules! sync {
@@ -2702,6 +2748,7 @@ fn main() -> wry::Result<()> {
                     &window,
                     &chrome_webview,
                     &tabs,
+                    &tab_order,
                     active_tab,
                     split_tab,
                     &data.settings,
@@ -3234,6 +3281,15 @@ fn main() -> wry::Result<()> {
                     }
                     if (hidden && settled) || (!hidden && !is_window_in_front(&window)) {
                         bring_forward!(id);
+                    }
+                }
+                #[cfg(target_os = "windows")]
+                UserEvent::PageEntered(id) => {
+                    // The address bar and the lit tab follow the side of split view in use. Here
+                    // too, a late event must not undo a switch.
+                    let settled = in_front.1.elapsed() > std::time::Duration::from_millis(500);
+                    if split_tab == Some(id) && settled && !page_fullscreen {
+                        send!(IpcCommand::SwitchTab { id });
                     }
                 }
                 UserEvent::MemoryTick => {
@@ -3859,6 +3915,7 @@ fn main() -> wry::Result<()> {
                                 &window,
                                 &chrome_webview,
                                 &tabs,
+                                &tab_order,
                                 active_tab,
                                 split_tab,
                                 &data.settings,
@@ -3900,15 +3957,7 @@ fn main() -> wry::Result<()> {
                                 update_fullscreen!();
                             }
                             active_tab = id;
-                            if let Some(tab) = tabs.get_mut(&active_tab) {
-                                tab.last_active_at = storage::now_secs();
-                                resume_webview(&tab.webview, data.settings.eco_ram_mode);
-                                if tab.sleeping {
-                                    tab.sleeping = false;
-                                    tab.loading = true;
-                                    let _ = tab.webview.load_url(&tab.url);
-                                }
-                            }
+                            wake_tab!(active_tab);
                             relayout!();
                             if let Some(tab) = tabs.get(&active_tab) {
                                 let _ = tab.webview.focus();
@@ -3917,14 +3966,7 @@ fn main() -> wry::Result<()> {
                         }
                     }
                     IpcCommand::NextTab | IpcCommand::PrevTab | IpcCommand::SelectTab { .. } => {
-                        // Only the tabs of this workspace are on screen.
-                        let shown: Vec<u32> = tab_order
-                            .iter()
-                            .copied()
-                            .filter(|t| {
-                                tabs.get(t).is_some_and(|t| t.workspace == active_workspace)
-                            })
-                            .collect();
+                        let shown = shown_tabs!();
                         let current = shown.iter().position(|&t| t == active_tab).unwrap_or(0);
                         let target = match cmd {
                             _ if shown.is_empty() => None,
@@ -4075,6 +4117,9 @@ fn main() -> wry::Result<()> {
                             tab.pinned = !tab.pinned;
                         }
                         tab_order.sort_by_key(|tid| !tabs.get(tid).is_some_and(|t| t.pinned));
+                        if split_tab.is_some() {
+                            relayout!();
+                        }
                         sync_chrome_ui(
                             &chrome_webview,
                             &tabs,
@@ -4313,8 +4358,9 @@ fn main() -> wry::Result<()> {
                     IpcCommand::ToggleSplit => {
                         if split_tab.is_some() {
                             split_tab = None;
-                        } else if let Some(&other) = tab_order.iter().find(|&&t| t != active_tab) {
+                        } else if let Some(other) = split_partner(&shown_tabs!(), active_tab) {
                             split_tab = Some(other);
+                            wake_tab!(other);
                         } else {
                             let new_id = next_tab_id;
                             next_tab_id += 1;
@@ -4353,6 +4399,7 @@ fn main() -> wry::Result<()> {
                             &window,
                             &chrome_webview,
                             &tabs,
+                            &tab_order,
                             active_tab,
                             split_tab,
                             &data.settings,
@@ -4381,6 +4428,7 @@ fn main() -> wry::Result<()> {
                             &window,
                             &chrome_webview,
                             &tabs,
+                            &tab_order,
                             active_tab,
                             split_tab,
                             &data.settings,
@@ -4409,6 +4457,7 @@ fn main() -> wry::Result<()> {
                             &window,
                             &chrome_webview,
                             &tabs,
+                            &tab_order,
                             active_tab,
                             split_tab,
                             &data.settings,
@@ -4693,6 +4742,7 @@ fn main() -> wry::Result<()> {
                             &window,
                             &chrome_webview,
                             &tabs,
+                            &tab_order,
                             active_tab,
                             split_tab,
                             &data.settings,
@@ -4881,6 +4931,7 @@ fn main() -> wry::Result<()> {
                                 &window,
                                 &chrome_webview,
                                 &tabs,
+                                &tab_order,
                                 active_tab,
                                 split_tab,
                                 &data.settings,
@@ -4945,6 +4996,7 @@ fn main() -> wry::Result<()> {
                                 &window,
                                 &chrome_webview,
                                 &tabs,
+                                &tab_order,
                                 active_tab,
                                 split_tab,
                                 &data.settings,
@@ -5538,6 +5590,7 @@ fn main() -> wry::Result<()> {
                                 &window,
                                 &chrome_webview,
                                 &tabs,
+                                &tab_order,
                                 active_tab,
                                 split_tab,
                                 &data.settings,
@@ -5688,6 +5741,7 @@ fn main() -> wry::Result<()> {
                                     &window,
                                     &chrome_webview,
                                     &tabs,
+                                    &tab_order,
                                     active_tab,
                                     split_tab,
                                     &data.settings,
@@ -5756,6 +5810,7 @@ fn main() -> wry::Result<()> {
                             &window,
                             &chrome_webview,
                             &tabs,
+                            &tab_order,
                             active_tab,
                             split_tab,
                             &data.settings,
@@ -5789,6 +5844,7 @@ fn main() -> wry::Result<()> {
                                 &window,
                                 &chrome_webview,
                                 &tabs,
+                                &tab_order,
                                 active_tab,
                                 split_tab,
                                 &data.settings,
@@ -6460,6 +6516,7 @@ fn main() -> wry::Result<()> {
                             &window,
                             &chrome_webview,
                             &tabs,
+                            &tab_order,
                             active_tab,
                             split_tab,
                             &data.settings,
@@ -6532,6 +6589,7 @@ fn main() -> wry::Result<()> {
                                 &window,
                                 &chrome_webview,
                                 &tabs,
+                                &tab_order,
                                 active_tab,
                                 split_tab,
                                 &data.settings,
@@ -6570,6 +6628,9 @@ fn main() -> wry::Result<()> {
                     IpcCommand::MoveTab { id, before } => {
                         move_tab(&mut tab_order, id, before);
                         tab_order.sort_by_key(|tid| !tabs.get(tid).is_some_and(|t| t.pinned));
+                        if split_tab.is_some() {
+                            relayout!();
+                        }
                         sync_chrome_ui(
                             &chrome_webview,
                             &tabs,
@@ -6693,6 +6754,16 @@ mod tests {
         move_tab(&mut order, 9, Some(2));
         move_tab(&mut order, 2, Some(2));
         assert_eq!(order, [4, 2, 3, 1]);
+    }
+
+    #[test]
+    fn split_view_follows_the_tab_order() {
+        assert!(comes_before(&[1, 2, 3], 1, 3));
+        assert!(!comes_before(&[3, 2, 1], 1, 3));
+        assert_eq!(split_partner(&[1, 2, 3], 1), Some(2));
+        assert_eq!(split_partner(&[1, 2, 3], 2), Some(3));
+        assert_eq!(split_partner(&[1, 2, 3], 3), Some(2));
+        assert_eq!(split_partner(&[1], 1), None);
     }
 
     #[test]

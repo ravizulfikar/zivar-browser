@@ -249,6 +249,7 @@
     .tab.active::after,
     .tab:hover::after,
     .tab:has(+ .tab.active)::after,
+    .tab:has(+ .tab.split)::after,
     .tab:has(+ .tab:hover)::after {
       background: transparent;
     }
@@ -260,9 +261,23 @@
       z-index: 2;
     }
 
+    /* Split view: both tabs on screen join the toolbar, and a line marks the one in use */
+    .tab.split {
+      background: var(--bg-nav);
+      min-width: 72px;
+      z-index: 1;
+    }
+
+    .tab.split.active {
+      box-shadow: inset 0 2px 0 var(--accent);
+      z-index: 2;
+    }
+
     /* Flared feet join the active tab to the toolbar */
     .tab.active::before,
-    .tab.active::after {
+    .tab.active::after,
+    .tab.split::before,
+    .tab.split::after {
       inset: auto;
       bottom: 0;
       width: 8px;
@@ -270,21 +285,64 @@
       border-radius: 0;
     }
 
-    .tab.active::before {
+    .tab.active::before,
+    .tab.split::before {
       left: -8px;
       background: radial-gradient(circle at 0 0, transparent 7.5px, var(--bg-nav) 8px);
     }
 
-    .tab.active::after {
+    .tab.active::after,
+    .tab.split::after {
       right: -8px;
       background: radial-gradient(circle at 100% 0, transparent 7.5px, var(--bg-nav) 8px);
     }
 
-    .tab.split .tab-title {
-      text-decoration: underline;
-      text-decoration-color: var(--accent);
-      text-decoration-thickness: 2px;
-      text-underline-offset: 4px;
+    /* Neighbors in split view look like one tab with two halves */
+    .tab.join-next {
+      border-top-right-radius: 0;
+    }
+
+    .tab.join-next::after {
+      display: none;
+    }
+
+    .tab.join-prev {
+      border-top-left-radius: 0;
+    }
+
+    .tab.join-prev::before {
+      left: 0;
+      top: 9px;
+      width: 1px;
+      height: 16px;
+      background: var(--border);
+    }
+
+    /* Which half of the window the tab has */
+    .tab-side {
+      display: none;
+      flex-shrink: 0;
+      color: var(--text-muted);
+    }
+
+    .tab.split .tab-side {
+      display: inline-flex;
+    }
+
+    .tab.split.active .tab-side {
+      color: var(--accent);
+    }
+
+    .tab-side.right svg {
+      transform: scaleX(-1);
+    }
+
+    .tab-bar.tight .tab-side,
+    body:not(.sidebar-mode) .tab.pinned .tab-side,
+    body.sidebar-collapsed .tab-side {
+      position: absolute;
+      right: 2px;
+      bottom: 3px;
     }
 
     .tab.pinned {
@@ -2286,8 +2344,26 @@
     }
 
     body.sidebar-mode .tab.active::before,
+    body.sidebar-mode .tab.split::before,
     body.sidebar-mode .tab::after {
       display: none;
+    }
+
+    body.sidebar-mode .tab.split:not(.active) {
+      background: var(--hover);
+    }
+
+    body.sidebar-mode .tab.split.active {
+      box-shadow: inset 2px 0 0 var(--accent);
+    }
+
+    body.sidebar-mode .tab.join-next {
+      border-radius: 8px 8px 0 0;
+    }
+
+    body.sidebar-mode .tab.join-prev {
+      margin-top: -2px;
+      border-radius: 0 0 8px 8px;
     }
 
     body.sidebar-mode .tab-actions {
@@ -5769,6 +5845,7 @@
       const el = document.createElement("div");
       el.innerHTML = `<span class="tab-icon"></span><span class="tab-title"></span>`
         + `<button class="tab-badge"></button>`
+        + `<span class="tab-side"><svg width="12" height="10" viewBox="0 0 12 10"><rect x=".5" y=".5" width="11" height="9" rx="2" fill="none" stroke="currentColor"/><path d="M2 2h4v6H2z" fill="currentColor"/></svg></span>`
         + `<button class="tab-close" title="Close tab (Ctrl+W)" aria-label="Close tab"><svg width="8" height="8" viewBox="0 0 10 10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="m1 1 8 8M9 1 1 9"/></svg></button>`;
       el.querySelector(".tab-badge").addEventListener("click", () => sendIpc({ type: "toggle_mute_tab", id }));
       el.querySelector(".tab-close").addEventListener("click", () => sendIpc({ type: "close_tab", id }));
@@ -5845,6 +5922,9 @@
           tabEls.delete(id);
         }
       }
+      // The pages in split view stand in the same order as their tabs.
+      const split = shown.filter((t) => t.id === state.activeTabId || t.id === state.splitTabId);
+      const joined = split.length === 2 && shown.indexOf(split[1]) === shown.indexOf(split[0]) + 1;
       let prev = null;
       for (const tab of shown) {
         let el = tabEls.get(tab.id);
@@ -5859,13 +5939,16 @@
         }
         prev = el;
 
-        const cls = "tab" + (tab.id === state.activeTabId ? " active" : "") + (tab.id === state.splitTabId ? " split" : "")
+        const side = split.length < 2 ? "" : tab === split[0] ? "left" : tab === split[1] ? "right" : "";
+        const cls = "tab" + (tab.id === state.activeTabId ? " active" : "") + (side ? " split" : "")
+          + (joined && side === "left" ? " join-next" : "") + (joined && side === "right" ? " join-prev" : "")
           + (tab.pinned ? " pinned" : "") + (tab.sleeping ? " sleeping" : "") + (drag && drag.moved && drag.el === el ? " dragging" : "");
         if (el.className !== cls) el.className = cls;
         const title = tab.title || "New Tab";
         const titleEl = el.children[1];
         if (titleEl.textContent !== title) titleEl.textContent = title;
-        el.title = title + (tab.container ? "\nContainer: " + tab.container : "") + (tab.sleeping ? "\nSleeping to save memory" : "") + (tab.agent ? "\nAI agents can use this tab" : "");
+        el.title = title + (tab.container ? "\nContainer: " + tab.container : "") + (tab.sleeping ? "\nSleeping to save memory" : "") + (tab.agent ? "\nAI agents can use this tab" : "")
+          + (side ? `\nOn the ${side} in split view` : "");
 
         const iconEl = el.children[0];
         iconEl.classList.toggle("in-container", !!tab.container || tab.agent);
@@ -5888,7 +5971,8 @@
           soundEl.title = sound === "muted" ? "Unmute tab" : "Mute tab";
           soundEl.setAttribute("aria-label", soundEl.title);
         }
-        el.children[3].style.display = tab.pinned ? "none" : "";
+        el.children[3].classList.toggle("right", side === "right");
+        el.children[4].style.display = tab.pinned ? "none" : "";
       }
       updateTabDensity();
     }

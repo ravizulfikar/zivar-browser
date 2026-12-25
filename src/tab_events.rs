@@ -9,7 +9,7 @@ use tao::event_loop::EventLoopProxy;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     CallDevToolsProtocolMethodCompletedHandler, ContainsFullScreenElementChangedEventHandler,
-    ContentLoadingEventHandler, HistoryChangedEventHandler,
+    ContentLoadingEventHandler, FocusChangedEventHandler, HistoryChangedEventHandler,
     IsDocumentPlayingAudioChangedEventHandler, NewWindowRequestedEventHandler,
     ProcessFailedEventHandler, ShowSaveAsUICompletedHandler, SourceChangedEventHandler,
     WindowCloseRequestedEventHandler, ZoomFactorChangedEventHandler, take_pwstr,
@@ -87,6 +87,15 @@ pub fn attach(webview: &WebView, id: u32, proxy: &EventLoopProxy<UserEvent>) {
                     url: take_pwstr(url),
                     same_page: !new_document.as_bool(),
                 });
+                Ok(())
+            })),
+            &mut token,
+        );
+
+        let p = proxy.clone();
+        let _ = controller.add_GotFocus(
+            &FocusChangedEventHandler::create(Box::new(move |_, _| {
+                let _ = p.send_event(UserEvent::PageEntered(id));
                 Ok(())
             })),
             &mut token,
