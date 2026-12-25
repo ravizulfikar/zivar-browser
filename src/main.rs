@@ -857,6 +857,9 @@ enum UserEvent {
     /// The person clicked or tabbed into a page.
     #[cfg(target_os = "windows")]
     PageEntered(u32),
+    /// Makes a page's tab the one in use if the page still has the focus.
+    #[cfg(target_os = "windows")]
+    FollowPage(u32),
     #[cfg(target_os = "windows")]
     NotificationShown(u32, bool),
     #[cfg(target_os = "windows")]
@@ -2460,6 +2463,9 @@ fn main() -> wry::Result<()> {
     // The tab in front and since when.
     #[cfg(target_os = "windows")]
     let mut in_front = (0u32, std::time::Instant::now());
+    // The page that got the focus last.
+    #[cfg(target_os = "windows")]
+    let mut entered_page = 0u32;
 
     let first_tabs = if restore_session {
         data.session.clone()
@@ -3285,11 +3291,26 @@ fn main() -> wry::Result<()> {
                 }
                 #[cfg(target_os = "windows")]
                 UserEvent::PageEntered(id) => {
-                    // The address bar and the lit tab follow the side of split view in use. Here
-                    // too, a late event must not undo a switch.
-                    let settled = in_front.1.elapsed() > std::time::Duration::from_millis(500);
-                    if split_tab == Some(id) && settled && !page_fullscreen {
+                    entered_page = id;
+                    let _ = proxy.send_event(UserEvent::FollowPage(id));
+                }
+                #[cfg(target_os = "windows")]
+                UserEvent::FollowPage(id) => {
+                    // The address bar and the lit tab follow the side of split view in use.
+                    if split_tab != Some(id) || entered_page != id || page_fullscreen {
+                        return;
+                    }
+                    // Here too, a late event must not undo a switch. A quick click looks the same
+                    // and sends nothing more, so see later whether the page still has the focus.
+                    let wait = std::time::Duration::from_millis(500);
+                    if in_front.1.elapsed() > wait {
                         send!(IpcCommand::SwitchTab { id });
+                    } else {
+                        let later = proxy.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(wait);
+                            let _ = later.send_event(UserEvent::FollowPage(id));
+                        });
                     }
                 }
                 UserEvent::MemoryTick => {
