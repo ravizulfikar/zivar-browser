@@ -1,0 +1,21 @@
+name: tmp dl
+on: { push: { branches: [claude/project-thread-lnj7mu] } }
+permissions: { contents: read }
+concurrency: { group: tmp-dl, cancel-in-progress: true }
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    env: { GH_TOKEN: "${{ github.token }}" }
+    steps:
+      - shell: bash
+        run: |
+          show() { gh api "repos/$1" --jq '.tag_name, (.assets[] | select(.name|test("win|exe";"i")) | "\(.name) \(.size) \(.digest) \(.browser_download_url)")'; }
+          show yt-dlp/yt-dlp/releases/latest
+          show quickjs-ng/quickjs/releases/latest
+          show eugeneware/ffmpeg-static/releases/tags/b6.1.1
+          curl -sSLO https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe
+          curl -sSL -o qjs.exe https://github.com/quickjs-ng/quickjs/releases/latest/download/qjs-windows-x86_64.exe
+          ls -la
+          time ./yt-dlp.exe --version
+          time ./yt-dlp.exe --ignore-config --no-js-runtimes --js-runtimes "quickjs:$PWD/qjs.exe" -v -F "https://www.youtube.com/watch?v=aqz-KE-bpKQ" 2>&1 | tail -60
