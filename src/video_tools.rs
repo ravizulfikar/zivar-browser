@@ -76,7 +76,7 @@ fn write_record(dir: &Path, record: &Record) -> Result<(), String> {
 }
 
 fn cannot_save(error: std::io::Error) -> String {
-    format!("Could not save the video tools on this computer. ({error})")
+    format!("Could not save the additional tools on this computer. ({error})")
 }
 
 /// The programs, when all of them are there.
@@ -115,6 +115,59 @@ pub fn can_install() -> bool {
     cfg!(target_os = "windows")
 }
 
+/// One of the programs, as the page about Zivar shows it.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Tool {
+    pub name: &'static str,
+    /// `None` while it is not there.
+    pub version: Option<String>,
+}
+
+pub fn list() -> Vec<Tool> {
+    let tools = [("yt-dlp", YT_DLP), ("Deno", DENO), ("FFmpeg", FFMPEG)];
+    if !can_install() {
+        // Other systems know the versions themselves.
+        let is_there = |source: &Source| {
+            let name = source.program.trim_end_matches(".exe");
+            std::env::var_os("PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(name).is_file()))
+        };
+        return tools.into_iter().map(|(name, source)| Tool { name, version: is_there(&source).then(String::new) }).collect();
+    }
+    list_in(&dir())
+}
+
+fn list_in(dir: &Path) -> Vec<Tool> {
+    let record = read_record(dir);
+    let version = |folder: &str, source: &Source| {
+        let is_there = !folder.is_empty() && dir.join(folder).join(source.program).is_file();
+        let version = folder.strip_prefix(source.program.trim_end_matches(".exe"))?.trim_start_matches(['-', 'v', 'b']);
+        is_there.then(|| version.to_string())
+    };
+    vec![
+        Tool { name: "yt-dlp", version: version(&record.yt_dlp, &YT_DLP) },
+        Tool { name: "Deno", version: version(&record.deno, &DENO) },
+        Tool { name: "FFmpeg", version: version(&record.ffmpeg, &FFMPEG) },
+    ]
+}
+
+/// Takes the programs off this computer. Nobody has to keep them.
+pub fn remove() -> Result<(), String> {
+    let _changing = CHANGING.lock();
+    remove_in(&dir())
+}
+
+fn remove_in(dir: &Path) -> Result<(), String> {
+    let record = read_record(dir);
+    for folder in [&record.yt_dlp, &record.deno, &record.ffmpeg].into_iter().filter(|folder| !folder.is_empty()) {
+        match fs::remove_dir_all(dir.join(folder)) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(format!("Could not remove the additional tools. ({err})")),
+            _ => {}
+        }
+    }
+    let _ = fs::remove_dir_all(dir.join("cache"));
+    write_record(dir, &Record::default())
+}
+
 /// Gets the programs that are missing. `progress` hears a percentage.
 pub fn install(progress: &dyn Fn(u32)) -> Result<Tools, String> {
     let _changing = CHANGING.lock();
@@ -140,7 +193,7 @@ pub fn install(progress: &dyn Fn(u32)) -> Result<Tools, String> {
     }
     record.checked = storage::now_secs();
     write_record(&dir, &record)?;
-    find().ok_or_else(|| "The video tools did not arrive complete. Try again.".to_string())
+    find().ok_or_else(|| "The additional tools did not arrive complete. Try again.".to_string())
 }
 
 /// Gets a new version of yt-dlp when there is one and the last look was some time ago. Tells
@@ -232,10 +285,10 @@ fn unpack(file: &Path, program: &Path) -> Result<(), String> {
             std::io::copy(&mut flate2::read::GzDecoder::new(std::io::BufReader::new(packed)), &mut target).map_err(cannot_save)?;
         }
         Some("zip") => unzip(file)?,
-        _ => return Err("The video tools came in a form that Zivar does not know.".into()),
+        _ => return Err("The additional tools came in a form that Zivar does not know.".into()),
     }
     let _ = fs::remove_file(file);
-    if program.is_file() { Ok(()) } else { Err("The video tools did not arrive complete. Try again.".into()) }
+    if program.is_file() { Ok(()) } else { Err("The additional tools did not arrive complete. Try again.".into()) }
 }
 
 /// Windows brings a program that unpacks these since 2018.
@@ -248,8 +301,8 @@ fn unzip(file: &Path) -> Result<(), String> {
     std::os::windows::process::CommandExt::creation_flags(&mut command, crate::video::NO_WINDOW);
     match command.status() {
         Ok(status) if status.success() => Ok(()),
-        Ok(status) => Err(format!("Windows could not unpack the video tools ({status}).")),
-        Err(err) => Err(format!("Windows could not unpack the video tools ({err}).")),
+        Ok(status) => Err(format!("Windows could not unpack the additional tools ({status}).")),
+        Err(err) => Err(format!("Windows could not unpack the additional tools ({err}).")),
     }
 }
 
@@ -278,6 +331,11 @@ mod tests {
         let tools = find_in(&dir).unwrap();
         assert_eq!(tools.ffmpeg, dir.join("ffmpeg-3"));
         assert_eq!(tools.scripts, format!("deno:{}", dir.join("deno-2").join("deno.exe").display()));
+        let versions = |dir: &Path| list_in(dir).into_iter().map(|tool| tool.version).collect::<Vec<_>>();
+        assert_eq!(versions(&dir), ["1", "2", "3"].map(|version| Some(version.to_string())));
+        remove_in(&dir).unwrap();
+        assert_eq!((find_in(&dir), versions(&dir)), (None, vec![None; 3]));
+        assert!(!dir.join("deno-2").exists());
         fs::remove_dir_all(dir).unwrap();
     }
 

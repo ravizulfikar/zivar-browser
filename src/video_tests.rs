@@ -99,3 +99,42 @@ fn picture_and_sound_count_together() {
 fn values_cannot_leave_their_quotes() {
     assert_eq!(option("--add-headers", "Cookie:a=it's; b=1\n--exec x"), "--add-headers 'Cookie:a=it'\"'\"'s; b=1--exec x'\n");
 }
+
+#[test]
+fn subtitles_come_with_their_languages() {
+    let info = info(
+        r#"{"formats":[{"height":720,"width":1280}],
+        "subtitles":{"live_chat":[{"ext":"json"}],"id":[{"ext":"vtt","name":"Indonesian"}],"en-US":[{"ext":"vtt"}],"a b":[]},
+        "automatic_captions":{"id-orig":[{"name":"Indonesian (Original)"}],"fr":[{"name":"French"}]}}"#,
+    );
+    let list: Vec<_> = subtitles(&info).into_iter().map(|subtitles| (subtitles.code, subtitles.name, subtitles.is_automatic)).collect();
+    let text = |code: &str, name: &str, is_automatic| (code.to_string(), name.to_string(), is_automatic);
+    assert_eq!(list, [text("en-US", "en-US", false), text("id", "Indonesian", false), text("id-orig", "Indonesian (Original)", true)]);
+}
+
+#[test]
+fn playlists_leave_out_what_nobody_can_watch() {
+    let text = r#"{"title":"Kursus","entries":[
+        {"title":"Satu","url":"https://www.youtube.com/watch?v=1","duration":61.0},
+        {"title":"[Private video]","url":"https://www.youtube.com/watch?v=2"},
+        null,
+        {"title":"Dua","url":"file:///etc/passwd"},
+        {"title":"Tiga","url":"https://www.youtube.com/watch?v=3"}]}"#;
+    let list = read_playlist(text.as_bytes()).unwrap();
+    assert_eq!(list.title, "Kursus");
+    assert_eq!(list.videos.iter().map(|video| (video.title.as_str(), video.seconds)).collect::<Vec<_>>(), [("Satu", 61), ("Tiga", 0)]);
+    assert!(read_playlist(br#"{"title":"Kosong","entries":[]}"#).is_err());
+}
+
+#[test]
+fn addresses_of_youtube_tell_what_they_show() {
+    let list = |address: &str| playlist_of(address);
+    assert_eq!(list("https://www.youtube.com/watch?v=1&list=PLab-c_1&index=2").as_deref(), Some("https://www.youtube.com/playlist?list=PLab-c_1"));
+    assert_eq!(list("https://www.youtube.com/watch?v=1&list=RDab"), None);
+    assert_eq!(list("https://www.youtube.com/watch?v=1&list=a%26b"), None);
+    assert_eq!(list("https://situs.test/watch?list=PL1"), None);
+    assert!(is_only_playlist("https://www.youtube.com/playlist?list=PL1"));
+    assert!(!is_only_playlist("https://www.youtube.com/watch?v=1&list=PL1"));
+    assert!(is_video_page("https://youtu.be/G23do7ShEG8") && is_video_page("https://www.youtube.com/watch?v=1"));
+    assert!(!is_video_page("https://www.youtube.com/") && !is_video_page("https://situs.test/watch?v=1"));
+}

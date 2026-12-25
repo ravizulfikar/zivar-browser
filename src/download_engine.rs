@@ -20,6 +20,7 @@ use url::Url;
 use crate::api_connect::{self, Stop};
 use crate::download_rules::{self as rules, DownloadSettings};
 use crate::downloads;
+use crate::networks::{self, Network};
 use crate::{video, video_tools};
 
 /// A part is only divided when both halves are worth a connection of their own.
@@ -32,6 +33,8 @@ const SAVE_INTERVAL: Duration = Duration::from_secs(5);
 const SILENCE: Duration = Duration::from_secs(45);
 /// The same while WebView2 waits for the engine to decide about a download.
 const SHORT_SILENCE: Duration = Duration::from_secs(8);
+/// Smaller files are there before a second network is of use.
+const SMALLEST_FOR_NETWORKS: u64 = 4 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 10;
 /// How often a connection may fail in a row without getting anything.
 const MAX_FAILURES: u32 = 8;
@@ -45,7 +48,7 @@ pub const USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.
 pub enum Event {
     Changed(Box<Report>),
     /// Only the numbers changed. `total` is there when that changed as well.
-    Progress { id: u32, received: u64, total: Option<u64>, speed: u64, connections: usize },
+    Progress { id: u32, received: u64, total: Option<u64>, speed: u64, connections: usize, networks: Arc<[String]> },
     /// The answer to `check_sum`: the name of the method and the value, or what went wrong.
     Sum { id: u32, result: Result<(&'static str, String), String> },
 }
@@ -98,7 +101,7 @@ pub struct Found {
 
 impl Found {
     /// The name that the server gives the file, or else the one in its address.
-    fn file_name(&self) -> String {
+    pub fn file_name(&self) -> String {
         let name = || {
             let name = rules::name_from_url(&self.address);
             match extension_for(&self.mime).filter(|_| rules::extension(&name).is_empty()) {
@@ -123,6 +126,8 @@ pub struct New {
     pub resumable: bool,
     /// For videos that yt-dlp gets. `url` is then where it finds the video.
     pub video: Option<video::Plan>,
+    /// A folder inside `dir` for files that belong together, or empty.
+    pub folder: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -155,6 +160,7 @@ struct Plan {
     /// The address was replaced, so the server may describe the same file in another way.
     moved: bool,
     video: Option<video::Plan>,
+    folder: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -225,7 +231,8 @@ impl Plan {
 
     /// Where the file may be saved, by the settings.
     fn dir_for(&self, kind_folders: bool) -> PathBuf {
-        if kind_folders { self.dir.join(rules::folder_of(rules::kind_of(&self.name))) } else { self.dir.clone() }
+        let dir = if kind_folders { self.dir.join(rules::folder_of(rules::kind_of(&self.name))) } else { self.dir.clone() };
+        if self.folder.is_empty() { dir } else { dir.join(&self.folder) }
     }
 
     fn set_path(&mut self, path: PathBuf) {
@@ -303,6 +310,8 @@ struct Job {
     /// Goes on by itself once its threads have stopped.
     again: bool,
     awaits_link: Option<Instant>,
+    /// Does not wait for the schedule.
+    ignores_schedule: bool,
 }
 
 impl Job {
@@ -340,6 +349,8 @@ struct State {
     jobs: HashMap<u32, Job>,
     /// Who is next, starting with the first.
     queue: Vec<u32>,
+    /// The schedule keeps downloads from running at the moment.
+    is_closed: bool,
 }
 
 struct Shared {
@@ -353,7 +364,11 @@ struct Shared {
     /// Held while Zivar is open. A second Zivar goes without it and leaves the plans alone.
     lock: Option<File>,
     report: Box<dyn Fn(Event) + Send + Sync>,
+    networks: Mutex<ChooseNetworks>,
 }
+
+/// Finds the networks for a download from this host.
+type ChooseNetworks = fn(&DownloadSettings, &str) -> Vec<Network>;
 
 pub struct Engine(Arc<Shared>);
 
@@ -369,6 +384,7 @@ impl Engine {
             dir,
             lock,
             report: Box::new(report),
+            networks: Mutex::new(networks::chosen),
         };
         let engine = Self(Arc::new(shared));
         engine.use_settings(settings);
@@ -437,6 +453,7 @@ impl Engine {
             resumable: new.resumable,
             kept: new.video.is_some(),
             video: new.video,
+            folder: if new.folder.is_empty() { String::new() } else { rules::safe_name(&new.folder) },
             ..Plan::default()
         };
         let status = match begin {
@@ -553,6 +570,35 @@ impl Engine {
         queue.insert(to, id);
     }
 
+    /// Lets downloads run, or makes them wait for the schedule. Those that would have to start
+    /// from zero again go on until they are over.
+    pub fn set_open(&self, is_open: bool) {
+        let mut state = self.0.lock();
+        if state.is_closed != is_open {
+            return;
+        }
+        state.is_closed = !is_open;
+        if is_open {
+            return self.0.fill_places(&mut state);
+        }
+        for job in state.jobs.values_mut() {
+            let waits = job.status == Status::Running && job.plan.resumable && !job.ignores_schedule;
+            if waits && job.run.as_ref().is_some_and(|run| !run.is_halted()) {
+                job.again = true;
+                job.halt();
+            }
+        }
+    }
+
+    /// Starts a download although the schedule makes the others wait.
+    pub fn start_anyway(&self, id: u32) {
+        let mut state = self.0.lock();
+        if let Some(job) = state.jobs.get_mut(&id) {
+            job.ignores_schedule = true;
+            self.0.fill_places(&mut state);
+        }
+    }
+
     pub fn queue(&self) -> Vec<u32> {
         self.0.lock().queue.clone()
     }
@@ -647,6 +693,7 @@ impl Job {
             dropped: false,
             again: false,
             awaits_link: None,
+            ignores_schedule: false,
         }
     }
 
@@ -689,8 +736,10 @@ impl Shared {
     /// Starts downloads for as long as there are places.
     fn fill_places(self: &Arc<Self>, state: &mut State) {
         let places = usize::from(open(&self.settings).at_once);
-        while state.jobs.values().filter(|job| job.run.is_some()).count() < places && !state.queue.is_empty() {
-            let id = state.queue.remove(0);
+        while state.jobs.values().filter(|job| job.run.is_some()).count() < places {
+            let may_run = |id| !state.is_closed || state.jobs.get(id).is_none_or(|job| job.ignores_schedule);
+            let Some(at) = state.queue.iter().position(may_run) else { return };
+            let id = state.queue.remove(at);
             if let Some(job) = state.jobs.get_mut(&id) {
                 self.run(id, job);
             }
@@ -743,7 +792,10 @@ impl Shared {
             }
             self.save(id, job);
             (self.report)(job.report(id));
-            if goes_on {
+            if goes_on && state.is_closed {
+                // It was busy, so it is the first when the schedule opens again.
+                state.queue.insert(0, id);
+            } else if goes_on {
                 state.queue.push(id);
             }
         }
@@ -857,6 +909,10 @@ impl Failure {
 }
 
 fn agent(silence: Duration) -> ureq::Agent {
+    agent_through(silence, None)
+}
+
+fn agent_through(silence: Duration, network: Option<Network>) -> ureq::Agent {
     let config = ureq::config::Config::builder()
         .http_status_as_error(false)
         // Zivar follows them itself, to keep cookies from other websites.
@@ -865,7 +921,7 @@ fn agent(silence: Duration) -> ureq::Agent {
         .timeout_recv_response(Some(silence))
         .timeout_per_read(Some(silence))
         .tls_config(crate::api_client::tls(true));
-    api_connect::agent(config)
+    api_connect::agent_through(config, network)
 }
 
 fn get(agent: &ureq::Agent, address: &str, page: &str, cookies: &str, user_agent: &str, range: Option<(String, &str)>) -> Result<Response<ureq::Body>, Failure> {
@@ -890,46 +946,92 @@ fn get(agent: &ureq::Agent, address: &str, page: &str, cookies: &str, user_agent
     request.call().map_err(Failure::of)
 }
 
-/// Asks for the first byte, which tells everything about the file and whether parts work.
-fn look_up(agent: &ureq::Agent, url: &str, page: &str, login: &Login) -> Result<Found, Failure> {
+/// Asks for an address and goes where its redirects lead. Returns the answer with the final
+/// address and the cookies for it.
+fn follow(agent: &ureq::Agent, url: &str, page: &str, login: &Login, range: Option<&str>) -> Result<(Response<ureq::Body>, Url, String), Failure> {
     let mut address = Url::parse(url).map_err(|_| Failure::new("This is not a valid address", false))?;
     let mut cookies = login.cookies.clone();
     for _ in 0..=MAX_REDIRECTS {
         if !matches!(address.scheme(), "http" | "https") {
             return Err(Failure::new("Only http and https addresses can be downloaded", false));
         }
-        let range = Some(("bytes=0-0".to_string(), ""));
-        let response = get(agent, address.as_str(), page, &cookies, &login.user_agent, range)?;
-        if response.status().is_redirection()
-            && let Some(target) = text(&response, header::LOCATION)
-        {
-            let next = address.join(target).map_err(|_| Failure::new("The website sent a broken address", false))?;
-            if address.scheme() == "https" && next.scheme() == "http" {
-                return Err(Failure::new("The website leads to an address that is not secure", false));
-            }
-            if next.origin() == address.origin() {
+        let response = get(agent, address.as_str(), page, &cookies, &login.user_agent, range.map(|range| (range.to_string(), "")))?;
+        let target = text(&response, header::LOCATION).filter(|_| response.status().is_redirection());
+        let next = match target {
+            Some(target) => address.join(target).map_err(|_| Failure::new("The website sent a broken address", false))?,
+            None => {
                 add_cookies(&mut cookies, &response);
-            } else {
-                cookies.clear();
+                return Ok((response, address, cookies));
             }
-            address = next;
-            continue;
-        }
-        return match response.status() {
-            StatusCode::OK | StatusCode::PARTIAL_CONTENT => {
-                add_cookies(&mut cookies, &response);
-                Ok(describe(&response, address.into(), cookies))
-            }
-            // An empty file has no first byte.
-            StatusCode::RANGE_NOT_SATISFIABLE if text(&response, header::CONTENT_RANGE) == Some("bytes */0") => {
-                let mut found = describe(&response, address.into(), cookies);
-                (found.total, found.resumable) = (Some(0), false);
-                Ok(found)
-            }
-            _ => Err(Failure::of_status(&response)),
         };
+        if address.scheme() == "https" && next.scheme() == "http" {
+            return Err(Failure::new("The website leads to an address that is not secure", false));
+        }
+        if next.origin() == address.origin() {
+            add_cookies(&mut cookies, &response);
+        } else {
+            cookies.clear();
+        }
+        address = next;
     }
     Err(Failure::new("The website sends the download around in circles", false))
+}
+
+/// Asks for the first byte, which tells everything about the file and whether parts work.
+fn look_up(agent: &ureq::Agent, url: &str, page: &str, login: &Login) -> Result<Found, Failure> {
+    let (response, address, cookies) = follow(agent, url, page, login, Some("bytes=0-0"))?;
+    match response.status() {
+        StatusCode::OK | StatusCode::PARTIAL_CONTENT => Ok(describe(&response, address.into(), cookies)),
+        // An empty file has no first byte.
+        StatusCode::RANGE_NOT_SATISFIABLE if text(&response, header::CONTENT_RANGE) == Some("bytes */0") => {
+            let mut found = describe(&response, address.into(), cookies);
+            (found.total, found.resumable) = (Some(0), false);
+            Ok(found)
+        }
+        _ => Err(Failure::of_status(&response)),
+    }
+}
+
+/// What lies at an address of a website.
+#[derive(Debug, PartialEq)]
+pub enum Page {
+    /// A page, with the address that it really has.
+    Text { address: String, html: String },
+    File { name: String, total: Option<u64> },
+}
+
+/// Reads pages of a website one after the other. `stop` ends the request that runs.
+pub struct PageReader {
+    agent: ureq::Agent,
+    login: Login,
+    pub stop: Stop,
+}
+
+impl PageReader {
+    pub fn new(login: Login) -> Self {
+        Self { agent: agent(SHORT_SILENCE), login, stop: Stop::default() }
+    }
+
+    /// `signs_in` is only for pages of the website that the sign-ins belong to.
+    pub fn read(&self, url: &str, page: &str, signs_in: bool, longest: u64) -> Result<Page, String> {
+        let stranger = Login { cookies: String::new(), user_agent: self.login.user_agent.clone() };
+        let read = || {
+            let (response, address, cookies) = follow(&self.agent, url, page, if signs_in { &self.login } else { &stranger }, None)?;
+            if !response.status().is_success() {
+                return Err(Failure::of_status(&response));
+            }
+            let found = describe(&response, address.into(), cookies);
+            let is_page = found.name.is_none() && (found.mime.is_empty() || found.mime.contains("html") || found.mime.contains("xml"));
+            if !is_page {
+                return Ok(Page::File { name: found.file_name(), total: text(&response, header::CONTENT_LENGTH).and_then(|length| length.parse().ok()) });
+            }
+            let mut html = Vec::new();
+            // The start is of use even when the rest gets lost.
+            let _ = response.into_body().into_reader().take(longest).read_to_end(&mut html);
+            Ok(Page::Text { address: found.address, html: String::from_utf8_lossy(&html).into_owned() })
+        };
+        self.stop.during(read).map_err(|failure| failure.text)
+    }
 }
 
 /// Reads the first part of a text on the web, for a look at what it is.
@@ -1177,7 +1279,7 @@ impl Shared {
     /// after a pause.
     fn download_video(self: &Arc<Self>, id: u32, plan: &mut Plan, login: &Login, private: bool, run: &Run) -> End {
         let Some(tools) = video_tools::find() else {
-            return End::Failed("The video tools are gone. Choose Download video on the page to get them again".into());
+            return End::Failed("The additional tools are gone. Choose Download video on the page to get them again".into());
         };
         let settings = open(&self.settings).clone();
         if plan.path.as_os_str().is_empty() {
@@ -1216,7 +1318,7 @@ impl Shared {
                 last = (progress.received, Some(progress.total));
                 if !run.is_halted() {
                     let (received, total) = (progress.received, Some(progress.total));
-                    (self.report)(Event::Progress { id, received, total, speed: progress.speed, connections: 0 });
+                    (self.report)(Event::Progress { id, received, total, speed: progress.speed, connections: 0, networks: Arc::default() });
                 }
             });
             plan.total = last.1;
@@ -1265,14 +1367,40 @@ impl Shared {
         End::Done
     }
 
+    /// Prepares the networks that reach the server, with their names when there are several.
+    fn agents_for(&self, plan: &Plan, login: &Login, run: &Run, usual: &ureq::Agent, found: &Found) -> (Vec<ureq::Agent>, Arc<[String]>) {
+        let is_worth_it = plan.resumable && plan.total.is_some_and(|total| total >= SMALLEST_FOR_NETWORKS);
+        let host = Url::parse(&found.address).ok().and_then(|url| url.host_str().map(str::to_string)).unwrap_or_default();
+        let settings = open(&self.settings).clone();
+        let networks = if is_worth_it { open(&self.networks)(&settings, &host) } else { Vec::new() };
+        if networks.len() < 2 {
+            return (vec![usual.clone()], Arc::default());
+        }
+        let reaches = |line: usize, network: &Network| {
+            let look = || get(&agent_through(SHORT_SILENCE, Some(network.clone())), &found.address, &plan.page, &found.cookies, &login.user_agent, Some(("bytes=0-0".to_string(), "")));
+            run.request(line, look).is_ok_and(|response| response.status() == StatusCode::PARTIAL_CONTENT)
+        };
+        let reachable: Vec<bool> = std::thread::scope(|scope| {
+            let looks: Vec<_> = networks.iter().enumerate().map(|(line, network)| scope.spawn(move || reaches(line, network))).collect();
+            looks.into_iter().map(|look| look.join().unwrap_or(false)).collect()
+        });
+        let networks: Vec<Network> = networks.into_iter().zip(reachable).filter(|(_, is_reachable)| *is_reachable).map(|(network, _)| network).collect();
+        if networks.len() < 2 {
+            return (vec![usual.clone()], Arc::default());
+        }
+        let names = networks.iter().map(|network| network.name.clone()).collect();
+        (networks.into_iter().map(|network| agent_through(SILENCE, Some(network))).collect(), names)
+    }
+
     /// Gets the parts that are missing. Afterwards `run.failure` tells what went wrong.
     #[allow(clippy::too_many_arguments)]
     fn transfer(self: &Arc<Self>, id: u32, plan: &mut Plan, login: &Login, private: bool, run: &Arc<Run>, agent: &ureq::Agent, found: &Found, file: &Arc<File>) {
-        let lines = if plan.resumable { usize::from(open(&self.settings).connections).max(1) } else { 1 };
+        let (agents, names) = self.agents_for(plan, login, run, agent, found);
+        let lines = if plan.resumable { usize::from(open(&self.settings).connections).max(1) * agents.len() } else { 1 };
         let context = Arc::new(Transfer {
             shared: Arc::clone(self),
             run: Arc::clone(run),
-            agent: agent.clone(),
+            agents,
             found: found.clone(),
             page: plan.page.clone(),
             user_agent: login.user_agent.clone(),
@@ -1299,7 +1427,7 @@ impl Shared {
             let speed = speed.add(received.saturating_sub(last), last_time.elapsed());
             (last, last_time) = (received, Instant::now());
             if !run.is_over() {
-                (self.report)(Event::Progress { id, received, total: None, speed, connections });
+                (self.report)(Event::Progress { id, received, total: None, speed, connections, networks: Arc::clone(&names) });
             }
             if saved.elapsed() >= SAVE_INTERVAL && !private && plan.resumable && file.sync_data().is_ok() {
                 self.save_plan(id, plan);
@@ -1332,7 +1460,8 @@ impl Speed {
 struct Transfer {
     shared: Arc<Shared>,
     run: Arc<Run>,
-    agent: ureq::Agent,
+    /// One for each network, which the connections share.
+    agents: Vec<ureq::Agent>,
     found: Found,
     page: String,
     user_agent: String,
@@ -1343,11 +1472,12 @@ impl Transfer {
     /// The life of one connection: part after part until none is left.
     fn work(&self, line: usize) {
         let mut failures = 0;
+        let mut network = line % self.agents.len();
         let mut buffer = vec![0; BUFFER];
         while !self.run.is_over() {
             let Some(at) = self.run.take_part(self.found.resumable) else { return };
             let start = open(&self.run.parts)[at].next;
-            let result = self.run.request(line, || self.fetch(at, &mut buffer));
+            let result = self.run.request(line, || self.fetch(&self.agents[network], at, &mut buffer));
             let (progress, are_others_busy) = {
                 let mut parts = open(&self.run.parts);
                 parts[at].is_busy = false;
@@ -1364,6 +1494,10 @@ impl Transfer {
                 failures = 0;
             }
             failures += 1;
+            // A network can go away while the others still work.
+            if failures >= 2 && !failure.is_refusal {
+                network = (network + 1) % self.agents.len();
+            }
             // Many servers allow only some connections, so the others finish the work.
             if are_others_busy && (failure.is_refusal && !progress || failures >= MAX_FAILURES) {
                 return;
@@ -1377,7 +1511,7 @@ impl Transfer {
         }
     }
 
-    fn fetch(&self, at: usize, buffer: &mut [u8]) -> Result<(), Failure> {
+    fn fetch(&self, agent: &ureq::Agent, at: usize, buffer: &mut [u8]) -> Result<(), Failure> {
         let found = &self.found;
         let part = {
             let mut parts = open(&self.run.parts);
@@ -1389,7 +1523,7 @@ impl Transfer {
         };
         let unless_changed = if found.etag.is_empty() { &found.modified } else { &found.etag };
         let range = found.resumable.then(|| (format!("bytes={}-{}", part.next, part.end - 1), unless_changed.as_str()));
-        let response = get(&self.agent, &found.address, &self.page, &found.cookies, &self.user_agent, range)?;
+        let response = get(agent, &found.address, &self.page, &found.cookies, &self.user_agent, range)?;
         let is_as_asked = if found.resumable {
             response.status() == StatusCode::PARTIAL_CONTENT
                 && text(&response, header::CONTENT_RANGE).and_then(read_range) == found.total.map(|total| (part.next, total))

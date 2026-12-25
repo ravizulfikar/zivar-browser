@@ -317,14 +317,14 @@ pub fn wait_until_free(data_dir: &Path, longest: Duration) -> bool {
 /// Started with this and a process id, Zivar waits until that earlier Zivar is gone.
 pub const AFTER_ARG: &str = "--after-exit=";
 
-/// Opens Zivar again as soon as this one has closed, with the same tabs.
+/// Opens Zivar again as soon as this one has closed. With `restores` it brings back the tabs.
 #[cfg(target_os = "windows")]
-pub fn reopen_after_exit() {
+pub fn reopen_after_exit(restores: bool) {
     use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
 
     let Ok(program) = std::env::current_exe() else { return };
     let _ = std::process::Command::new(program)
-        .arg(crate::update::RESTORE_ARG)
+        .args(restores.then_some(crate::update::RESTORE_ARG))
         .arg(format!("{AFTER_ARG}{}", std::process::id()))
         .spawn();
     // Windows only lets the program in front hand that place to another one.

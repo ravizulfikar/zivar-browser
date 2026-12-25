@@ -20,18 +20,24 @@ use ureq::unversioned::transport::{
 };
 
 use crate::connection;
+use crate::networks::Network;
 
 /// How long an address may take before the next one is tried beside it.
 const HEAD_START: Duration = Duration::from_millis(250);
 /// The same for this computer, which answers at once or not at all.
 const LOCAL_HEAD_START: Duration = Duration::from_millis(20);
 
-pub fn agent(mut config: ConfigBuilder<AgentScope>) -> ureq::Agent {
+pub fn agent(config: ConfigBuilder<AgentScope>) -> ureq::Agent {
+    agent_through(config, None)
+}
+
+/// The same through one of several networks. `None` leaves the choice to the system.
+pub fn agent_through(mut config: ConfigBuilder<AgentScope>, network: Option<Network>) -> ureq::Agent {
     if !connection::follows_system() {
         // Without this, ureq would still use a proxy from the environment variables.
         config = config.proxy(None);
     }
-    let connector = ().chain(ConnectProxyConnector::default()).chain(Direct).chain(NativeTlsConnector::default());
+    let connector = ().chain(ConnectProxyConnector::default()).chain(Direct { network }).chain(NativeTlsConnector::default());
     ureq::Agent::with_parts(config.build(), connector, ChosenResolver::default())
 }
 
@@ -122,7 +128,9 @@ impl Stop {
 }
 
 #[derive(Debug)]
-struct Direct;
+struct Direct {
+    network: Option<Network>,
+}
 
 impl<In: Transport> Connector<In> for Direct {
     type Out = Either<In, Connection>;
@@ -136,9 +144,11 @@ impl<In: Transport> Connector<In> for Direct {
             return Ok(Some(Either::A(proxy)));
         }
         let time_left = limit(details.timeout)?;
-        let socket = first_to_answer(&details.addrs, time_left, move |address| match time_left {
-            Some(time_left) => TcpStream::connect_timeout(&address, time_left),
-            None => TcpStream::connect(address),
+        let network = self.network.clone();
+        let socket = first_to_answer(&details.addrs, time_left, move |address| match (&network, time_left) {
+            (Some(network), _) => network.connect(address, time_left),
+            (None, Some(time_left)) => TcpStream::connect_timeout(&address, time_left),
+            (None, None) => TcpStream::connect(address),
         })
         .map_err(|err| match details.uri.host().and_then(connection::proxy_to) {
             Some(proxy) if err.kind() != ErrorKind::TimedOut => {

@@ -848,3 +848,78 @@ body.sidebar-collapsed .workspace-chip {
 .about-update [hidden] {
   display: none;
 }
+
+/* ---- Downloads: schedule, networks and files from a website ---- */
+.time-box {
+  flex: none !important;
+  width: 110px !important;
+}
+
+.day-picks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.day-picks .pill-btn[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--text);
+}
+
+.day-picks .pill-btn:disabled {
+  opacity: 1;
+}
+
+.check-list {
+  max-height: 320px;
+  margin: 0 -8px;
+  overflow-y: auto;
+}
+
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 30px;
+  padding: 4px 8px;
+  border-radius: 6px;
+}
+
+.check-list .check-row:hover {
+  background: var(--hover);
+}
+
+.set-line > .check-row {
+  padding-left: 0;
+}
+
+.check-row input {
+  flex: none;
+}
+
+.check-row span:nth-child(2) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.check-row span:nth-child(3) {
+  flex: none;
+  max-width: 40%;
+  margin-left: auto;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.grab-results {
+  display: grid;
+  gap: 10px;
+}
+
+.grab-results:empty {
+  display: none;
+}

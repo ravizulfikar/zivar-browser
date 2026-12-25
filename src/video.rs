@@ -1,7 +1,7 @@
 //! Videos that a page plays. A plain file goes to the download engine like any other. Everything
 //! else, such as streams and YouTube, is found and saved by yt-dlp, which runs only meanwhile.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -24,6 +24,9 @@ const LONGEST_NAME: usize = 100;
 /// How many streams of a page are looked at to find the right one.
 const MAX_STREAMS: usize = 6;
 const MAX_HEIGHTS: usize = 8;
+const MAX_PLAYLIST: usize = 500;
+/// The languages for a whole playlist, whose videos nobody has looked at yet.
+const USUAL_SUBTITLES: &str = "id,id-ID,en,en-US,en-GB";
 
 /// What a page tells about the video that the person wants. Pages can make this up, so nothing
 /// happens with it before the person has answered.
@@ -134,6 +137,17 @@ pub struct Found {
     /// Whether the website only shows it to the person, or to everyone.
     pub signs_in: bool,
     pub answer: Option<Answer>,
+    pub subtitles: Vec<Subtitles>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Subtitles {
+    /// What yt-dlp calls the language.
+    pub code: String,
+    pub name: String,
+    /// Written by a program that listened to the video.
+    #[serde(rename = "isAutomatic")]
+    pub is_automatic: bool,
 }
 
 /// What yt-dlp found out about a video, so that a download that starts soon can skip that. It
@@ -153,6 +167,9 @@ impl std::fmt::Debug for Answer {
 pub struct Plan {
     pub choice: Choice,
     pub signs_in: bool,
+    /// The languages of the subtitles to put into the file, with commas between them.
+    pub subtitles: String,
+    pub automatic_subtitles: bool,
     /// Bytes that are there already.
     pub received: u64,
     #[serde(skip)]
@@ -170,6 +187,17 @@ struct Info {
     formats: Option<Vec<Format>>,
     /// The videos of a page that has several.
     entries: Option<Vec<Option<Info>>>,
+    /// Languages and the files for each of them.
+    subtitles: Option<BTreeMap<String, Vec<Caption>>>,
+    automatic_captions: Option<BTreeMap<String, Vec<Caption>>>,
+    /// Only for the videos of a playlist.
+    url: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Caption {
+    name: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -269,6 +297,128 @@ fn choices(info: &Info) -> Result<Vec<Choice>, String> {
         }
     }
     Ok(result)
+}
+
+fn subtitles(info: &Info) -> Vec<Subtitles> {
+    let read = |list: &Option<BTreeMap<String, Vec<Caption>>>, is_automatic: bool| {
+        let entries = list.iter().flatten().filter(|(code, _)| match is_automatic {
+            // The others are only translated from this one, and websites refuse to give many of them.
+            true => code.ends_with("-orig"),
+            false => *code != "live_chat" && code.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c)),
+        });
+        let entry = |(code, files): (&String, &Vec<Caption>)| {
+            let name = files.iter().find_map(|file| file.name.clone()).filter(|name| !name.is_empty());
+            Subtitles { name: name.unwrap_or_else(|| code.trim_end_matches("-orig").to_string()), code: code.clone(), is_automatic }
+        };
+        entries.map(entry).collect::<Vec<_>>()
+    };
+    let mut result = read(&info.subtitles, false);
+    result.extend(read(&info.automatic_captions, true));
+    result
+}
+
+/// The videos of a playlist.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Playlist {
+    pub title: String,
+    pub videos: Vec<Listed>,
+    pub signs_in: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Listed {
+    #[serde(skip)]
+    pub address: String,
+    pub title: String,
+    pub seconds: u64,
+}
+
+fn read_playlist(text: &[u8]) -> Result<Playlist, String> {
+    const EMPTY: &str = "This playlist is empty, or not everyone may see it";
+    let info: Info = serde_json::from_slice(text).map_err(|_| EMPTY.to_string())?;
+    let videos: Vec<Listed> = info
+        .entries
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|video| {
+            let title = video.title.filter(|title| !matches!(title.as_str(), "" | "[Private video]" | "[Deleted video]"))?;
+            let address = video.url.filter(|address| Url::parse(address).is_ok_and(|url| matches!(url.scheme(), "http" | "https")))?;
+            Some(Listed { address, title: title.chars().take(200).collect(), seconds: video.duration.unwrap_or(0.0) as u64 })
+        })
+        .take(MAX_PLAYLIST)
+        .collect();
+    if videos.is_empty() {
+        return Err(EMPTY.into());
+    }
+    let title = info.title.filter(|title| !title.is_empty()).unwrap_or_else(|| "Playlist".into());
+    Ok(Playlist { title, videos, signs_in: false })
+}
+
+/// The address of the playlist that a page of YouTube belongs to. Mixes have no end and differ
+/// for everyone, so they are none.
+pub fn playlist_of(page: &str) -> Option<String> {
+    let url = Url::parse(page).ok().filter(|_| is_youtube(page))?;
+    let list = url.query_pairs().find(|(name, _)| name == "list")?.1.into_owned();
+    let is_fine = list.len() >= 2 && !list.starts_with("RD") && list.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c));
+    is_fine.then(|| format!("https://www.youtube.com/playlist?list={list}"))
+}
+
+/// Whether a page shows a playlist and no video.
+pub fn is_only_playlist(page: &str) -> bool {
+    playlist_of(page).is_some() && Url::parse(page).is_ok_and(|url| url.path() == "/playlist")
+}
+
+/// Whether this is the page of one video of YouTube.
+pub fn is_video_page(address: &str) -> bool {
+    let Ok(url) = Url::parse(address) else { return false };
+    let host = url.host_str().unwrap_or_default();
+    is_youtube(address)
+        && (host == "youtu.be" && url.path().len() > 5
+            || url.path() == "/watch" && url.query_pairs().any(|(name, _)| name == "v")
+            || url.path().starts_with("/shorts/"))
+}
+
+/// Qualities that fit any video, for a whole playlist.
+pub fn usual_choices() -> Vec<Choice> {
+    let mut choices = vec![Choice { label: "Best quality".into(), format: "bv*+ba[ext=m4a]/bv*+ba/b/bv*".into(), ..Choice::default() }];
+    for height in [1080, 720, 480, 360] {
+        let most = format!("bv*[height<={height}]");
+        choices.push(Choice {
+            label: format!("Up to {height}p"),
+            format: format!("{most}[vcodec^=avc]+ba[ext=m4a]/{most}+ba[ext=m4a]/{most}+ba/b[height<={height}]/bv*+ba/b/bv*"),
+            ..Choice::default()
+        });
+    }
+    for (label, sound) in [("Sound only, M4A", "m4a"), ("Sound only, MP3", "mp3")] {
+        choices.push(Choice { label: label.into(), format: "ba[ext=m4a]/ba/b".into(), sound: sound.into(), size: 0 });
+    }
+    choices
+}
+
+/// What to save of each video of a playlist.
+pub fn plan_for_list(choice: Choice, signs_in: bool, subtitles: bool) -> Plan {
+    Plan { choice, signs_in, subtitles: if subtitles { USUAL_SUBTITLES.into() } else { String::new() }, ..Plan::default() }
+}
+
+/// Finds out which videos a playlist has.
+pub fn look_up_playlist(tools: &Tools, address: &str, login: &Login, private: bool, stopper: &Stopper) -> Result<Playlist, String> {
+    let look = |signs_in: bool| {
+        let visit = Visit { address, page: "", login: signs_in.then_some(login), private, answer: None };
+        let mut answer = Vec::new();
+        let args = ["-J", "--flat-playlist", "--playlist-items", &format!("1:{MAX_PLAYLIST}")].map(String::from);
+        let result = run(tools, &visit, &args, stopper, |line| {
+            if line.starts_with('{') {
+                answer = line.as_bytes().to_vec();
+            }
+        });
+        result.map_err(|error| explain(&error).0)?;
+        read_playlist(&answer)
+    };
+    match look(false) {
+        Err(_) if !login.cookies.is_empty() && !stopper.is_stopped() => look(true).map(|found| Playlist { signs_in: true, ..found }),
+        found => found,
+    }
 }
 
 const PROTECTED: &str = "The website protects this video against copying (DRM), so it cannot be downloaded";
@@ -453,7 +603,7 @@ fn run_in(scratch: &Path, tools: &Tools, visit: &Visit, args: &[String], stopper
     let _relay = if connection::follows_system() {
         None
     } else {
-        let relay = relay::Relay::start().map_err(|err| format!("Zivar could not connect the video tools ({err})"))?;
+        let relay = relay::Relay::start().map_err(|err| format!("Zivar could not connect the additional tools ({err})"))?;
         secrets += &option("--proxy", &relay.address());
         Some(relay)
     };
@@ -461,7 +611,7 @@ fn run_in(scratch: &Path, tools: &Tools, visit: &Visit, args: &[String], stopper
     let mut command = Command::new(&tools.yt_dlp);
     command
         .args(["--ignore-config", "--config-locations", "-", "--no-plugin-dirs", "--no-warnings", "--no-colors", "--encoding", "utf-8"])
-        .args(["--no-playlist", "--playlist-items", "1", "--socket-timeout", "30", "--no-js-runtimes"]);
+        .args(["--no-playlist", "--socket-timeout", "30", "--no-js-runtimes"]);
     if !tools.scripts.is_empty() {
         command.args(["--js-runtimes", &tools.scripts]);
     }
@@ -490,11 +640,11 @@ fn run_in(scratch: &Path, tools: &Tools, visit: &Visit, args: &[String], stopper
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
 
-    let mut child = command.spawn().map_err(|err| format!("The video tools could not be started ({err})"))?;
+    let mut child = command.spawn().map_err(|err| format!("The additional tools could not be started ({err})"))?;
     if let Err(err) = stopper.holds(&child) {
         let _ = child.kill();
         let _ = child.wait();
-        return Err(format!("The video tools could not be started ({err})"));
+        return Err(format!("The additional tools could not be started ({err})"));
     }
     if let Some(mut input) = child.stdin.take() {
         let _ = input.write_all(secrets.as_bytes());
@@ -572,7 +722,7 @@ fn try_addresses(tools: &Tools, asked: &Asked, logins: &[Login], private: bool, 
     let look = |at: usize, signs_in: bool| {
         let visit = Visit { address: &addresses[at], page, login: signs_in.then(|| login_for(at)), private, answer: None };
         let mut answer = Vec::new();
-        run(tools, &visit, &["-J".to_string()], stopper, |line| {
+        run(tools, &visit, &["-J", "--playlist-items", "1"].map(String::from), stopper, |line| {
             if line.starts_with('{') {
                 answer = line.as_bytes().to_vec();
             }
@@ -585,7 +735,7 @@ fn try_addresses(tools: &Tools, asked: &Asked, logins: &[Login], private: bool, 
         };
         let choices = choices(&info)?;
         let answer = (!signs_in).then(|| Answer(answer.into()));
-        Ok::<_, String>(Found { address: addresses[at].clone(), title: name_of(&title, "video"), choices, signs_in, answer })
+        Ok::<_, String>(Found { address: addresses[at].clone(), title: name_of(&title, "video"), choices, signs_in, answer, subtitles: subtitles(&info) })
     };
     for (at, _) in streams.into_iter().take(2) {
         match look(at, true) {
@@ -645,7 +795,7 @@ pub fn download(tools: &Tools, order: &Order, stopper: &Stopper, mut report: imp
         "--quiet", "--progress", "--newline", "--progress-delta", "0.5", "--no-simulate", "--no-mtime",
         "--progress-template", "download:ZV%(progress.{filename,downloaded_bytes,total_bytes,total_bytes_estimate,speed})j",
         "--print", "after_move:ZF%(filepath)j", "--merge-output-format", "mp4/mkv",
-        "-o", "video.%(ext)s", "-f", &choice.format,
+        "-o", "video.%(ext)s", "--playlist-items", "1", "-f", &choice.format,
     ]
     .map(String::from)
     .into();
@@ -659,13 +809,19 @@ pub fn download(tools: &Tools, order: &Order, stopper: &Stopper, mut report: imp
     if !choice.sound.is_empty() {
         args.extend(["-x", "--audio-format", &choice.sound, "--audio-quality", "0"].map(String::from));
     }
+    let mut with_subtitles = args.clone();
+    let subtitles = &order.plan.subtitles;
+    if !subtitles.is_empty() && choice.sound.is_empty() {
+        let write = if order.plan.automatic_subtitles { "--write-auto-subs" } else { "--write-subs" };
+        with_subtitles.extend([write, "--sub-langs", subtitles, "--embed-subs"].map(String::from));
+    }
     let known = order.dir.join("video.json");
     let answer = order.plan.answer.as_ref().filter(|answer| std::fs::write(&known, &answer.0).is_ok());
     let login = order.plan.signs_in.then_some(order.login);
     let visit = Visit { address: order.address, page: order.page, login, private: order.private, answer: answer.map(|_| known.as_path()) };
     let mut file = None;
     let mut parts = Parts::default();
-    let result = run(tools, &visit, &args, stopper, |line| {
+    let mut hear = |line: &str| {
         if let Some(text) = line.strip_prefix("ZV") {
             if let Ok(part) = serde_json::from_str::<Part>(text) {
                 report(parts.add(part, choice.size));
@@ -673,7 +829,12 @@ pub fn download(tools: &Tools, order: &Order, stopper: &Stopper, mut report: imp
         } else if let Some(text) = line.strip_prefix("ZF") {
             file = serde_json::from_str::<PathBuf>(text).ok();
         }
-    });
+    };
+    let mut result = run(tools, &visit, &with_subtitles, stopper, &mut hear);
+    // The video matters more than its subtitles, which websites refuse sooner.
+    if result.as_ref().is_err_and(|error| error.contains("subtitle")) && !stopper.is_stopped() {
+        result = run(tools, &visit, &args, stopper, &mut hear);
+    }
     if let Err(error) = result {
         let (text, _, may_pass) = explain(&error);
         return Err(Failed { text, may_pass });

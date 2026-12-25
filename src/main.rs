@@ -5,16 +5,20 @@ mod adblock;
 mod agent;
 mod api_client;
 mod api_connect;
+#[cfg(target_os = "windows")]
+mod background;
 mod connection;
 mod download_engine;
 mod download_rules;
 mod downloads;
 mod error_page;
+mod grabber;
 mod groups;
 mod import;
 mod mcp;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod network;
+mod networks;
 mod pages;
 #[cfg(target_os = "windows")]
 mod push;
@@ -22,6 +26,7 @@ mod push;
 mod push_service;
 mod relay;
 mod storage;
+mod system;
 #[cfg(target_os = "windows")]
 mod tab_events;
 mod update;
@@ -73,6 +78,8 @@ const SIDEBAR_COLLAPSED_WIDTH: f64 = 56.0;
 const NEWTAB_URL: &str = "rustbrowser://newtab";
 const MAX_LINKS: usize = 1000;
 const MAX_DOWNLOADS: usize = 100;
+/// How long the person can stop what was chosen for the end of all downloads.
+const COUNTDOWN: std::time::Duration = std::time::Duration::from_secs(60);
 const DEFAULT_HOME_URL: &str = "https://www.google.com/";
 // Low-end mode alone stores textures in 16 bits, which shows flat dark backgrounds as patches of
 // two colors. Full color costs about 4 MB of GPU memory with one tab and 10 MB with four.
@@ -600,6 +607,10 @@ const NOTIFICATION_BRIDGE_JS: &str = r#"
 enum IpcCommand {
     Ready,
     UpdateInstall,
+    /// Tells the page about Zivar which additional tools are there, see `video_tools`.
+    ListTools,
+    InstallTools,
+    RemoveTools,
     Restart,
     OpenReleases,
     Navigate { url: String },
@@ -643,6 +654,16 @@ enum IpcCommand {
     AwaitDownloadLink { id: u32, awaits: bool },
     /// Works out a checksum, of the same kind as `like`.
     CheckDownload { id: u32, like: String },
+    /// Starts a download now that would have to wait for the schedule.
+    StartDownload { id: u32 },
+    SetAfterDownloads { action: system::AfterAll },
+    /// Does what was chosen for the end of all downloads at once, or not at all.
+    AnswerAfterDownloads { now: bool },
+    ListNetworks,
+    GrabSite { order: grabber::Order },
+    StopGrab,
+    /// The files to download, by their place in the list of what was found.
+    AddGrabbed { picked: Vec<usize>, now: bool },
     /// Looks for a video on the page in front.
     DownloadVideo,
     /// What the person does with the question about a video, see `VideoAsk`.
@@ -837,7 +858,12 @@ enum VideoAnswer {
     /// Gets the programs that this needs.
     Install,
     Again,
-    Download { name: String, choice: usize, now: bool },
+    /// `subtitles` are places in the list of what the video has.
+    Download { name: String, choice: usize, subtitles: Vec<usize>, now: bool },
+    /// Shows the videos of the playlist that this one is in.
+    Playlist,
+    /// The videos to download, by their place in the playlist.
+    DownloadList { name: String, picked: Vec<usize>, choice: usize, subtitles: bool, now: bool },
     Cancel,
 }
 
@@ -850,7 +876,18 @@ struct VideoAsk {
     /// For `asked.addresses()`, in the same order.
     logins: Vec<download_engine::Login>,
     found: Option<video::Found>,
+    /// Whether the person wants the whole playlist, and its videos once they are known.
+    wants_list: bool,
+    list: Option<video::Playlist>,
     stopper: video::Stopper,
+}
+
+/// A search for files on a website.
+struct Grab {
+    id: u32,
+    jar: Option<String>,
+    links: Vec<grabber::Link>,
+    stop: api_connect::Stop,
 }
 
 /// What the card about a video shows.
@@ -861,7 +898,14 @@ enum VideoStep<'a> {
     Tools { megabytes: u32 },
     Installing { percent: u32 },
     Looking,
-    Choose { name: &'a str, choices: &'a [video::Choice] },
+    Choose {
+        name: &'a str,
+        choices: &'a [video::Choice],
+        subtitles: &'a [video::Subtitles],
+        #[serde(rename = "inPlaylist")]
+        in_playlist: bool,
+    },
+    List { name: &'a str, videos: &'a [video::Listed], choices: &'a [video::Choice] },
     Failed { message: &'a str },
 }
 
@@ -968,8 +1012,18 @@ enum UserEvent {
     /// What the server says about a video that is a plain file.
     VideoFile { ask: u32, login: download_engine::Login, found: Result<download_engine::Found, String> },
     VideoFound { ask: u32, found: Result<video::Found, String> },
+    PlaylistFound { ask: u32, found: Result<video::Playlist, String> },
     VideoToolsProgress { ask: u32, percent: u32 },
     VideoToolsReady { ask: u32, result: Result<(), String> },
+    ToolsRemoved(Result<(), String>),
+    GrabStep(u32, grabber::Step),
+    GrabDone(u32, Result<(), String>),
+    /// Starts the downloads that were running when Zivar closed.
+    GoOnWithDownloads,
+    /// The countdown with this number is over.
+    AfterDownloads(u32),
+    #[cfg(target_os = "windows")]
+    Background(background::BackgroundEvent),
     ImportRead(Result<import::Imported, String>),
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     Agent(agent::Event),
@@ -1065,6 +1119,9 @@ struct TabInfo {
 struct ExtraUiState {
     /// The downloads that wait for their turn, starting with the next one.
     download_queue: Vec<u32>,
+    /// It is not the time of the schedule, so downloads wait.
+    downloads_wait: bool,
+    after_downloads: system::AfterAll,
     always_on_top: bool,
     vault_unlocked: bool,
     vault_master: Option<String>,
@@ -1117,6 +1174,9 @@ struct BrowserState<'a> {
     history: &'a [storage::HistoryEntry],
     downloads: &'a [storage::DownloadItem],
     download_queue: &'a [u32],
+    downloads_wait: bool,
+    after_downloads: system::AfterAll,
+    networks_supported: bool,
     /// Whether the engine can take over downloads that websites start.
     download_capture: bool,
     settings: &'a storage::AppSettings,
@@ -2207,6 +2267,92 @@ fn has_active_download(downloads: &[storage::DownloadItem], tab_id: u32) -> bool
     downloads.iter().any(|d| d.tab_id == tab_id && d.state == downloads::ACTIVE)
 }
 
+/// Whether a download is still to be finished. One that waits for the person to keep or discard
+/// the file has nothing more to do.
+fn is_busy(item: &storage::DownloadItem) -> bool {
+    match item.state.as_str() {
+        downloads::ACTIVE => !item.needs_confirm,
+        downloads::QUEUED | downloads::ASKING => true,
+        _ => false,
+    }
+}
+
+/// Whether the file is there and only waits for the person to keep or discard it, which can also
+/// be done the next time that Zivar runs.
+fn is_undecided(item: &storage::DownloadItem) -> bool {
+    item.own && item.needs_confirm && !item.incognito
+}
+
+/// Writes what the engine tells about a download into the list.
+fn take_report(item: &mut storage::DownloadItem, report: download_engine::Report) {
+    item.state = report.state.to_string();
+    item.kind = download_rules::kind_of(&report.filename).to_string();
+    item.filename = report.filename;
+    item.path = report.path;
+    item.url = report.url;
+    item.received = report.received;
+    item.total = report.total.unwrap_or(if report.state == downloads::DONE { report.received } else { 0 });
+    item.resumable = report.resumable;
+    item.needs_confirm = report.needs_confirm;
+    item.awaits_link = report.awaits_link;
+    item.error = report.error;
+    item.own = !matches!(report.state, downloads::DONE | downloads::CANCELED);
+}
+
+/// A download of a video for the list, and the same for the engine.
+fn video_download(
+    id: u32,
+    (name, address): (&str, String),
+    ask: &VideoAsk,
+    (plan, folder): (video::Plan, &str),
+    now: bool,
+) -> (storage::DownloadItem, download_engine::New) {
+    let filename = download_rules::safe_name(&format!("{}.{}", name.trim(), plan.choice.extension()));
+    let item = storage::DownloadItem {
+        id,
+        kind: download_rules::kind_of(&filename).to_string(),
+        filename: filename.clone(),
+        url: address.clone(),
+        state: if now { downloads::QUEUED } else { downloads::PAUSED }.to_string(),
+        total: plan.choice.size,
+        page: ask.asked.page.clone(),
+        jar: ask.jar.clone(),
+        own: true,
+        resumable: true,
+        video: true,
+        added: storage::now_secs(),
+        incognito: ask.incognito,
+        ..Default::default()
+    };
+    let new = download_engine::New {
+        url: address,
+        page: item.page.clone(),
+        name: Some(filename),
+        dir: storage::downloads_dir(),
+        private: item.incognito,
+        total: Some(plan.choice.size).filter(|&size| size > 0),
+        resumable: true,
+        video: Some(plan),
+        folder: folder.to_string(),
+    };
+    (item, new)
+}
+
+/// What the icon beside the clock says while only downloads are left of Zivar.
+#[cfg(target_os = "windows")]
+fn background_tip(items: &[storage::DownloadItem], waits: Option<&str>) -> String {
+    let left: Vec<_> = items.iter().filter(|item| is_busy(item)).collect();
+    let files = if left.len() == 1 { "1 file".to_string() } else { format!("{} files", left.len()) };
+    if let Some(from) = waits.filter(|_| left.iter().all(|item| item.state != downloads::ACTIVE)) {
+        return format!("Zivar downloads {files} at {from}");
+    }
+    let (received, total) = left.iter().filter(|item| item.total > 0).fold((0, 0), |(received, total), item| (received + item.received, total + item.total));
+    match (received * 100).checked_div(total) {
+        Some(percent) => format!("Zivar downloads {files}, {percent}% done"),
+        None => format!("Zivar downloads {files}"),
+    }
+}
+
 fn finished_download(downloads: &[storage::DownloadItem], id: u32) -> Option<&storage::DownloadItem> {
     downloads.iter().find(|d| d.id == id && d.state == downloads::DONE)
 }
@@ -2217,6 +2363,78 @@ fn trim_downloads(downloads: &mut Vec<storage::DownloadItem>) {
     downloads.retain(|item| {
         finished += usize::from(!downloads::is_unfinished(&item.state));
         downloads::is_unfinished(&item.state) || finished <= MAX_DOWNLOADS
+    });
+}
+
+/// Gets the additional tools for the question with this number about a video.
+fn install_tools(proxy: &EventLoopProxy<UserEvent>, ask: u32) {
+    let proxy = proxy.clone();
+    std::thread::spawn(move || {
+        let result = video_tools::install(&|percent| {
+            let _ = proxy.send_event(UserEvent::VideoToolsProgress { ask, percent });
+        });
+        let _ = proxy.send_event(UserEvent::VideoToolsReady { ask, result: result.map(drop) });
+    });
+}
+
+/// Tells the page about Zivar about the additional tools. `percent` is set while they arrive.
+fn tell_tools(chrome_webview: &WebView, percent: Option<u32>, problem: Option<String>) {
+    let state = serde_json::json!({
+        "tools": video_tools::list(),
+        "canInstall": video_tools::can_install(),
+        "megabytes": video_tools::DOWNLOAD_MB,
+        "percent": percent,
+        "problem": problem,
+    });
+    let _ = chrome_webview.evaluate_script(&format!("window.onTools({state});"));
+}
+
+/// Shows a message outside of the window.
+fn notify(title: String, body: String) {
+    std::thread::spawn(move || {
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            let esc = |s: &str| {
+                s.replace('&', "&amp;")
+                    .replace('<', "&lt;")
+                    .replace('>', "&gt;")
+                    .replace('"', "&quot;")
+                    .replace('\'', "&apos;")
+            };
+            let t = esc(&title);
+            let b = esc(&body);
+            let ps = format!(
+                "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; \
+                 [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null; \
+                 $xml = New-Object Windows.Data.Xml.Dom.XmlDocument; \
+                 $xml.LoadXml('<toast><visual><binding template=\"ToastGeneric\"><text>{t}</text><text>{b}</text></binding></visual></toast>'); \
+                 $toast = [Windows.UI.Notifications.ToastNotification]::new($xml); \
+                 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Zivar Browser').Show($toast)"
+            );
+            let _ = std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
+                .creation_flags(0x0800_0000)
+                .status();
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+            let script = format!(
+                "display notification \"{}\" with title \"{}\"",
+                esc(&body),
+                esc(&title)
+            );
+            let _ = std::process::Command::new("osascript")
+                .args(["-e", &script])
+                .status();
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let _ = std::process::Command::new("notify-send")
+                .args([title.as_str(), body.as_str()])
+                .status();
+        }
     });
 }
 
@@ -2576,6 +2794,9 @@ fn sync_chrome_ui(
         history: &data.history,
         downloads,
         download_queue: &extra.download_queue,
+        downloads_wait: extra.downloads_wait,
+        after_downloads: extra.after_downloads,
+        networks_supported: networks::are_supported(),
         download_capture: cfg!(target_os = "windows"),
         settings: &data.settings,
         userscripts: &data.userscripts,
@@ -2637,7 +2858,10 @@ fn main() -> wry::Result<()> {
         return Ok(());
     }
     #[cfg(target_os = "windows")]
-    connection::wait_for_earlier();
+    {
+        connection::wait_for_earlier();
+        background::take_over();
+    }
     update::clean_up();
     std::thread::spawn(video_tools::clean_up);
     let mut data = storage::load_data();
@@ -2766,6 +2990,19 @@ fn main() -> wry::Result<()> {
     let mut window_fullscreen = false;
     let mut quit_warning_shown = false;
     let mut video_ask: Option<VideoAsk> = None;
+    let mut grab: Option<Grab> = None;
+    // The countdown to what the person chose for the end of all downloads.
+    let mut countdown: Option<(u32, system::AfterAll)> = None;
+    let mut next_countdown = 0;
+    #[cfg(target_os = "windows")]
+    let mut background: Option<background::Background> = None;
+    #[cfg(target_os = "windows")]
+    let mut last_copied = String::new();
+    // The window is closed, but downloads go on.
+    #[cfg(target_os = "windows")]
+    let mut stays_behind = false;
+    #[cfg(target_os = "windows")]
+    let mut is_behind = false;
     let mut last_find = String::new();
     let mut dev_logs: Vec<DevLogEntry> = Vec::new();
     let mut extra_ui = ExtraUiState {
@@ -2910,6 +3147,8 @@ fn main() -> wry::Result<()> {
         &viewport_preset,
         blocked_count,
     );
+
+    let _ = proxy.send_event(UserEvent::GoOnWithDownloads);
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -3256,11 +3495,15 @@ fn main() -> wry::Result<()> {
                     } else if video_tools::find().is_some() {
                         ask.stopper = video::Stopper::default();
                         ask.show(&chrome_webview, VideoStep::Looking);
+                        if let Some(list) = video::playlist_of(&ask.asked.page).filter(|_| ask.wants_list) {
+                            with_logins!(ask.jar.clone(), ask.incognito, vec![list], Wish::Playlist(ask.id));
+                            return;
+                        }
                         with_logins!(ask.jar.clone(), ask.incognito, addresses, Wish::Video(ask.id));
                     } else if video_tools::can_install() {
                         ask.show(&chrome_webview, VideoStep::Tools { megabytes: video_tools::DOWNLOAD_MB });
                     } else {
-                        ask.show(&chrome_webview, VideoStep::Failed { message: "Zivar needs yt-dlp and FFmpeg for this. Install both with the package manager of your system, then try again" });
+                        ask.show(&chrome_webview, VideoStep::Failed { message: "This video needs additional tools. The page About Zivar shows which ones to install" });
                     }
                 }
             };
@@ -3273,7 +3516,8 @@ fn main() -> wry::Result<()> {
                 }
                 let id = next_download_id.fetch_add(1, Ordering::Relaxed);
                 let src = asked.src.clone();
-                let ask = VideoAsk { id, asked, jar, incognito, logins: Vec::new(), found: None, stopper: Default::default() };
+                let wants_list = video::is_only_playlist(&asked.page);
+                let ask = VideoAsk { id, asked, jar, incognito, logins: Vec::new(), found: None, wants_list, list: None, stopper: Default::default() };
                 if src.is_empty() {
                     video_ask = Some(ask);
                     look_for_video!();
@@ -3312,26 +3556,59 @@ fn main() -> wry::Result<()> {
                 save_downloads!();
             };
         }
+        // Pauses all downloads before Zivar closes. With `goes_on` they start again by themselves
+        // the next time.
+        macro_rules! rest_downloads {
+            ($goes_on:expr) => {
+                for item in downloads.iter_mut().filter(|d| d.own && downloads::is_unfinished(&d.state)) {
+                    item.goes_on = $goes_on && is_busy(item) || is_undecided(item);
+                    if item.state != downloads::ASKING {
+                        item.state = downloads::PAUSED.to_string();
+                    }
+                }
+                engine.rest();
+                save_downloads!();
+            };
+        }
         macro_rules! quit {
             () => {
-                let is_running = |d: &&storage::DownloadItem| matches!(d.state.as_str(), downloads::ACTIVE | downloads::QUEUED);
+                #[cfg(target_os = "windows")]
+                let (goes_on, may_stay) = (restarting, data.settings.downloads.keep_going && !restarting);
+                #[cfg(not(target_os = "windows"))]
+                let (goes_on, may_stay) = (false, false);
+                let stays = |d: &storage::DownloadItem| may_stay && d.own && !d.incognito && is_busy(d) && d.state != downloads::ASKING;
+                let is_running = |d: &&storage::DownloadItem| matches!(d.state.as_str(), downloads::ACTIVE | downloads::QUEUED) && !stays(d) && !is_undecided(d);
                 if downloads.iter().any(|d| is_running(&d)) && !quit_warning_shown {
                     quit_warning_shown = true;
                     let will_go_on = downloads.iter().filter(is_running).all(|d| d.own && !d.incognito);
                     toast(&chrome_webview, if will_go_on {
                         "Downloads are still running. Close again to pause them and quit."
                     } else {
-                        "Downloads are still running. Close again to stop them and quit."
+                        "Some downloads need this window. Close again to stop them and quit."
                     });
                 } else {
                     window.set_visible(false);
-                    engine.rest();
-                    for item in downloads.iter_mut().filter(|d| d.own && downloads::is_unfinished(&d.state)) {
-                        if item.state != downloads::ASKING {
-                            item.state = downloads::PAUSED.to_string();
-                        }
+                    #[cfg(target_os = "windows")]
+                    {
+                        stays_behind = downloads.iter().any(stays);
                     }
-                    save_downloads!();
+                    if downloads.iter().any(stays) {
+                        for item in downloads.iter_mut() {
+                            item.goes_on = stays(item) || is_undecided(item);
+                            if item.own && downloads::is_unfinished(&item.state) && (item.incognito || item.state == downloads::ASKING) {
+                                engine.cancel(item.id);
+                            } else if !item.own && downloads::is_unfinished(&item.state) {
+                                item.state = downloads::FAILED.to_string();
+                            }
+                        }
+                        downloads.retain(|d| !d.incognito && d.state != downloads::ASKING);
+                        save_downloads!();
+                    } else {
+                        rest_downloads!(goes_on || data.settings.downloads.schedule.on);
+                    }
+                    if let Some(grab) = &grab {
+                        grab.stop.stop();
+                    }
                     data.session = session_tabs(&tabs, &tab_order, active_tab, &extra_ui.tab_groups);
                     storage::save_data(&data);
                     #[cfg(target_os = "windows")]
@@ -3346,8 +3623,9 @@ fn main() -> wry::Result<()> {
                             tabs.values().filter(|t| t.notifying_until.is_some()),
                         );
                         quitting = true;
-                        if !update::finish_after_exit(restarting) && restarting {
-                            connection::reopen_after_exit();
+                        // An update waits until the downloads are over as well.
+                        if !stays_behind && !update::finish_after_exit(restarting) && restarting {
+                            connection::reopen_after_exit(true);
                         }
                     }
                     #[cfg(not(target_os = "windows"))]
@@ -3356,6 +3634,191 @@ fn main() -> wry::Result<()> {
                     }
                 }
             };
+        }
+        // Lets downloads run or wait, as the schedule says.
+        macro_rules! follow_schedule {
+            () => {
+                let waits = !data.settings.downloads.schedule.is_open(system::local_time());
+                if waits != extra_ui.downloads_wait {
+                    extra_ui.downloads_wait = waits;
+                    engine.set_open(!waits);
+                }
+            };
+        }
+        // Tells that a download was added, and when it starts if that is not now.
+        macro_rules! tell_added {
+            ($what:expr) => {
+                if extra_ui.downloads_wait {
+                    toast(&chrome_webview, &format!("{} waits until {}", $what, data.settings.downloads.schedule.from));
+                } else {
+                    toast(&chrome_webview, &format!("Downloading {}", $what));
+                }
+            };
+        }
+        // Begins what the person chose for the end of all downloads, once a download is over.
+        macro_rules! follow_downloads {
+            ($is_over:expr) => {
+                let is_busy = downloads.iter().any(is_busy);
+                if is_busy && countdown.take().is_some() {
+                    let _ = chrome_webview.evaluate_script("window.onAfterDownloads(null);");
+                } else if $is_over && !is_busy && countdown.is_none() {
+                    match std::mem::take(&mut extra_ui.after_downloads) {
+                        system::AfterAll::Nothing => {}
+                        system::AfterAll::Quit => {
+                            quit_warning_shown = true;
+                            quit!();
+                        }
+                        action => {
+                            next_countdown += 1;
+                            countdown = Some((next_countdown, action));
+                            let (proxy, number) = (proxy.clone(), next_countdown);
+                            std::thread::spawn(move || {
+                                std::thread::sleep(COUNTDOWN);
+                                let _ = proxy.send_event(UserEvent::AfterDownloads(number));
+                            });
+                            let card = serde_json::json!({ "action": action, "seconds": COUNTDOWN.as_secs() });
+                            let _ = chrome_webview.evaluate_script(&format!("window.onAfterDownloads({card});"));
+                            if !window.is_focused() {
+                                window.request_user_attention(Some(UserAttentionType::Critical));
+                            }
+                        }
+                    }
+                }
+            };
+        }
+        macro_rules! run_after_downloads {
+            () => {
+                if let Some((_, action)) = countdown.take() {
+                    let _ = chrome_webview.evaluate_script("window.onAfterDownloads(null);");
+                    if action.run().is_err() {
+                        toast(&chrome_webview, "Your system did not allow this");
+                    } else if action == system::AfterAll::ShutDown {
+                        quit_warning_shown = true;
+                        quit!();
+                    }
+                }
+            };
+        }
+        #[cfg(target_os = "windows")]
+        macro_rules! background {
+            () => {{
+                if background.is_none() {
+                    let proxy = proxy.clone();
+                    background = background::Background::new(move |event| {
+                        let _ = proxy.send_event(UserEvent::Background(event));
+                    })
+                    .ok();
+                }
+                background.as_mut()
+            }};
+        }
+        #[cfg(target_os = "windows")]
+        macro_rules! follow_clipboard {
+            () => {
+                let listens = data.settings.downloads.clipboard;
+                if listens || background.is_some() {
+                    if let Some(background) = background!() {
+                        background.listen(listens);
+                    }
+                }
+            };
+        }
+
+        // Without its window, Zivar has nothing to show and only finishes its downloads.
+        #[cfg(target_os = "windows")]
+        if is_behind {
+            use background::BackgroundEvent;
+
+            let Event::UserEvent(event) = event else { return };
+            let mut is_over = false;
+            match event {
+                UserEvent::Engine(download_engine::Event::Progress { id, received, total, .. }) => {
+                    if let Some(item) = downloads.iter_mut().find(|d| d.id == id) {
+                        item.received = received;
+                        item.total = total.unwrap_or(item.total);
+                    }
+                }
+                UserEvent::Engine(download_engine::Event::Changed(report)) => {
+                    let Some(item) = downloads.iter_mut().find(|d| d.id == report.id) else { return };
+                    let before = (item.state.clone(), item.needs_confirm);
+                    take_report(item, *report);
+                    if (item.state.as_str(), item.needs_confirm) == (before.0.as_str(), before.1) {
+                        return;
+                    }
+                    let news = match item.state.as_str() {
+                        downloads::DONE => "Downloaded",
+                        _ if item.needs_confirm => "Open Zivar to keep or discard this file",
+                        downloads::FAILED => "Download failed",
+                        _ => "",
+                    };
+                    is_over = !news.is_empty();
+                    if is_over && data.settings.downloads.notify && data.settings.notifications_enabled {
+                        notify(news.to_string(), item.filename.clone());
+                    }
+                    save_downloads!();
+                }
+                UserEvent::MemoryTick => {
+                    follow_schedule!();
+                }
+                UserEvent::AfterDownloads(number) => {
+                    if let Some((_, action)) = countdown.take_if(|(running, _)| *running == number) {
+                        let _ = action.run();
+                    }
+                }
+                UserEvent::Background(BackgroundEvent::MessageClicked) => countdown = None,
+                UserEvent::Background(BackgroundEvent::Open) => {
+                    rest_downloads!(true);
+                    if !update::finish_after_exit(true) {
+                        connection::reopen_after_exit(false);
+                    }
+                    background = None;
+                    *control_flow = ControlFlow::Exit;
+                    return;
+                }
+                UserEvent::Background(event @ (BackgroundEvent::HandOver | BackgroundEvent::Quit)) => {
+                    rest_downloads!(event == BackgroundEvent::HandOver);
+                    if event == BackgroundEvent::Quit {
+                        update::finish_after_exit(false);
+                    }
+                    background = None;
+                    *control_flow = ControlFlow::Exit;
+                    return;
+                }
+                _ => return,
+            }
+            let is_busy = downloads.iter().any(is_busy);
+            if is_over && !is_busy && countdown.is_none() {
+                let action = std::mem::take(&mut extra_ui.after_downloads);
+                let text = match action {
+                    system::AfterAll::Sleep => "The computer goes to sleep in a minute. Click here to stop that.",
+                    system::AfterAll::ShutDown => "The computer shuts down in a minute. Click here to stop that.",
+                    system::AfterAll::Nothing | system::AfterAll::Quit => "",
+                };
+                if !text.is_empty() {
+                    next_countdown += 1;
+                    countdown = Some((next_countdown, action));
+                    let (proxy, number) = (proxy.clone(), next_countdown);
+                    std::thread::spawn(move || {
+                        std::thread::sleep(COUNTDOWN);
+                        let _ = proxy.send_event(UserEvent::AfterDownloads(number));
+                    });
+                    if let Some(background) = &background {
+                        background.say("All downloads are over", text);
+                    }
+                }
+            }
+            if !is_busy && countdown.is_none() {
+                // The last message still has to get to the screen.
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                rest_downloads!(true);
+                update::finish_after_exit(false);
+                background = None;
+                *control_flow = ControlFlow::Exit;
+            } else if let Some(background) = &background {
+                let waits = extra_ui.downloads_wait.then_some(data.settings.downloads.schedule.from.as_str());
+                background.set_tip(&background_tip(&downloads, waits));
+            }
+            return;
         }
 
         match event {
@@ -3609,51 +4072,7 @@ fn main() -> wry::Result<()> {
                                 "if(window.onToast) window.onToast({msg_json});"
                             ));
                         }
-                        std::thread::spawn(move || {
-                            #[cfg(target_os = "windows")]
-                            {
-                                use std::os::windows::process::CommandExt;
-                                let esc = |s: &str| {
-                                    s.replace('&', "&amp;")
-                                        .replace('<', "&lt;")
-                                        .replace('>', "&gt;")
-                                        .replace('"', "&quot;")
-                                        .replace('\'', "&apos;")
-                                };
-                                let t = esc(&title);
-                                let b = esc(&body);
-                                let ps = format!(
-                                    "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; \
-                                     [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null; \
-                                     $xml = New-Object Windows.Data.Xml.Dom.XmlDocument; \
-                                     $xml.LoadXml('<toast><visual><binding template=\"ToastGeneric\"><text>{t}</text><text>{b}</text></binding></visual></toast>'); \
-                                     $toast = [Windows.UI.Notifications.ToastNotification]::new($xml); \
-                                     [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Zivar Browser').Show($toast)"
-                                );
-                                let _ = std::process::Command::new("powershell.exe")
-                                    .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
-                                    .creation_flags(0x0800_0000)
-                                    .status();
-                            }
-                            #[cfg(target_os = "macos")]
-                            {
-                                let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
-                                let script = format!(
-                                    "display notification \"{}\" with title \"{}\"",
-                                    esc(&body),
-                                    esc(&title)
-                                );
-                                let _ = std::process::Command::new("osascript")
-                                    .args(["-e", &script])
-                                    .status();
-                            }
-                            #[cfg(target_os = "linux")]
-                            {
-                                let _ = std::process::Command::new("notify-send")
-                                    .args([title.as_str(), body.as_str()])
-                                    .status();
-                            }
-                        });
+                        notify(title, body);
                     }
                 }
                 UserEvent::AudioSpectrum(tab_id, bins) => {
@@ -3830,6 +4249,7 @@ fn main() -> wry::Result<()> {
                         }
                         save_downloads!();
                         drop_downloading_tabs!();
+                        follow_downloads!(matches!(state, downloads::DONE | downloads::FAILED));
                         sync!();
                     }
                     DownloadEvent::Offered(offer) => {
@@ -3865,7 +4285,7 @@ fn main() -> wry::Result<()> {
                         if let Some(found) = found {
                             let offer = *offer;
                             quit_warning_shown = false;
-                            let ask = data.settings.downloads.ask;
+                            let ask = data.settings.downloads.ask || offer.must_ask;
                             let tab = tabs.get(&offer.tab_id).or(downloading_tabs.iter().find(|t| t.id == offer.tab_id));
                             let (jar, incognito) = offer.owner.clone().unwrap_or_else(|| {
                                 (tab.and_then(|t| t.jar.clone()), tab.is_some_and(|t| t.incognito))
@@ -3895,9 +4315,10 @@ fn main() -> wry::Result<()> {
                                 total: found.total,
                                 resumable: found.resumable,
                                 video: None,
+                                folder: String::new(),
                             };
                             if !ask {
-                                toast(&chrome_webview, &format!("Downloading {}", item.filename));
+                                tell_added!(item.filename);
                             } else if !window.is_focused() {
                                 window.request_user_attention(Some(UserAttentionType::Informational));
                             }
@@ -3946,10 +4367,10 @@ fn main() -> wry::Result<()> {
                                     });
                                 }
                             }
-                            Wish::Add { urls, jar, page, incognito, now } => {
+                            Wish::Add { links, jar, incognito, now } => {
                                 quit_warning_shown = false;
                                 let mut added = Vec::new();
-                                for (url, login) in urls.into_iter().zip(logins) {
+                                for ((url, page), login) in links.into_iter().zip(logins) {
                                     if engine.with_address(&url).is_some() {
                                         continue;
                                     }
@@ -3970,18 +4391,21 @@ fn main() -> wry::Result<()> {
                                     });
                                     let new = download_engine::New {
                                         url,
-                                        page: page.clone(),
+                                        page,
                                         name: None,
                                         dir: storage::downloads_dir(),
                                         private: incognito,
                                         total: None,
                                         resumable: false,
                                         video: None,
+                                        folder: String::new(),
                                     };
                                     added.push((id, new, login));
                                 }
                                 if added.is_empty() {
                                     toast(&chrome_webview, "Already in the list");
+                                } else if now && extra_ui.downloads_wait {
+                                    tell_added!(if added.len() == 1 { downloads[0].filename.clone() } else { format!("{} files: the download", added.len()) });
                                 }
                                 for (id, new, login) in added {
                                     let begin = if now { download_engine::Begin::Now } else { download_engine::Begin::Later };
@@ -3992,9 +4416,105 @@ fn main() -> wry::Result<()> {
                                 save_downloads!();
                                 sync!();
                             }
+                            Wish::Playlist(id) => {
+                                if let Some(ask) = video_ask.as_mut().filter(|ask| ask.id == id)
+                                    && let (Some(tools), Some(address)) = (video_tools::find(), video::playlist_of(&ask.asked.page))
+                                {
+                                    ask.logins = logins;
+                                    let (login, private) = (ask.logins.first().cloned().unwrap_or_default(), ask.incognito);
+                                    let (stopper, proxy) = (ask.stopper.clone(), proxy.clone());
+                                    std::thread::spawn(move || {
+                                        let found = video::look_up_playlist(&tools, &address, &login, private, &stopper);
+                                        let _ = proxy.send_event(UserEvent::PlaylistFound { ask: id, found });
+                                    });
+                                }
+                            }
+                            Wish::Copied { url, jar } => {
+                                let (proxy, login) = (proxy.clone(), logins.pop().unwrap_or_default());
+                                let id = next_download_id.fetch_add(1, Ordering::Relaxed);
+                                engine.look_up(url.clone(), String::new(), login.clone(), move |found| {
+                                    // A page about the file is not the file.
+                                    let Some(found) = found.ok().filter(|found| !found.mime.starts_with("text/html")) else { return };
+                                    let offer = downloads::Offer {
+                                        id,
+                                        tab_id: 0,
+                                        filename: found.file_name(),
+                                        url,
+                                        page: String::new(),
+                                        total: found.total.unwrap_or(0),
+                                        login,
+                                        owner: Some((jar, false)),
+                                        must_ask: true,
+                                    };
+                                    let _ = proxy.send_event(UserEvent::Download(DownloadEvent::LookedUp(Box::new(offer), Ok(found))));
+                                });
+                            }
+                            Wish::Grab(id, order) => {
+                                if let Some(grab) = grab.as_ref().filter(|grab| grab.id == id) {
+                                    let (stop, proxy) = (grab.stop.clone(), proxy.clone());
+                                    let mut reader = download_engine::PageReader::new(logins.pop().unwrap_or_default());
+                                    reader.stop = stop.clone();
+                                    std::thread::spawn(move || {
+                                        let result = grabber::grab(&reader, &order, |step| {
+                                            proxy.send_event(UserEvent::GrabStep(id, step)).is_ok() && !stop.is_stopped()
+                                        });
+                                        let _ = proxy.send_event(UserEvent::GrabDone(id, result));
+                                    });
+                                }
+                            }
                         }
                     }
                 },
+                UserEvent::GrabStep(id, step) => {
+                    if let Some(grab) = grab.as_mut().filter(|grab| grab.id == id) {
+                        if let Ok(json) = serde_json::to_string(&step) {
+                            let _ = chrome_webview.evaluate_script(&format!("window.onGrabStep({json});"));
+                        }
+                        grab.links.extend(step.links);
+                    }
+                }
+                UserEvent::GrabDone(id, result) => {
+                    if grab.as_ref().is_some_and(|grab| grab.id == id) {
+                        let problem = serde_json::json!(result.err());
+                        let _ = chrome_webview.evaluate_script(&format!("window.onGrabDone({problem});"));
+                    }
+                }
+                UserEvent::GoOnWithDownloads => {
+                    follow_schedule!();
+                    #[cfg(target_os = "windows")]
+                    follow_clipboard!();
+                    // The oldest goes first, as it did before.
+                    for item in downloads.iter_mut().rev() {
+                        if std::mem::take(&mut item.goes_on) && item.own && item.state == downloads::PAUSED {
+                            resume_download!(item);
+                        }
+                    }
+                }
+                UserEvent::AfterDownloads(number) => {
+                    if countdown.is_some_and(|(running, _)| running == number) {
+                        run_after_downloads!();
+                    }
+                }
+                #[cfg(target_os = "windows")]
+                UserEvent::Background(event) => {
+                    let background::BackgroundEvent::Copied(text) = event else { return };
+                    let link = text.trim();
+                    let is_link = Url::parse(link).is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.has_host());
+                    let is_known = link == last_copied || downloads.iter().any(|d| d.url == link) || tabs.values().any(|t| t.url == link);
+                    if !is_link || link.contains(char::is_whitespace) || is_known || quitting {
+                        return;
+                    }
+                    last_copied = link.to_string();
+                    let (url, jar) = (last_copied.clone(), data.jar(None, &active_workspace));
+                    if video::is_video_page(&url) {
+                        ask_for_video!(video::Asked { page: url, ..Default::default() }, jar, false);
+                        if !window.is_focused() {
+                            window.request_user_attention(Some(UserAttentionType::Informational));
+                        }
+                    } else if data.settings.downloads.has_type(&download_rules::name_from_url(&url)) {
+                        with_logins!(jar.clone(), false, vec![url.clone()], Wish::Copied { url, jar });
+                    }
+                }
                 UserEvent::VideoAsked(tab, asked) => {
                     if let Some(tab) = tabs.get(&tab) {
                         ask_for_video!(asked, tab.jar.clone(), tab.incognito);
@@ -4020,6 +4540,7 @@ fn main() -> wry::Result<()> {
                                         total: found.total.unwrap_or(0),
                                         login,
                                         owner: Some((ask.jar.clone(), ask.incognito)),
+                                        must_ask: false,
                                     };
                                     let _ = proxy.send_event(UserEvent::Download(DownloadEvent::LookedUp(Box::new(offer), Ok(found))));
                                 }
@@ -4039,18 +4560,39 @@ fn main() -> wry::Result<()> {
                             Ok(found) => {
                                 ask.found = Some(found);
                                 let Some(found) = &ask.found else { return };
-                                ask.show(&chrome_webview, VideoStep::Choose { name: &found.title, choices: &found.choices });
+                                ask.show(&chrome_webview, VideoStep::Choose {
+                                    name: &found.title,
+                                    choices: &found.choices,
+                                    subtitles: &found.subtitles,
+                                    in_playlist: video::playlist_of(&ask.asked.page).is_some(),
+                                });
                             }
                             Err(message) => ask.show(&chrome_webview, VideoStep::Failed { message: &message }),
                         }
                     }
                 }
+                UserEvent::PlaylistFound { ask: id, found } => {
+                    if let Some(ask) = video_ask.as_mut().filter(|ask| ask.id == id && !ask.stopper.is_stopped()) {
+                        match found {
+                            Ok(list) => {
+                                ask.show(&chrome_webview, VideoStep::List { name: &list.title, videos: &list.videos, choices: &video::usual_choices() });
+                                ask.list = Some(list);
+                            }
+                            Err(message) => ask.show(&chrome_webview, VideoStep::Failed { message: &message }),
+                        }
+                    }
+                }
+                UserEvent::ToolsRemoved(result) => {
+                    tell_tools(&chrome_webview, None, result.err());
+                }
                 UserEvent::VideoToolsProgress { ask: id, percent } => {
+                    tell_tools(&chrome_webview, Some(percent), None);
                     if let Some(ask) = video_ask.as_ref().filter(|ask| ask.id == id) {
                         ask.show(&chrome_webview, VideoStep::Installing { percent });
                     }
                 }
                 UserEvent::VideoToolsReady { ask: id, result } => {
+                    tell_tools(&chrome_webview, None, result.as_ref().err().cloned());
                     if let Some(ask) = video_ask.as_ref().filter(|ask| ask.id == id) {
                         match result {
                             Ok(()) => {
@@ -4061,13 +4603,14 @@ fn main() -> wry::Result<()> {
                     }
                 }
                 UserEvent::Engine(event) => match event {
-                    download_engine::Event::Progress { id, received, total, speed, connections } => {
+                    download_engine::Event::Progress { id, received, total, speed, connections, networks } => {
                         if let Some(item) = downloads.iter_mut().find(|d| d.id == id) {
                             item.received = received;
                             item.total = total.unwrap_or(item.total);
                             let total = item.total;
+                            let networks = serde_json::to_string(&*networks).unwrap_or_default();
                             let _ = chrome_webview.evaluate_script(&format!(
-                                "if(window.onDownloadProgress) window.onDownloadProgress({id},{received},{speed},{connections},{total});"
+                                "if(window.onDownloadProgress) window.onDownloadProgress({id},{received},{speed},{connections},{total},{networks});"
                             ));
                         }
                     }
@@ -4078,24 +4621,14 @@ fn main() -> wry::Result<()> {
                         // Removed downloads report once more that they are canceled.
                         if let Some(item) = downloads.iter_mut().find(|d| d.id == report.id) {
                             let before = item.clone();
-                            item.state = report.state.to_string();
-                            item.kind = download_rules::kind_of(&report.filename).to_string();
-                            item.filename = report.filename;
-                            item.path = report.path;
-                            item.url = report.url;
-                            item.received = report.received;
-                            item.total = report.total.unwrap_or(if report.state == downloads::DONE { report.received } else { 0 });
-                            item.resumable = report.resumable;
-                            item.needs_confirm = report.needs_confirm;
-                            item.awaits_link = report.awaits_link;
-                            item.error = report.error;
-                            item.own = !matches!(report.state, downloads::DONE | downloads::CANCELED);
+                            take_report(item, *report);
                             let after = item.clone();
                             if after.state == downloads::CANCELED && before.state == downloads::ASKING {
                                 downloads.retain(|d| d.id != after.id);
                             }
                             if after.needs_confirm && !before.needs_confirm {
                                 send!(IpcCommand::OpenPage { page: "downloads".to_string() });
+                                follow_downloads!(true);
                             }
                             if after.state != before.state {
                                 let news = match after.state.as_str() {
@@ -4112,6 +4645,7 @@ fn main() -> wry::Result<()> {
                                     }
                                 }
                                 save_downloads!();
+                                follow_downloads!(!news.is_empty());
                             }
                             if after != before || queue_changed {
                                 sync!();
@@ -4154,7 +4688,31 @@ fn main() -> wry::Result<()> {
                 #[cfg(target_os = "windows")]
                 UserEvent::PushClosing => {
                     if push.is_closed() && quitting {
-                        *control_flow = ControlFlow::Exit;
+                        // They may have been finished in the meantime.
+                        if stays_behind && downloads.iter().any(is_busy) && background!().is_some() {
+                            is_behind = true;
+                            network_monitor = None;
+                            api_client = None;
+                            tabs.clear();
+                            // All of WebView2 closes with its last webview.
+                            let _ = unsafe { chrome_webview.controller().Close() };
+                            if let Some(background) = &mut background {
+                                background.listen(false);
+                                let waits = extra_ui.downloads_wait.then_some(data.settings.downloads.schedule.from.as_str());
+                                background.show_icon(&background_tip(&downloads, waits));
+                                if !data.settings.background_told {
+                                    data.settings.background_told = true;
+                                    storage::save_data(&data);
+                                    background.say("Zivar goes on with your downloads", "It closes by itself when they are over. Click the icon to open the window again.");
+                                }
+                            }
+                        } else {
+                            if stays_behind {
+                                rest_downloads!(true);
+                                update::finish_after_exit(false);
+                            }
+                            *control_flow = ControlFlow::Exit;
+                        }
                     }
                 }
                 #[cfg(target_os = "windows")]
@@ -4267,9 +4825,11 @@ fn main() -> wry::Result<()> {
                     #[cfg(target_os = "windows")]
                     deliver_push!();
                     engine.forget_late_links();
+                    let waited = extra_ui.downloads_wait;
+                    follow_schedule!();
                     let newly_blocked = adblock::take_blocked_requests();
                     blocked_count += newly_blocked;
-                    let mut changed = newly_blocked > 0;
+                    let mut changed = newly_blocked > 0 || extra_ui.downloads_wait != waited;
                     // Keeps the session for Ctrl+Shift+T even if Zivar or the computer crashes.
                     let session = session_tabs(&tabs, &tab_order, active_tab, &extra_ui.tab_groups);
                     if session != data.session {
@@ -5229,7 +5789,8 @@ fn main() -> wry::Result<()> {
                     IpcCommand::AddDownloads { links, now } => match download_engine::read_links(&links, MAX_LINKS) {
                         Ok(urls) => {
                             let jar = data.jar(None, &active_workspace);
-                            let wish = Wish::Add { urls: urls.clone(), jar: jar.clone(), page: String::new(), incognito: false, now };
+                            let links = urls.iter().map(|url| (url.clone(), String::new())).collect();
+                            let wish = Wish::Add { links, jar: jar.clone(), incognito: false, now };
                             with_logins!(jar, false, urls, wish);
                             let _ = chrome_webview.evaluate_script("window.onDownloadsAdded(\"\");");
                         }
@@ -5266,8 +5827,8 @@ fn main() -> wry::Result<()> {
                                 return;
                             }
                             downloads.retain(|d| d.id != id);
-                            let urls = vec![item.url];
-                            let wish = Wish::Add { urls: urls.clone(), jar: item.jar.clone(), page: item.page, incognito: item.incognito, now: true };
+                            let urls = vec![item.url.clone()];
+                            let wish = Wish::Add { links: vec![(item.url, item.page)], jar: item.jar.clone(), incognito: item.incognito, now: true };
                             with_logins!(item.jar, item.incognito, urls, wish);
                         }
                     }
@@ -5297,6 +5858,51 @@ fn main() -> wry::Result<()> {
                             engine.check_sum(id, (&item.path).into(), &like);
                         }
                     }
+                    IpcCommand::StartDownload { id } => engine.start_anyway(id),
+                    IpcCommand::SetAfterDownloads { action } => {
+                        extra_ui.after_downloads = action;
+                        sync!();
+                    }
+                    IpcCommand::AnswerAfterDownloads { now } => {
+                        if now {
+                            run_after_downloads!();
+                        } else if countdown.take().is_some() {
+                            let _ = chrome_webview.evaluate_script("window.onAfterDownloads(null);");
+                        }
+                    }
+                    IpcCommand::ListNetworks => {
+                        if let Ok(json) = serde_json::to_string(&networks::list()) {
+                            let _ = chrome_webview.evaluate_script(&format!("window.onNetworks({json});"));
+                        }
+                    }
+                    IpcCommand::GrabSite { mut order } => {
+                        if let Some(earlier) = grab.take() {
+                            earlier.stop.stop();
+                        }
+                        let address = order.address.trim();
+                        if !address.contains("://") {
+                            let scheme = if is_local_address(address) { "http" } else { "https" };
+                            order.address = format!("{scheme}://{address}");
+                        }
+                        let id = next_download_id.fetch_add(1, Ordering::Relaxed);
+                        let jar = data.jar(None, &active_workspace);
+                        grab = Some(Grab { id, jar: jar.clone(), links: Vec::new(), stop: Default::default() });
+                        with_logins!(jar, false, vec![order.address.clone()], Wish::Grab(id, order));
+                    }
+                    IpcCommand::StopGrab => {
+                        if let Some(grab) = &grab {
+                            grab.stop.stop();
+                        }
+                    }
+                    IpcCommand::AddGrabbed { picked, now } => {
+                        if let Some(grab) = &grab {
+                            let links: Vec<_> = picked.iter().filter_map(|&at| grab.links.get(at)).map(|link| (link.address.clone(), link.page.clone())).collect();
+                            let urls: Vec<_> = links.iter().map(|(url, _)| url.clone()).collect();
+                            if !urls.is_empty() {
+                                with_logins!(grab.jar.clone(), false, urls, Wish::Add { links, jar: grab.jar.clone(), incognito: false, now });
+                            }
+                        }
+                    }
                     IpcCommand::DownloadVideo => {
                         if let Some(tab) = tabs.get(&active_tab) {
                             let asked = video::Asked { page: tab.url.clone(), title: tab.title.clone(), ..Default::default() };
@@ -5314,50 +5920,31 @@ fn main() -> wry::Result<()> {
                                 }
                                 VideoAnswer::Install => {
                                     ask.show(&chrome_webview, VideoStep::Installing { percent: 0 });
-                                    let proxy = proxy.clone();
-                                    std::thread::spawn(move || {
-                                        let result = video_tools::install(&|percent| {
-                                            let _ = proxy.send_event(UserEvent::VideoToolsProgress { ask: id, percent });
-                                        });
-                                        let _ = proxy.send_event(UserEvent::VideoToolsReady { ask: id, result: result.map(drop) });
-                                    });
+                                    install_tools(&proxy, id);
                                 }
-                                VideoAnswer::Download { name, choice, now } => {
+                                VideoAnswer::Playlist => {
+                                    ask.wants_list = true;
+                                    look_for_video!();
+                                }
+                                VideoAnswer::Download { name, choice, subtitles, now } => {
                                     let picked = ask.found.take().and_then(|found| Some((found.choices.get(choice)?.clone(), found)));
                                     if let Some((choice, found)) = picked {
                                         quit_warning_shown = false;
                                         let at = ask.asked.addresses().iter().position(|address| *address == found.address);
                                         let login = at.and_then(|at| ask.logins.get(at)).cloned().unwrap_or_default();
                                         let name = if name.trim().is_empty() { found.title } else { name };
-                                        let filename = download_rules::safe_name(&format!("{}.{}", name.trim(), choice.extension()));
-                                        let item = storage::DownloadItem {
-                                            id,
-                                            kind: download_rules::kind_of(&filename).to_string(),
-                                            filename: filename.clone(),
-                                            url: found.address.clone(),
-                                            state: if now { downloads::QUEUED } else { downloads::PAUSED }.to_string(),
-                                            total: choice.size,
-                                            page: ask.asked.page.clone(),
-                                            jar: ask.jar.clone(),
-                                            own: true,
-                                            resumable: true,
-                                            video: true,
-                                            added: storage::now_secs(),
-                                            incognito: ask.incognito,
-                                            ..Default::default()
+                                        let subtitles: Vec<_> = subtitles.iter().filter_map(|&at| found.subtitles.get(at)).collect();
+                                        let plan = video::Plan {
+                                            choice,
+                                            signs_in: found.signs_in,
+                                            automatic_subtitles: subtitles.iter().any(|subtitles| subtitles.is_automatic),
+                                            subtitles: subtitles.iter().map(|subtitles| subtitles.code.as_str()).collect::<Vec<_>>().join(","),
+                                            received: 0,
+                                            answer: found.answer,
                                         };
-                                        let new = download_engine::New {
-                                            url: found.address,
-                                            page: item.page.clone(),
-                                            name: Some(filename),
-                                            dir: storage::downloads_dir(),
-                                            private: item.incognito,
-                                            total: Some(choice.size).filter(|&size| size > 0),
-                                            resumable: true,
-                                            video: Some(video::Plan { choice, signs_in: found.signs_in, received: 0, answer: found.answer }),
-                                        };
+                                        let (item, new) = video_download(id, (&name, found.address), ask, (plan, ""), now);
                                         if now {
-                                            toast(&chrome_webview, &format!("Downloading {}", item.filename));
+                                            tell_added!(item.filename);
                                         }
                                         downloads.insert(0, item);
                                         trim_downloads(&mut downloads);
@@ -5371,6 +5958,39 @@ fn main() -> wry::Result<()> {
                                         let _ = tab.webview.focus();
                                     }
                                 }
+                                VideoAnswer::DownloadList { name, picked, choice, subtitles, now } => {
+                                    let choice = video::usual_choices().into_iter().nth(choice);
+                                    if let Some((list, choice)) = ask.list.take().zip(choice) {
+                                        quit_warning_shown = false;
+                                        let login = ask.logins.first().cloned().unwrap_or_default();
+                                        let folder = if name.trim().is_empty() { &list.title } else { name.trim() };
+                                        let width = list.videos.len().to_string().len().max(2);
+                                        let begin = if now { download_engine::Begin::Now } else { download_engine::Begin::Later };
+                                        let mut count = 0;
+                                        for (at, video) in list.videos.iter().enumerate().filter(|(at, _)| picked.contains(at)) {
+                                            if engine.with_address(&video.address).is_some() {
+                                                continue;
+                                            }
+                                            let id = next_download_id.fetch_add(1, Ordering::Relaxed);
+                                            let name = format!("{:0width$} {}", at + 1, video.title);
+                                            let plan = video::plan_for_list(choice.clone(), list.signs_in, subtitles);
+                                            let (item, new) = video_download(id, (&name, video.address.clone()), ask, (plan, folder), now);
+                                            downloads.insert(0, item);
+                                            engine.add(id, new, login.clone(), begin);
+                                            count += 1;
+                                        }
+                                        if count == 0 {
+                                            toast(&chrome_webview, "These videos are already in the list of downloads");
+                                        } else if now {
+                                            tell_added!(if count == 1 { "1 video".to_string() } else { format!("{count} videos") });
+                                        }
+                                        trim_downloads(&mut downloads);
+                                        extra_ui.download_queue = engine.queue();
+                                        save_downloads!();
+                                        sync!();
+                                    }
+                                    close_video_ask!();
+                                }
                             }
                         }
                     }
@@ -5378,6 +5998,9 @@ fn main() -> wry::Result<()> {
                         data.settings.downloads = settings.tidy();
                         download_rules::use_settings(&data.settings.downloads);
                         engine.use_settings(&data.settings.downloads);
+                        follow_schedule!();
+                        #[cfg(target_os = "windows")]
+                        follow_clipboard!();
                         storage::save_data(&data);
                         sync!();
                     }
@@ -6223,6 +6846,19 @@ fn main() -> wry::Result<()> {
                     IpcCommand::ShowPageTab => {
                         if let Some(id) = page_tab(&tabs, active_tab) {
                             send!(IpcCommand::SwitchTab { id });
+                        }
+                    }
+                    IpcCommand::ListTools => tell_tools(&chrome_webview, None, None),
+                    // No question has this number, so only the page about Zivar follows it.
+                    IpcCommand::InstallTools => install_tools(&proxy, 0),
+                    IpcCommand::RemoveTools => {
+                        if downloads.iter().any(|d| d.video && d.state == downloads::ACTIVE) {
+                            tell_tools(&chrome_webview, None, Some("A video is downloading now. Try again when it is over.".into()));
+                        } else {
+                            let proxy = proxy.clone();
+                            std::thread::spawn(move || {
+                                let _ = proxy.send_event(UserEvent::ToolsRemoved(video_tools::remove()));
+                            });
                         }
                     }
                     IpcCommand::UpdateInstall => {

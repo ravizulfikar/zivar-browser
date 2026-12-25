@@ -212,6 +212,7 @@ PANELS.settings = {
           sureButton(null, "Clear data", "Clear and sign out", send("clear_browsing_data")))),
       connectionSettings(),
       downloadSettings(),
+      downloadTimes(),
       group("Performance", null,
         row("Save memory", "Pauses hidden tabs and puts idle ones to sleep after 3 minutes", toggle("Save memory", s.ecoRamMode !== false, send("toggle_eco_ram_mode")))),
       group("Import", null,
@@ -254,6 +255,62 @@ function downloadSettings() {
     takesOver && d.capture && row("Ask before each download", "Shows the name, the size and the website first", flip("Ask before each download", "ask")),
     takesOver && d.capture && stack("File types", "Other files download in the usual way. A star stands for the rest of a name, as in R0*.", types, line(button("Save", saveTypes))),
     takesOver && d.capture && row("Websites to leave out", "Their files always download in the usual way", sites, button("Save", saveSites)));
+}
+
+const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const NETWORK_KINDS = { wifi: "Wi-Fi", mobile: "Mobile network", ethernet: "Cable", other: "Another kind" };
+// The networks of this computer, once Zivar has looked.
+let networkList = null;
+
+window.onNetworks = function (list) {
+  networkList = list;
+  if (isDrawerOpen && currentPanel === "settings") renderDrawer();
+};
+
+function downloadTimes() {
+  const d = appState.settings.downloads;
+  const flip = (label, name) => toggle(label, d[name], () => saveDownloadSettings({ [name]: !d[name] }));
+  const saveSchedule = (change) => saveDownloadSettings({ schedule: { ...d.schedule, ...change } });
+  // It is saved when the person is done with it, because saving draws the page again.
+  const time = (name, label) => {
+    const box = h("input.ua-input.time-box", { type: "time", value: d.schedule[name], "aria-label": label });
+    box.onblur = () => { if (box.value && box.value !== d.schedule[name]) saveSchedule({ [name]: box.value }); };
+    box.onkeydown = (e) => { if (e.key === "Enter") box.blur(); };
+    return box;
+  };
+  const days = h("div.day-picks", { role: "group", "aria-label": "Days" }, DAYS.map((name, day) => {
+    const isOn = d.schedule.days.includes(day);
+    return h("button.pill-btn", { "aria-pressed": String(isOn), disabled: isOn && d.schedule.days.length === 1, onclick: () => saveSchedule({ days: isOn ? d.schedule.days.filter((other) => other !== day) : [...d.schedule.days, day] }) }, name);
+  }));
+  const isNextDay = d.schedule.to <= d.schedule.from;
+  // These need what only Windows offers so far.
+  const onWindows = appState.downloadCapture;
+  if (appState.networksSupported && d.allNetworks && !networkList) sendIpc({ type: "list_networks" });
+  return group("When and how downloads run", null,
+    row("Schedule", "Downloads run only at the times that you choose. The others wait in the queue.", toggle("Schedule", d.schedule.on, () => saveSchedule({ on: !d.schedule.on }))),
+    d.schedule.on && stack(null, null,
+      line("From", time("from", "From"), "to", time("to", "To"), h("span.list-sub", null, isNextDay ? "on the next day" : "")),
+      days),
+    onWindows && row("Go on after the window is closed", "Zivar then stays beside the clock until all downloads are over", flip("Go on after the window is closed", "keepGoing")),
+    onWindows && row("Offer to download copied links", "Asks when you copy a link to a file of the types above or to a YouTube video, in any program", flip("Offer to download copied links", "clipboard")),
+    appState.networksSupported && row("Use all networks", "Gets one file through several networks at once, such as cable and Wi-Fi. It helps when each has its own internet, and goes around a VPN.", flip("Use all networks", "allNetworks")),
+    appState.networksSupported && d.allNetworks && networkPicks(d));
+}
+
+function networkPicks(d) {
+  if (!networkList) return stack(null, null, h("p.set-note", null, "Looking for networks…"));
+  if (!networkList.length) return stack(null, null, h("p.set-note", null, "This computer has no network now."));
+  const isUsed = (network) => d.networks.length ? d.networks.includes(network.name) : !network.isVirtual;
+  const used = networkList.filter(isUsed);
+  const boxes = networkList.map((network) => {
+    const box = h("input", { type: "checkbox", checked: isUsed(network) });
+    box.onchange = () => {
+      const names = networkList.filter((other) => other === network ? box.checked : isUsed(other)).map((other) => other.name);
+      saveDownloadSettings({ networks: names });
+    };
+    return h("label.check-row", null, box, h("span", null, network.name), h("span", null, network.isVirtual ? "Made by a program" : NETWORK_KINDS[network.kind]));
+  });
+  return stack(null, null, h("div.check-list", null, ...boxes), used.length < 2 && h("p.set-note", null, "With one network, downloads run as usual."));
 }
 
 // The DNS services that Zivar offers, by the addresses that src/connection.rs knows them by.
@@ -467,13 +524,16 @@ const downloadsView = {
   open: null,
 };
 
+const AFTER_DOWNLOADS = [["nothing", "Do nothing"], ["quit", "Close Zivar"], ["sleep", "Sleep"], ["shut_down", "Shut down the computer"]];
+const isBusyDownload = (d) => d.state === "active" && !d.needsConfirm || d.state === "queued";
+
 PANELS.downloads = {
   title: "Downloads",
   icon: PAGE_ICONS.downloads,
   search: "Search downloads",
   sections: [["all", "All"], ["unfinished", "Unfinished"], ["done", "Finished"], ...Object.entries(KIND_NAMES)],
   count: (s) => s.downloads.filter((d) => d.state === "active" || d.state === "queued").length,
-  uses: (s) => [s.downloads.map(({ received, ...rest }) => rest), s.downloadQueue],
+  uses: (s) => [s.downloads.map(({ received, ...rest }) => rest), s.downloadQueue, s.downloadsWait, s.afterDownloads, s.settings.downloads.schedule],
   live: (s) => s.downloads.forEach((d) => showDownloadProgress(d)),
   actions() {
     const own = appState.downloads.filter((d) => d.own);
@@ -481,6 +541,15 @@ PANELS.downloads = {
       own.some((d) => d.state === "active" || d.state === "queued") && button("Pause all", () => sendIpc({ type: "pause_downloads" })),
       own.some((d) => d.state === "paused") && button("Resume all", () => sendIpc({ type: "resume_downloads" })),
       appState.downloads.some((d) => !isUnfinished(d) && d.state !== "asking") && button("Clear list", () => sendIpc({ type: "clear_downloads" }), "", { title: "Finished files stay on your computer" }),
+      button("Get files from a website", () => {
+        grabView.isOpen = !grabView.isOpen;
+        if (grabView.isOpen) {
+          const site = appState.tabs.find((t) => t.id === appState.pageTabId);
+          if (!grabView.links.length && site && /^https?:/.test(site.url)) grabView.address = site.url;
+          focusNext = "grab-address";
+        }
+        renderDrawer();
+      }, "", { "aria-expanded": String(grabView.isOpen) }),
       button("Add links", () => {
         downloadsView.isAdding = !downloadsView.isAdding;
         if (downloadsView.isAdding) focusNext = "download-links";
@@ -490,6 +559,12 @@ PANELS.downloads = {
   },
   render(body, query, section) {
     if (downloadsView.isAdding) body.append(addDownloadsForm());
+    if (grabView.isOpen) body.append(grabForm());
+    const { afterDownloads, downloads, downloadsWait } = appState;
+    if (afterDownloads !== "nothing" || downloads.some(isBusyDownload)) {
+      body.append(group(null, null, row("When all downloads are over", "Only this time. You get a minute to stop it.",
+        choice("When all downloads are over", AFTER_DOWNLOADS, afterDownloads, (action) => sendIpc({ type: "set_after_downloads", action })))));
+    }
     const listed = appState.downloads.filter((d) => d.state !== "asking");
     if (!listed.length) {
       body.append(empty("No downloads yet", "Files that you download appear here. With Add links you can also paste addresses."));
@@ -508,7 +583,7 @@ PANELS.downloads = {
     if (waiting.length) {
       const running = others.filter((d) => d.state === "active");
       if (running.length) body.append(group("Now", null, ...running.map(downloadRow)));
-      body.append(group("Waiting", null, ...waiting.map(downloadRow)));
+      body.append(group("Waiting", downloadsWait ? `By your schedule, downloads start at ${appState.settings.downloads.schedule.from}.` : null, ...waiting.map(downloadRow)));
       const rest = others.filter((d) => d.state !== "active");
       if (rest.length) body.append(group("Earlier", null, ...rest.map(downloadRow)));
     } else {
@@ -546,6 +621,109 @@ window.onDownloadsAdded = function (problem) {
   if (el) el.textContent = problem;
 };
 
+// ---- Files from a website ----
+const grabView = {
+  isOpen: false,
+  // What to search, kept here because the page is drawn anew when a download changes.
+  address: "",
+  depth: 1,
+  types: "",
+  isRunning: false,
+  pages: 0,
+  left: 0,
+  problem: "",
+  links: [],
+  // The files that are ticked, by their place in the list, and the kind that is shown.
+  picked: new Set(),
+  kind: "all",
+};
+
+function grabForm() {
+  const v = grabView;
+  const address = field("https://example.com/files", { id: "grab-address", "aria-label": "Address of the website", keep: "grab-address", value: v.address, oninput: (e) => { v.address = e.target.value; }, onEnter: () => search() });
+  const types = field("All kinds of files, or for example: video, pdf, zip", { "aria-label": "Which files", keep: "grab-types", value: v.types, oninput: (e) => { v.types = e.target.value; }, onEnter: () => search() });
+  const search = () => {
+    if (!address.value.trim()) return address.focus();
+    Object.assign(v, { address: address.value, types: types.value, isRunning: true, pages: 0, left: 0, problem: "", links: [], picked: new Set(), kind: "all" });
+    sendIpc({ type: "grab_site", order: { address: v.address, depth: Number(v.depth), types: v.types } });
+    renderDrawer();
+  };
+  const close = () => {
+    if (v.isRunning) sendIpc({ type: "stop_grab" });
+    v.isOpen = false;
+    renderDrawer();
+  };
+  const results = h("div.grab-results", { id: "grab-results" });
+  drawGrabResults(results);
+  return group("Get files from a website", "Zivar reads the pages of a website and lists the files that they link to.", stack(null, null,
+    line(address, choice("How far to look", [[0, "Only this page"], [1, "1 click further"], [2, "2 clicks further"], [3, "3 clicks further"]], v.depth, (depth) => { v.depth = depth; })),
+    line(types, v.isRunning ? button("Stop", () => sendIpc({ type: "stop_grab" })) : button("Search", search, "primary"), button("Close", close)),
+    results));
+}
+
+function drawGrabResults(box) {
+  const v = grabView;
+  const scrolled = box.querySelector(".check-list")?.scrollTop || 0;
+  const status = v.problem || (v.isRunning
+    ? `Reading page ${v.pages + 1}${v.left > 1 ? ` of at least ${v.pages + v.left}` : ""}. ${plural(v.links.length, "file")} so far.`
+    : v.pages ? v.links.length ? `${plural(v.links.length, "file")} on ${plural(v.pages, "page")}.` : `No files on ${plural(v.pages, "page")}. Files that a page only loads with a script cannot be found.` : "");
+  const parts = [status && h("p.set-note" + (v.problem ? ".set-error" : ""), { role: "status" }, status)];
+  if (v.links.length) {
+    const kinds = [...new Set(v.links.map((link) => link.kind))];
+    const shown = v.links.map((link, at) => [link, at]).filter(([link]) => v.kind === "all" || link.kind === v.kind);
+    const picked = shown.filter(([, at]) => v.picked.has(at)).map(([, at]) => at);
+    const redraw = () => drawGrabResults(box);
+    const all = h("input", { type: "checkbox", checked: picked.length === shown.length });
+    all.indeterminate = picked.length > 0 && picked.length < shown.length;
+    all.onchange = () => { for (const [, at] of shown) all.checked ? v.picked.add(at) : v.picked.delete(at); redraw(); };
+    const add = (now) => () => {
+      sendIpc({ type: "add_grabbed", picked, now });
+      for (const at of picked) v.picked.delete(at);
+      redraw();
+    };
+    parts.push(
+      line(h("label.check-row", null, all, h("span", null, "Select all")), h("span.grow"),
+        kinds.length > 1 && choice("Kind", [["all", "All kinds"], ...kinds.map((kind) => [kind, KIND_NAMES[kind]])], v.kind, (kind) => { v.kind = kind; redraw(); })),
+      h("div.check-list", null, ...shown.map(([link, at]) => {
+        const tick = h("input", { type: "checkbox", checked: v.picked.has(at) });
+        tick.onchange = () => { tick.checked ? v.picked.add(at) : v.picked.delete(at); redraw(); };
+        return h("label.check-row", { title: link.address }, tick, h("span", null, link.name), h("span", null, link.size ? formatBytes(link.size) : hostOf(link.address)));
+      })),
+      line(button(picked.length ? `Download ${plural(picked.length, "file")}` : "Download", add(true), "primary", { disabled: !picked.length }), button("Add for later", add(false), "", { disabled: !picked.length })));
+  }
+  const focused = [...box.querySelectorAll("input, button, select")].indexOf(document.activeElement);
+  box.replaceChildren(...parts.filter(Boolean));
+  const list = box.querySelector(".check-list");
+  if (list) list.scrollTop = scrolled;
+  if (focused >= 0) box.querySelectorAll("input, button, select")[focused]?.focus({ preventScroll: true });
+}
+
+let grabTimer = 0;
+function showGrab() {
+  // Pages can come quickly one after the other.
+  grabTimer = grabTimer || setTimeout(() => {
+    grabTimer = 0;
+    const box = isDrawerOpen && currentPanel === "downloads" && document.getElementById("grab-results");
+    if (box) drawGrabResults(box);
+  }, 150);
+}
+
+window.onGrabStep = function ({ pages, left, links }) {
+  const v = grabView;
+  Object.assign(v, { pages, left });
+  for (const link of links) {
+    v.picked.add(v.links.length);
+    v.links.push(link);
+  }
+  showGrab();
+};
+
+// `problem` is null when the search went well, also when the person stopped it.
+window.onGrabDone = function (problem) {
+  Object.assign(grabView, { isRunning: false, problem: problem && !grabView.pages ? problem : "" });
+  if (isDrawerOpen && currentPanel === "downloads") renderDrawer();
+};
+
 function downloadRow(d) {
   const act = (type, more) => () => sendIpc({ type, id: d.id, ...more });
   const done = d.state === "done";
@@ -557,6 +735,7 @@ function downloadRow(d) {
   const controls = d.needsConfirm ? [button("Discard", act("cancel_download")), button("Keep", act("keep_download"))]
     : d.state === "active" ? [d.own && iconButton(PAGE_ICONS.pause, "Pause", act("pause_download")), cancel]
     : d.state === "queued" ? [
+      appState.downloadsWait && button("Start now", act("start_download")),
       iconButton(PAGE_ICONS.up, "Move up", act("move_download", { places: -1 })),
       iconButton(PAGE_ICONS.down, "Move down", act("move_download", { places: 1 })),
       iconButton(PAGE_ICONS.pause, "Pause", act("pause_download")), cancel]
@@ -581,6 +760,7 @@ function downloadDetails(d, act) {
     fact("Saved as", d.path),
     fact("Kind", KIND_NAMES[d.kind]),
     fact("Size", d.total ? formatBytes(d.total) : isUnfinished(d) && "Not known yet"),
+    fact("Networks", d.state === "active" && (downloadPace.get(d.id)?.networks || []).join(", ")),
     fact("Added", d.added ? new Date(d.added * 1000).toLocaleString() : ""),
     d.own && d.total ? fact("After a pause", d.resumable ? "Goes on where it stopped" : "Starts over, because the website sends this file only as a whole") : null);
   const parts = [facts];
@@ -1171,10 +1351,50 @@ PANELS.about = {
         h("div.set-row.about-update", null,
           h("div.set-text", { role: "status" }, h("div.list-title", { id: "update-title" }), h("div.list-sub", { id: "update-note" })),
           button("", () => sendIpc({ type: updateView().action }), "primary", { id: "update-btn" }),
-          h("progress", { id: "update-bar", max: 100, "aria-labelledby": "update-title" }))));
+          h("progress", { id: "update-bar", max: 100, "aria-labelledby": "update-title" }))),
+      h("div", { id: "about-tools" }));
     syncUpdate();
+    drawTools();
+    sendIpc({ type: "list_tools" });
   },
 };
+
+// The programs that Zivar uses for some videos. Null until the app has told about them.
+let toolsState = null;
+window.onTools = (state) => {
+  toolsState = state;
+  drawTools();
+};
+
+const TOOL_USES = {
+  "yt-dlp": ["Finds and downloads the videos of websites", "https://github.com/yt-dlp/yt-dlp"],
+  Deno: ["Runs the scripts that some video websites need", "https://deno.com/"],
+  FFmpeg: ["Puts picture, sound and subtitles into one file", "https://ffmpeg.org/"],
+};
+
+function drawTools() {
+  const box = document.getElementById("about-tools");
+  if (!box || !toolsState) return;
+  const { tools, canInstall, megabytes, percent, problem } = toolsState;
+  const isBusy = percent !== null;
+  const isThere = (tool) => tool.version !== null;
+  const rows = tools.map((tool) => {
+    const [use, website] = TOOL_USES[tool.name];
+    return item({ title: tool.name, sub: use, hint: website, onOpen: () => sendIpc({ type: "new_tab", url: website }) },
+      h("span.list-sub", null, isThere(tool) ? tool.version || "Installed" : "Not installed"));
+  });
+  const all = tools.every(isThere);
+  const note = problem || (isBusy ? `${percent}% done. You can keep browsing.`
+    : !canInstall ? "Install the missing ones with the package manager of your system. Deno is only needed for YouTube."
+    : all ? "Zivar keeps them up to date. They run only while a video needs them." : `Downloads them once from GitHub, about ${megabytes} MB. Zivar also asks when a video needs them.`);
+  const change = h("div.set-row.about-update", null,
+    h("div.set-text", { role: "status" }, h("div.list-title", null, isBusy ? "Downloading additional tools" : all ? "All tools are installed" : "Not all tools are installed"), h("div.list-sub", null, note)),
+    canInstall && !isBusy && (tools.some(isThere) && all
+      ? sureButton(null, "Remove", "Remove the tools", () => sendIpc({ type: "remove_tools" }))
+      : button("Download", () => { window.onTools({ ...toolsState, percent: 0, problem: null }); sendIpc({ type: "install_tools" }); })),
+    isBusy && h("progress", { max: 100, value: percent, "aria-label": "Progress" }));
+  box.replaceChildren(group("Additional tools", "Optional. They are only for videos that are not a plain file, such as YouTube. Everything else works without them.", ...rows, change));
+}
 
 // How far the update is. The app reports it; null until the person asks for an update.
 let updateState = null;
