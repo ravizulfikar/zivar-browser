@@ -1,6 +1,7 @@
 //! The network and file side of the API client panel. What the panel looks like, and what its
 //! collections contain, is up to `ui/api_client.js`; here they are only stored.
 
+use crate::api_connect::{self, Stop};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -85,6 +86,7 @@ enum Shown {
 struct Kept {
     run: u32,
     bytes: Vec<u8>,
+    stop: Stop,
 }
 
 pub struct ApiClient {
@@ -101,7 +103,7 @@ impl ApiClient {
             .user_agent(concat!("Zivar/", env!("CARGO_PKG_VERSION")))
             .tls_config(tls(true))
             .build();
-        Self { agent: config.new_agent(), kept: Arc::default(), dir }
+        Self { agent: api_connect::agent(config), kept: Arc::default(), dir }
     }
 
     /// Carries out a command that needs no window. `reply` gets a message for the panel, and may
@@ -115,16 +117,16 @@ impl ApiClient {
                 }
             }
             Command::Send { tab, run, request } => {
-                if let Ok(mut kept) = self.kept.lock() {
-                    kept.insert(tab, Kept { run, bytes: Vec::new() });
+                let stop = Stop::default();
+                if let Ok(mut kept) = self.kept.lock()
+                    && let Some(earlier) = kept.insert(tab, Kept { run, bytes: Vec::new(), stop: stop.clone() })
+                {
+                    earlier.stop.stop();
                 }
                 let agent = self.agent.clone();
                 let kept = Arc::clone(&self.kept);
                 std::thread::spawn(move || {
-                    let is_current = || {
-                        kept.lock().is_ok_and(|kept| kept.get(&tab).is_some_and(|k| k.run == run))
-                    };
-                    let (mut answer, bytes) = send(&agent, &request, is_current);
+                    let (mut answer, bytes) = send(&agent, &request, &stop);
                     if let Ok(mut kept) = kept.lock()
                         && let Some(entry) = kept.get_mut(&tab)
                         && entry.run == run
@@ -138,8 +140,10 @@ impl ApiClient {
                 });
             }
             Command::Drop { tab } => {
-                if let Ok(mut kept) = self.kept.lock() {
-                    kept.remove(&tab);
+                if let Ok(mut kept) = self.kept.lock()
+                    && let Some(entry) = kept.remove(&tab)
+                {
+                    entry.stop.stop();
                 }
             }
             Command::SaveBody { tab, name } => {
@@ -212,9 +216,9 @@ fn tls(verify: bool) -> TlsConfig {
 }
 
 /// The answer for the panel, and the body as it came.
-fn send(agent: &ureq::Agent, request: &Request, wanted: impl Fn() -> bool) -> (Value, Vec<u8>) {
+fn send(agent: &ureq::Agent, request: &Request, stop: &Stop) -> (Value, Vec<u8>) {
     let start = Instant::now();
-    match try_send(agent, request, start, wanted) {
+    match stop.during(|| try_send(agent, request, start, stop)) {
         Ok(done) => done,
         Err(error) => {
             (json!({ "error": error, "totalMs": start.elapsed().as_millis() as u64 }), Vec::new())
@@ -226,7 +230,7 @@ fn try_send(
     agent: &ureq::Agent,
     request: &Request,
     start: Instant,
-    wanted: impl Fn() -> bool,
+    stop: &Stop,
 ) -> Result<(Value, Vec<u8>), String> {
     let mut builder = http::Request::builder().method(request.method.as_str()).uri(&request.url);
     for (name, value) in &request.headers {
@@ -294,7 +298,7 @@ fn try_send(
             cut_off = true;
             break;
         }
-        if !wanted() {
+        if stop.is_stopped() {
             return Err("Canceled".to_string());
         }
     }
@@ -552,7 +556,7 @@ mod tests {
                     "method": method, "url": url, "headers": [["X-Test", "ya"]],
                     "body": { "kind": "text", "text": "halo" },
                 })),
-                || true,
+                &Stop::default(),
             );
             assert_eq!(answer["status"], 200, "{method}: {answer}");
             assert_eq!(answer["body"], json!({ "kind": "text", "text": "{\"a\":1}" }));
@@ -580,7 +584,7 @@ mod tests {
                     { "name": "berkas", "path": file },
                 ] },
             })),
-            || true,
+            &Stop::default(),
         );
         assert_eq!(answer["status"], 200, "{answer}");
         let asked = asked.recv().unwrap();
@@ -602,7 +606,7 @@ mod tests {
                     "method": "GET", "url": url, "headers": [], "body": { "kind": "none" },
                     "follow_redirects": follow,
                 })),
-                || true,
+                &Stop::default(),
             );
             assert_eq!(answer["status"], if follow { 200 } else { 302 }, "{answer}");
             assert_eq!(answer["url"].as_str().unwrap().ends_with("/baru"), follow, "{answer}");
@@ -615,10 +619,10 @@ mod tests {
         let (url, asked) = server(vec![login.to_vec(), ok("text/plain", b""), ok("text/plain", b"")]);
         let client = client("cookies");
         let get = request(json!({ "method": "GET", "url": url, "headers": [], "body": { "kind": "none" } }));
-        send(&client.agent, &get, || true);
-        send(&client.agent, &get, || true);
+        send(&client.agent, &get, &Stop::default());
+        send(&client.agent, &get, &Stop::default());
         client.handle(Command::ClearCookies, |_| {});
-        send(&client.agent, &get, || true);
+        send(&client.agent, &get, &Stop::default());
         let has_cookie: Vec<bool> = asked.iter().take(3).map(|a| a.contains("cookie: sesi=abc")).collect();
         assert_eq!(has_cookie, [false, true, false]);
     }
@@ -645,6 +649,36 @@ mod tests {
     }
 
     #[test]
+    fn stopping_hangs_up_on_a_silent_server() {
+        use std::net::TcpStream;
+        let client = client("silent");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let get = |run| Command::Send {
+            tab: 1,
+            run,
+            request: request(json!({ "method": "GET", "url": url, "headers": [], "body": { "kind": "none" } })),
+        };
+        let hear = |stream: &mut TcpStream| {
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            stream.read(&mut [0u8; 4096])
+        };
+        let (tell, answers) = mpsc::channel();
+        let tell_first = tell.clone();
+        client.handle(get(1), move |answer| tell_first.send(answer).unwrap());
+        let (mut stream, _) = listener.accept().unwrap();
+        assert!(hear(&mut stream).unwrap() > 0);
+        stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n").unwrap();
+        assert_eq!(answers.recv().unwrap()["status"], 200);
+        // The second request goes over the connection that is still open, and gets no answer.
+        client.handle(get(2), move |answer| tell.send(answer).unwrap());
+        assert!(hear(&mut stream).unwrap() > 0);
+        client.handle(Command::Drop { tab: 1 }, |_| {});
+        assert_eq!(hear(&mut stream).unwrap(), 0);
+        assert!(answers.recv().is_err());
+    }
+
+    #[test]
     fn problems_are_explained() {
         let closed = {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -652,7 +686,7 @@ mod tests {
         };
         let try_url = |url: String| {
             let ask = json!({ "method": "GET", "url": url, "headers": [], "body": { "kind": "none" }, "timeout_ms": 20000 });
-            send(&client("problem").agent, &request(ask), || true).0["error"].as_str().unwrap().to_string()
+            send(&client("problem").agent, &request(ask), &Stop::default()).0["error"].as_str().unwrap().to_string()
         };
         let refused = try_url(format!("http://{closed}/"));
         assert!(refused.contains("Is the server running?"), "{refused}");

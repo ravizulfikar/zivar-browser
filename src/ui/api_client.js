@@ -1237,6 +1237,7 @@ const ApiClient = (() => {
       changed();
       drawAll();
     });
+    placement.classList.add("rq-placement");
     if (isSending || !a || a.error) {
       ui.answer.replaceChildren(
         h("div", { class: "rq-answer-bar" }, h("span", { class: "rq-heading" }, "Response"), h("div", { class: "rq-tools" }, placement)),
@@ -1298,7 +1299,8 @@ const ApiClient = (() => {
     const isHtml = /html/i.test(type) || /^\s*<!doctype html/i.test(text);
     const isMarkup = isHtml || /xml|svg/i.test(type);
     const shape = w.shape === "preview" && !isHtml ? "pretty" : w.shape;
-    const isJson = !isMarkup && C.isJson(text);
+    // A part of a long answer is not valid by itself, but reads the same way.
+    const isJson = !isMarkup && (a.shownPart ? /json/i.test(type) : C.isJson(text));
     let lines = null;
     if (shape !== "preview") {
       lines = shape === "raw" || text.length > MAX_COLORED && !isJson ? C.plainLines(text)

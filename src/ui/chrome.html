@@ -3102,7 +3102,11 @@
       if (importCard.classList.contains("open")) placePop(importCard, { left: (win.width - importCard.offsetWidth) / 2, top: (win.height - importCard.offsetHeight) / 2 });
       if (notifyAsk.classList.contains("open")) placePop(notifyAsk, { left: appState.settings.sidebarMode ? 300 : 12, top: popTop() });
       if (agentCard.classList.contains("open")) placePop(agentCard, { left: (win.width - agentCard.offsetWidth) / 2, top: (win.height - agentCard.offsetHeight) / 2 });
-      if (toastEl.classList.contains("open")) placePop(toastEl, { right: 20, top: popTop() + (isFindOpen ? 54 : 0) });
+      if (toastEl.classList.contains("open")) {
+        // Zivar's own pages have their controls at the top.
+        if (isDrawerOpen) placePop(toastEl, { right: 32, top: win.height - toastEl.offsetHeight - 32 });
+        else placePop(toastEl, { right: 20, top: popTop() + (isFindOpen ? 54 : 0) });
+      }
     }
 
     // Clicking the page moves focus to another webview, which closes any menu here.

@@ -373,8 +373,9 @@ html[data-theme="light"] .rq {
   .rq-side { position: absolute; z-index: 4; left: 0; top: 46px; bottom: 0; box-shadow: 12px 0 30px rgba(0, 0, 0, 0.3); }
 }
 
-@container rq-main (max-width: 720px) {
+@container rq-main (max-width: 760px) {
   .beside .rq-split { flex-direction: column; }
+  .rq-placement { display: none; }
   .beside .rq-splitter { cursor: row-resize; }
   .beside .rq-splitter::before { inset: 4px 0; }
 }

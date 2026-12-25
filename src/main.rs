@@ -4,6 +4,7 @@ mod adblock;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod agent;
 mod api_client;
+mod api_connect;
 mod downloads;
 mod error_page;
 mod groups;
