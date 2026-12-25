@@ -46,6 +46,13 @@ impl Stop {
         stopping.is_stopped = true;
         if let Some(socket) = stopping.socket.upgrade() {
             let _ = socket.shutdown(Shutdown::Both);
+            // Windows lets a read that already waits go on until the server hangs up as well.
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::io::AsRawSocket;
+                use windows::Win32::{Foundation::HANDLE, System::IO::CancelIoEx};
+                let _ = unsafe { CancelIoEx(HANDLE(socket.as_raw_socket() as _), None) };
+            }
         }
     }
 

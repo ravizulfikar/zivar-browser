@@ -1311,7 +1311,7 @@ const ApiClient = (() => {
       // An empty sandbox: the page cannot run scripts, send forms or reach the app.
       ? h("iframe", { class: "rq-preview", sandbox: "", srcdoc: text, title: "Preview of the response" })
       : lines.length > MAX_LINES
-        ? h("pre", { class: "rq-lines rq-plain" + (store.layout.wrap ? " wrap" : ""), tabindex: "0" }, shown())
+        ? plainView(shown())
         : lineView(lines, shape === "pretty" && isJson, text.length < MAX_COLORED);
     const finder = shape === "preview" || !CAN_FIND ? null : findBox(view, w);
     const tools = h("div", { class: "rq-pane-tools" },
@@ -1325,6 +1325,14 @@ const ApiClient = (() => {
         }, { "aria-pressed": String(store.layout.wrap) }),
         iconButton("copy", "Copy the response", () => copyText(shown())), save));
     return [tools, view];
+  }
+
+  /** In parts, so that the browser only lays out the ones in sight. */
+  function plainView(text) {
+    const view = h("div", { class: "rq-lines rq-plain" + (store.layout.wrap ? " wrap" : ""), tabindex: "0" });
+    const lines = text.split("\n");
+    for (let i = 0; i < lines.length; i += 200) view.append(h("pre", {}, lines.slice(i, i + 200).join("\n")));
+    return view;
   }
 
   function lineView(lines, canFold, colors) {
@@ -1381,8 +1389,7 @@ const ApiClient = (() => {
       const q = w.find.toLowerCase();
       if (q) {
         if (view.unfold) view.unfold();
-        const blocks = view.classList.contains("rq-plain") ? [view] : view.children;
-        for (const block of blocks) {
+        for (const block of view.children) {
           const nodes = [];
           const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
           let text = "";

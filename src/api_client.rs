@@ -461,7 +461,7 @@ fn describe(err: &ureq::Error, request: &Request) -> String {
     match err {
         ureq::Error::HostNotFound => format!("No server found at {host}. Check the address."),
         ureq::Error::Timeout(_) => format!(
-            "{host} did not finish within {} seconds. The time limit is in the Settings of this request.",
+            "{host} did not finish within {} s. The time limit is in the Settings of this request.",
             request.timeout_ms as f64 / 1000.0
         ),
         ureq::Error::Io(io) => match io.kind() {
@@ -675,7 +675,8 @@ mod tests {
         assert!(hear(&mut stream).unwrap() > 0);
         client.handle(Command::Drop { tab: 1 }, |_| {});
         assert_eq!(hear(&mut stream).unwrap(), 0);
-        assert!(answers.recv().is_err());
+        // The request itself ends too, although the server keeps its side open.
+        assert_eq!(answers.recv_timeout(Duration::from_secs(5)), Err(mpsc::RecvTimeoutError::Disconnected));
     }
 
     #[test]

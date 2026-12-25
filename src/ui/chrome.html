@@ -1340,7 +1340,9 @@
     }
 
     .toast {
-      max-width: 420px;
+      /* Its last place on the screen must not decide how wide it is. */
+      width: max-content;
+      max-width: min(420px, calc(100vw - 64px));
       padding: 10px 14px;
       line-height: 1.45;
       overflow-wrap: anywhere;

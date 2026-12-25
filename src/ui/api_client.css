@@ -331,6 +331,7 @@ html[data-theme="light"] .rq {
 .rq-lines .rq-fold:hover { background: var(--hover); }
 .rq-lines .folded > span:last-child::after { content: " … "; color: var(--text-muted); }
 .rq-lines.rq-plain { padding: 10px 12px; white-space: pre; }
+.rq-plain > pre { margin: 0; font: inherit; white-space: inherit; content-visibility: auto; contain-intrinsic-size: auto none auto 320em; }
 .rq-lines.rq-plain.wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
 .rq-preview { flex: 1; min-height: 0; width: 100%; border: none; border-radius: 10px; background: #fff; color-scheme: light; }
 .rq-picture { flex: 1; min-height: 0; overflow: auto; display: flex; padding: 12px; border-radius: 10px; background: var(--bg-input); }
