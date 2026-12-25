@@ -6,6 +6,8 @@ mod agent;
 mod api_client;
 mod api_connect;
 mod connection;
+mod download_engine;
+mod download_rules;
 mod downloads;
 mod error_page;
 mod groups;

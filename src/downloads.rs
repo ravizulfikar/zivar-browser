@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 #[derive(Debug)]
 pub enum DownloadEvent {
@@ -23,14 +24,17 @@ pub enum DownloadEvent {
 }
 
 pub const ACTIVE: &str = "active";
+/// Waits for its turn, for the person to go on, or for the person to say whether it may start.
+pub const QUEUED: &str = "queued";
+pub const PAUSED: &str = "paused";
+pub const ASKING: &str = "asking";
 pub const DONE: &str = "done";
 pub const FAILED: &str = "failed";
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub const CANCELED: &str = "canceled";
 
 /// Kinds of files that can run a program or change the system once they are opened.
-#[cfg(any(target_os = "windows", test))]
-fn can_harm(path: &Path) -> bool {
+pub fn can_harm(path: &Path) -> bool {
     const EXTENSIONS: &[&str] = &[
         "accda", "accdb", "accde", "ade", "adp", "appcontent-ms", "appinstaller", "application",
         "appref-ms", "appx", "appxbundle", "asp", "aspx", "bas", "bat", "cab", "cer", "chm", "cmd",
@@ -63,6 +67,32 @@ pub fn unique_path(dir: &Path, filename: &str, reserved: &HashSet<PathBuf>) -> P
         .map(|n| dir.join(format!("{stem} ({n}){ext}")))
         .find(is_free)
         .expect("some number is free")
+}
+
+/// Paths of downloads that are not over, by WebView2 as well as by Zivar's own engine.
+static CLAIMED: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
+
+fn claimed<T>(change: impl FnOnce(&mut HashSet<PathBuf>) -> T) -> T {
+    let mut claimed = CLAIMED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    change(claimed.get_or_insert_default())
+}
+
+/// Picks a free path as `unique_path` does, and keeps it from other downloads until `release`.
+pub fn claim(dir: &Path, filename: &str) -> PathBuf {
+    claimed(|claimed| {
+        let path = unique_path(dir, filename, claimed);
+        claimed.insert(path.clone());
+        path
+    })
+}
+
+/// Keeps a path that was picked before Zivar was closed.
+pub fn claim_again(path: &Path) {
+    claimed(|claimed| claimed.insert(path.to_path_buf()));
+}
+
+pub fn release(path: &Path) {
+    claimed(|claimed| claimed.remove(path));
 }
 
 /// Splits off the extension with its dot, and keeps double ones such as `.tar.gz` whole.
