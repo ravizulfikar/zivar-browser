@@ -2267,6 +2267,7 @@
     body.sidebar-mode .tab,
     body.sidebar-mode .tab.pinned {
       flex: 0 0 34px;
+      min-width: 0;
       padding: 0 8px 0 12px;
       justify-content: flex-start;
       border-radius: 8px;
@@ -2338,7 +2339,6 @@
     body.sidebar-collapsed .audio-dock,
     body.sidebar-collapsed .tab-title,
     body.sidebar-collapsed .tab-badge,
-    body.sidebar-collapsed .tab-close,
     body.sidebar-collapsed #session-tab-btn {
       display: none !important;
     }
@@ -2371,6 +2371,27 @@
     body.sidebar-collapsed .tab.pinned {
       justify-content: center;
       padding: 0;
+    }
+
+    /* No room beside the icon, so the close button sits in the corner of the tab */
+    body.sidebar-collapsed .tab-close {
+      position: absolute;
+      top: -2px;
+      right: -2px;
+      width: 16px;
+      height: 16px;
+      background: var(--bg-nav);
+      box-shadow: 0 0 0 1px var(--border);
+    }
+
+    body.sidebar-collapsed .tab:not(.active):not(:hover) .tab-close:not(:focus-visible) {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    body.sidebar-collapsed .tab-close:hover {
+      background: var(--danger);
+      color: #fff;
     }
 
     body.sidebar-collapsed .tab-actions {
