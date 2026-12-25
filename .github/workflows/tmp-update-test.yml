@@ -1,0 +1,47 @@
+name: tmp update test
+on:
+  push:
+    branches: [claude/project-thread-g5l3r1]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - shell: bash
+        run: |
+          set -e
+          mkdir out
+          pack() { cp target/release/rust-browser.exe target/release/zivar-browser.exe; (cd installer; cargo build --release); cp installer/target/release/ZivarBrowserSetup.exe out/$1.exe; }
+          cargo build --release
+          cp target/release/rust-browser.exe out/real.exe
+          find target -name WebView2Loader.dll -path '*x64*' | head -1 | xargs -I{} cp {} target/release/
+          cp target/release/WebView2Loader.dll out/
+          export ZIVAR_UPDATE_FEED=http://127.0.0.1:8123/latest ZIVAR_UPDATE_DOWNLOADS=http://127.0.0.1:8123/files/
+          cargo build --release; pack old
+          sed -i 's/^version = "0.8.0"/version = "0.9.0"/' Cargo.toml installer/Cargo.toml
+          cargo build --release; pack new
+          ls -l out
+      - uses: actions/upload-artifact@v4
+        with: { name: out, path: out }
+  test:
+    needs: build
+    strategy: { fail-fast: false, matrix: { dev: [0, 1] } }
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: out, path: out }
+      - shell: pwsh
+        run: |
+          $dev = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock'
+          New-Item -Force $dev | Out-Null
+          Set-ItemProperty $dev AllowDevelopmentWithoutDevLicense ${{ matrix.dev }} -Type DWord
+          node --version
+          node .github/tmp/update-test.mjs out/old.exe out/new.exe out/real.exe out/WebView2Loader.dll ${{ matrix.dev }}
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "shots-${{ matrix.dev }}", path: shots }
