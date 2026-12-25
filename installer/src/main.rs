@@ -6,6 +6,7 @@ mod setup;
 mod text;
 
 use std::cell::RefCell;
+use std::io::Write;
 use std::process::{Command, exit};
 use std::ptr::{null, null_mut};
 use std::thread;
@@ -577,7 +578,35 @@ fn open_window() {
     }
 }
 
+/// What Zivar itself starts when the person updates it from the About page. The first call runs
+/// while Zivar is open and reports percentages; the second waits until it has closed.
+fn update_from_browser() -> bool {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("/update") => {
+            let say = |line: String| {
+                let mut out = std::io::stdout();
+                let _ = writeln!(out, "{line}").and_then(|()| out.flush());
+            };
+            if let Err(message) = setup::update_running(text::current(), &|n| say(n.to_string())) {
+                say(format!("error: {}", message.replace('\n', " ")));
+                exit(1);
+            }
+            true
+        }
+        Some("/finish-update") => {
+            let pid = args.get(1).and_then(|pid| pid.parse().ok()).unwrap_or(0);
+            setup::finish_update(pid, args.iter().any(|arg| arg == "/reopen"));
+            true
+        }
+        _ => false,
+    }
+}
+
 fn main() {
+    if update_from_browser() {
+        return;
+    }
     let task = if setup::runs_as_uninstaller() {
         Task::Remove
     } else if setup::browser_path().exists() {

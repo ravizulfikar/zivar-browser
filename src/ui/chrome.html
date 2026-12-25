@@ -2586,6 +2586,7 @@
       <button class="menu-item" role="menuitem" id="m-cmd"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.3-4.3"/></svg><span>All commands</span><kbd>Ctrl+K</kbd></button>
       <div class="menu-sep"></div>
       <button class="menu-item" role="menuitem" id="m-settings"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg><span>Settings</span></button>
+      <button class="menu-item" role="menuitem" id="m-about"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 11.5V16M12 8v.01"/></svg><span>About Zivar</span></button>
     </div>
 
     <div class="pop" id="tools-menu" role="dialog" aria-label="Tools"></div>
@@ -3160,6 +3161,7 @@
     onMenu("m-agents", () => window.openPanel("agents"));
     onMenu("m-cmd", () => toggleCmdPalette(true));
     onMenu("m-settings", () => window.openPanel("settings"));
+    onMenu("m-about", () => window.openPanel("about"));
     agentBtn.addEventListener("click", () => togglePop(document.getElementById("agent-menu"), { anchor: agentBtn, alignRight: true }));
     onMenu("agent-settings", () => window.openPanel("agents"));
     on("agent-deny", () => answerAgent(false));

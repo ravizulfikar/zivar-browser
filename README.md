@@ -73,6 +73,8 @@ Download from the [latest release](https://github.com/ravizulfikar/zivar-browser
   - Debian / Ubuntu: `sudo apt install ./zivar-browser_*_amd64.deb`
   - Portable (Arch / Fedora / others): extract **`ZIVAR-Browser-linux-x64.tar.gz`** and run `./zivar-browser` (requires `webkit2gtk-4.1` and `gtk3`).
 
+To update on Windows later, open the menu > **About Zivar** and click **Check for updates**. Zivar downloads and installs the new version while you keep browsing, then offers a restart.
+
 ## Keyboard Shortcuts
 
 | Shortcut | Action |
