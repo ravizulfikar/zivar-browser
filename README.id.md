@@ -40,7 +40,7 @@ Semua data berjalan lokal tanpa telemetri — bookmark, sesi container, password
 **Browsing & Multi-Session**
 - **Multi-Session Container**: sesi cookie & storage terisolasi per tab ala Firefox (`Personal`, `Work`, `Shopping`, `Banking`, plus container kustom) serta mode Incognito.
 - **Workspace & Split View**: kelompokkan tab per workspace, buka 2 halaman berdampingan (Split View 50/50), atau ganti mode Top Bar minimalis dan Vertical Sidebar.
-- **Grup Tab**: beri beberapa tab satu nama dan satu dari 8 warna yang mengisi seluruh tab, ciutkan atau buka grup dengan satu klik, dan seret tab masuk atau keluar grup. Klik kanan tab > Add to new group.
+- **Grup Tab**: beri beberapa tab satu nama dan satu dari 8 warna yang mengisi seluruh tab, ciutkan atau buka grup dengan satu klik, dan seret tab masuk atau keluar grup, dan buka tab di dalamnya lewat tombol + milik grup. Klik kanan tab > Add to new group.
 - **Manajemen Tab**: klik tengah (scroll-click) untuk menutup tab, klik kanan tab (Pin, Mute, Sleep/Hibernasi untuk hemat RAM, Duplicate, Close Others, Pindah Workspace), dan buka ulang tab tertutup (`Ctrl+Shift+T`).
 - **Tools & Produktivitas**: tombol Tools yang menampilkan semua fitur beserta penjelasan singkat, sematkan fitur ke toolbar dengan 1 klik, Command Palette (`Ctrl+K`), Bookmarks Bar (`Ctrl+Shift+B`), Reader Mode, Force Dark Mode, Always-on-Top, QR Code Share offline, Screenshot Window, Page-to-Markdown Clipper, serta generator UUID v4 & NanoID.
 
