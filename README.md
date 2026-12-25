@@ -28,8 +28,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ravizulfikar/zivar-browser/raw/main/docs/video/zivar-browser-en.mp4"><img src="docs/video/cover-en.png" width="640" alt="ZIVAR Browser video (1 minute)"></a><br>
-  <a href="https://github.com/ravizulfikar/zivar-browser/raw/main/docs/video/zivar-browser-en.mp4">Download the video (1 minute, MP4, 5 MB)</a>
+  <a href="https://youtu.be/IwKMPEOX5U8"><img src="docs/video/cover-en.png" width="640" alt="Watch the ZIVAR Browser video (1 minute)"></a><br>
+  <a href="https://youtu.be/IwKMPEOX5U8">Watch the video on YouTube (1 minute)</a>
 </p>
 
 ---
