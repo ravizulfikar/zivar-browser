@@ -4,15 +4,20 @@ on:
     branches: [claude/project-thread-g5l3r1]
 permissions:
   contents: read
+concurrency: { group: tmp-update, cancel-in-progress: true }
 jobs:
   build:
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with: { path: "target\n~/.cargo/registry\ninstaller/target", key: "tmp-update-${{ github.sha }}", restore-keys: tmp-update- }
       - shell: bash
         run: |
           set -e
+          sed -i 's/--renderer-process-limit=3/--renderer-process-limit=3 --remote-debugging-port=9300 --remote-allow-origins=*/' src/main.rs
+          grep -c remote-debugging-port src/main.rs
           mkdir out
           pack() { cp target/release/rust-browser.exe target/release/zivar-browser.exe; (cd installer; cargo build --release); cp installer/target/release/ZivarBrowserSetup.exe out/$1.exe; }
           cargo build --release

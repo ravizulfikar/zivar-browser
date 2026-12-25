@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::RwLock;
@@ -220,6 +221,23 @@ fn default_workspaces() -> Vec<String> {
     ]
 }
 
+/// What starts the name of a workspace's jar, so that no container has the same one.
+const WORKSPACE_JAR: &str = "workspace/";
+
+pub const WORKSPACE_COLORS: [&str; 8] = [
+    "#33b5e5", "#3fb97a", "#9b7bea", "#e8914a", "#e0679b", "#2fb3a6", "#e05a5a", "#7f8fa3",
+];
+
+/// What belongs to a workspace besides its name.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceInfo {
+    /// Where the cookies and sign-ins of its tabs are kept. The first workspace has none, because
+    /// it uses the browser's own profile. It stays the same when the workspace gets another name.
+    pub jar: Option<String>,
+    pub color: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PersistedData {
@@ -237,6 +255,9 @@ pub struct PersistedData {
     pub userscripts: Vec<Userscript>,
     #[serde(default = "default_workspaces")]
     pub workspaces: Vec<String>,
+    /// By the name of the workspace. Separate from the names, so older versions can read them.
+    #[serde(default)]
+    pub workspace_info: BTreeMap<String, WorkspaceInfo>,
     #[serde(default = "default_containers")]
     pub containers: Vec<Container>,
     #[serde(default)]
@@ -258,11 +279,94 @@ impl Default for PersistedData {
             settings: AppSettings::default(),
             userscripts: Vec::new(),
             workspaces: default_workspaces(),
+            workspace_info: BTreeMap::new(),
             containers: default_containers(),
             mock_rules: Vec::new(),
             passkeys: Vec::new(),
             import_offered: false,
         }
+    }
+}
+
+impl PersistedData {
+    /// Gives every workspace its jar and color. Data from before they existed has only names.
+    pub fn complete_workspaces(&mut self) {
+        self.workspaces.retain(|name| !name.is_empty());
+        if self.workspaces.is_empty() {
+            self.workspaces = default_workspaces();
+        }
+        let names = self.workspaces.clone();
+        self.workspace_info.retain(|name, _| names.contains(name));
+        let has_main = self.workspace_info.values().any(|info| info.jar.is_none());
+        let main = names.iter().find(|name| *name == "Default").unwrap_or(&names[0]);
+        for name in &names {
+            if !self.workspace_info.contains_key(name) {
+                let is_main = !has_main && name == main;
+                let jar = (!is_main).then(|| format!("{WORKSPACE_JAR}{name}"));
+                let color = self.unused_color();
+                self.workspace_info.insert(name.clone(), WorkspaceInfo { jar, color });
+            }
+        }
+        let first = &names[0];
+        for tab in self.session.iter_mut().filter(|tab| !names.contains(&tab.workspace)) {
+            tab.workspace.clone_from(first);
+        }
+    }
+
+    fn unused_color(&self) -> String {
+        let used = |color: &&str| self.workspace_info.values().any(|info| info.color == **color);
+        let next = WORKSPACE_COLORS.iter().find(|color| !used(color));
+        next.unwrap_or(&WORKSPACE_COLORS[self.workspaces.len() % WORKSPACE_COLORS.len()]).to_string()
+    }
+
+    /// Where a tab keeps its cookies and sign-ins: with its container, or else its workspace.
+    pub fn jar(&self, container: Option<&str>, workspace: &str) -> Option<String> {
+        match container {
+            Some(container) => Some(container.to_string()),
+            None => self.workspace_info.get(workspace)?.jar.clone(),
+        }
+    }
+
+    pub fn workspace_with_jar(&self, jar: Option<&str>) -> Option<&String> {
+        self.workspaces
+            .iter()
+            .find(|name| self.workspace_info.get(*name).is_some_and(|w| w.jar.as_deref() == jar))
+    }
+
+    /// `false` when the name is empty or taken.
+    pub fn add_workspace(&mut self, name: &str) -> bool {
+        if name.is_empty() || self.workspaces.iter().any(|w| w == name) {
+            return false;
+        }
+        // The time keeps it apart from a deleted workspace of the same name.
+        let jar = Some(format!("{WORKSPACE_JAR}{name}/{:x}", now_secs()));
+        let color = self.unused_color();
+        self.workspaces.push(name.to_string());
+        self.workspace_info.insert(name.to_string(), WorkspaceInfo { jar, color });
+        true
+    }
+
+    /// Changes the name and color. `false` when there is no such workspace or the name is taken.
+    pub fn edit_workspace(&mut self, name: &str, new_name: &str, color: &str) -> bool {
+        let taken = new_name != name && self.workspaces.iter().any(|w| w == new_name);
+        let Some(at) = self.workspaces.iter().position(|w| w == name) else { return false };
+        if new_name.is_empty() || taken {
+            return false;
+        }
+        let Some(mut info) = self.workspace_info.remove(name) else { return false };
+        if WORKSPACE_COLORS.contains(&color) {
+            info.color = color.to_string();
+        }
+        self.workspaces[at] = new_name.to_string();
+        self.workspace_info.insert(new_name.to_string(), info);
+        true
+    }
+
+    /// Whether the name can be that of a container.
+    pub fn is_container_name_free(&self, name: &str) -> bool {
+        !name.is_empty()
+            && !name.starts_with(WORKSPACE_JAR)
+            && !self.containers.iter().any(|c| c.name == name)
     }
 }
 
@@ -321,7 +425,7 @@ pub fn normal_data_dir() -> PathBuf {
     dir
 }
 
-pub fn container_data_dir(name: &str) -> PathBuf {
+pub fn jar_data_dir(name: &str) -> PathBuf {
     let safe: String = name
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
@@ -332,11 +436,15 @@ pub fn container_data_dir(name: &str) -> PathBuf {
     dir
 }
 
-/// WebView2 profile that holds a container's cookies and logins. Profile names only allow a few
-/// ASCII characters and ignore case, so the hash keeps "Work", "work" and "Wörk" apart.
-pub fn container_profile_name(name: &str) -> String {
+/// WebView2 profile that holds a jar's cookies and logins. Profile names only allow a few ASCII
+/// characters and ignore case, so the hash keeps "Work", "work" and "Wörk" apart.
+pub fn jar_profile_name(name: &str) -> String {
     use sha2::{Digest, Sha256};
-    let readable: String = name
+    let (kind, short) = match name.strip_prefix(WORKSPACE_JAR) {
+        Some(rest) => ("workspace", rest),
+        None => ("container", name),
+    };
+    let readable: String = short
         .chars()
         .filter(char::is_ascii_alphanumeric)
         .take(24)
@@ -347,7 +455,7 @@ pub fn container_profile_name(name: &str) -> String {
         .take(8)
         .map(|b| format!("{b:02x}"))
         .collect();
-    format!("container-{readable}-{hash}")
+    format!("{kind}-{readable}-{hash}")
 }
 
 /// Every WebView2 Runtime from version 110 on has profiles; they arrived shortly before it.
@@ -435,7 +543,8 @@ pub fn save_data(data: &PersistedData) {
 }
 
 pub fn record_history(data: &mut PersistedData, title: String, url: String) {
-    if url.starts_with("rustbrowser://") || url.starts_with("about:") || url.starts_with("data:") {
+    let skipped = ["rustbrowser://", "about:", "data:"];
+    if crate::pages::is_own(&url) || skipped.iter().any(|start| url.starts_with(start)) {
         return;
     }
     if let Some(last) = data.history.first() {
@@ -497,6 +606,41 @@ mod tests {
     }
 
     #[test]
+    fn every_workspace_has_its_own_jar() {
+        let mut data = PersistedData::default();
+        data.complete_workspaces();
+        assert_eq!(data.jar(None, "Default"), None);
+        let jars: std::collections::HashSet<_> =
+            data.workspaces.iter().map(|name| data.jar(None, name)).collect();
+        assert_eq!(jars.len(), data.workspaces.len());
+        // A container keeps its sign-ins in every workspace, also when it has the same name.
+        data.workspaces.push("Work".to_string());
+        data.complete_workspaces();
+        assert_eq!(data.jar(Some("Work"), "Default"), data.jar(Some("Work"), "Work"));
+        assert_ne!(data.jar(Some("Work"), "Work"), data.jar(None, "Work"));
+        assert!(!data.is_container_name_free("workspace/Work"));
+    }
+
+    #[test]
+    fn a_renamed_workspace_keeps_its_jar_and_a_new_one_gets_another() {
+        let mut data = PersistedData::default();
+        data.complete_workspaces();
+        assert!(data.add_workspace("Client"));
+        assert!(!data.add_workspace("Client") && !data.add_workspace(""));
+        let jar = data.jar(None, "Client");
+        assert!(!data.edit_workspace("Client", "Default", WORKSPACE_COLORS[1]));
+        assert!(data.edit_workspace("Client", "Client B", WORKSPACE_COLORS[1]));
+        assert_eq!(data.jar(None, "Client B"), jar);
+        assert_eq!(data.workspace_with_jar(jar.as_deref()).unwrap(), "Client B");
+        assert_eq!(data.workspace_info["Client B"].color, WORKSPACE_COLORS[1]);
+        // Renaming the first workspace does not make another one the first.
+        assert!(data.edit_workspace("Default", "Home", "no color"));
+        data.complete_workspaces();
+        assert_eq!(data.jar(None, "Home"), None);
+        assert_eq!(data.workspace_info.values().filter(|w| w.jar.is_none()).count(), 1);
+    }
+
+    #[test]
     fn history_title_goes_to_its_own_page() {
         let mut data = PersistedData::default();
         record_history(&mut data, String::new(), "https://a.id/".into());
@@ -510,8 +654,8 @@ mod tests {
     #[test]
     fn container_profile_names_are_valid_and_stable() {
         for name in ["Work", "Klien A / B", "日本語", "", &"x".repeat(200)] {
-            let profile = container_profile_name(name);
-            assert_eq!(profile, container_profile_name(name));
+            let profile = jar_profile_name(name);
+            assert_eq!(profile, jar_profile_name(name));
             assert!(profile.len() <= 64, "{profile}");
             assert!(profile.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'), "{profile}");
         }
@@ -522,7 +666,7 @@ mod tests {
         let names = ["Work", "work", "Work 1", "Work_1", "Kerja é", "Kerja ü", "日本", "中国"];
         let profiles: std::collections::HashSet<String> = names
             .iter()
-            .map(|n| container_profile_name(n).to_ascii_lowercase())
+            .map(|n| jar_profile_name(n).to_ascii_lowercase())
             .collect();
         assert_eq!(profiles.len(), names.len());
     }
