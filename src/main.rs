@@ -4,6 +4,7 @@ mod adblock;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod agent;
 mod downloads;
+mod error_page;
 mod import;
 mod mcp;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
@@ -810,6 +811,11 @@ enum UserEvent {
     PopupBlocked(String),
     #[cfg(target_os = "windows")]
     HistoryChanged { id: u32, can_go_back: bool, can_go_forward: bool },
+    /// The page now loading in this tab is an error page.
+    #[cfg(target_os = "windows")]
+    ErrorPageShown(u32),
+    #[cfg(target_os = "windows")]
+    PageCrashed(u32),
     #[cfg(target_os = "windows")]
     PageFullscreen(u32, bool),
     #[cfg(target_os = "windows")]
@@ -953,6 +959,10 @@ struct Tab {
     opener: Option<u32>,
     /// Whether a page ever loaded here. A tab made only to start a download never gets one.
     has_page: bool,
+    /// Shows an error page of Zivar instead of a website.
+    error_page: bool,
+    /// The page crashed, and the crash page took its place. `url` is still the page's own.
+    crashed: bool,
     /// The website on which the person lets AI agents use this tab.
     agent_site: Option<String>,
     /// Until when the tab stays awake for an AI agent that uses it.
@@ -1022,6 +1032,15 @@ fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
 /// WebView2 loads custom schemes through a stand-in http address. This gives the real one back.
 fn public_url(url: String) -> String {
     if url.starts_with("http://rustbrowser.") { NEWTAB_URL.to_string() } else { url }
+}
+
+/// The opposite of `public_url`. wry translates only the first address of a tab, and WebView2
+/// ignores custom schemes that it is asked to open later.
+fn loadable_url(url: &str) -> String {
+    match url.strip_prefix("rustbrowser://") {
+        Some(rest) if cfg!(target_os = "windows") => format!("http://rustbrowser.{rest}"),
+        _ => url.to_string(),
+    }
 }
 
 /// Whether an address without a scheme points to this computer or the local network, where
@@ -1409,17 +1428,27 @@ fn show_window(window: &Window) {
     window.set_focus();
 }
 
-/// Applies theme and search engine to the new tab page, including the ones already open.
-fn sync_newtab_settings(settings: &storage::AppSettings, tabs: &HashMap<u32, Tab>) {
+/// The theme and search engine as Zivar's own pages use them, safe to put into their markup.
+fn own_page_settings(settings: &storage::AppSettings) -> (String, String) {
     let clean = |s: &str| -> String { s.chars().filter(char::is_ascii_alphanumeric).collect() };
-    let (theme, search) = (clean(&settings.theme), clean(&settings.search_engine));
+    (clean(&settings.theme), clean(&settings.search_engine))
+}
+
+fn own_page_settings_script(settings: &storage::AppSettings) -> String {
+    let (theme, search) = own_page_settings(settings);
+    format!(
+        "Object.assign(document.documentElement.dataset, {{theme:'{theme}',search:'{search}'}});"
+    )
+}
+
+/// Applies theme and search engine to the new tab and error pages, including those already open.
+fn sync_newtab_settings(settings: &storage::AppSettings, tabs: &HashMap<u32, Tab>) {
+    let (theme, search) = own_page_settings(settings);
     if let Ok(mut attrs) = NEWTAB_ATTRS.write() {
         *attrs = format!("data-theme=\"{theme}\" data-search=\"{search}\"");
     }
-    let script = format!(
-        "Object.assign(document.documentElement.dataset, {{theme:'{theme}',search:'{search}'}});"
-    );
-    for tab in tabs.values().filter(|t| t.url == NEWTAB_URL) {
+    let script = own_page_settings_script(settings);
+    for tab in tabs.values().filter(|t| t.url == NEWTAB_URL || t.error_page || t.crashed) {
         let _ = tab.webview.evaluate_script(&script);
     }
 }
@@ -1573,7 +1602,9 @@ fn create_tab(
     let shortcut_proxy = proxy.clone();
     let ab_flag = Arc::clone(adblock_flag);
 
-    let mut init_script = String::from(CONTENT_SHORTCUT_JS);
+    // First, so that it can keep the original error page's script errors out of the dev log.
+    let mut init_script = error_page::script(&NEWTAB_ATTRS.read().map(|a| a.clone()).unwrap_or_default());
+    init_script.push_str(CONTENT_SHORTCUT_JS);
     init_script.push_str(DEV_INSPECTOR_JS);
     init_script.push_str(PASSKEY_BRIDGE_JS);
     #[cfg(target_os = "windows")]
@@ -1590,9 +1621,13 @@ fn create_tab(
     }
 
     let mut builder = WebViewBuilder::new_with_web_context(web_context)
-        .with_custom_protocol("rustbrowser".into(), |_webview_id, _req| {
-            let attrs = NEWTAB_ATTRS.read().map(|a| a.clone()).unwrap_or_default();
-            let html = NEWTAB_HTML.replacen(NEWTAB_DEFAULT_ATTRS, &attrs, 1);
+        .with_custom_protocol("rustbrowser".into(), |_webview_id, req| {
+            let html = if error_page::is_crash_page(&req.uri().to_string()) {
+                error_page::CRASH_HTML.to_string()
+            } else {
+                let attrs = NEWTAB_ATTRS.read().map(|a| a.clone()).unwrap_or_default();
+                NEWTAB_HTML.replacen(NEWTAB_DEFAULT_ATTRS, &attrs, 1)
+            };
             Response::builder()
                 .status(StatusCode::OK)
                 .header("Content-Type", "text/html; charset=utf-8")
@@ -1786,6 +1821,8 @@ fn create_tab(
         audible: false,
         opener: opener.map(|t| t.id),
         has_page: filled_by_opener,
+        error_page: false,
+        crashed: false,
         agent_site: None,
         agent_until: None,
         notifying_until: None,
@@ -2663,7 +2700,7 @@ fn main() -> wry::Result<()> {
             Event::UserEvent(user_event) => match user_event {
                 UserEvent::TitleChanged(id, title) => {
                     if let Some(tab) = tabs.get_mut(&id) {
-                        if !tab.sleeping {
+                        if !tab.sleeping && !tab.crashed {
                             tab.title = if title.is_empty() {
                                 tab.url.clone()
                             } else {
@@ -2692,10 +2729,12 @@ fn main() -> wry::Result<()> {
                     }
                 }
                 UserEvent::UrlChanged { id, url, same_page } => {
+                    let crash_page = error_page::is_crash_page(&url);
                     let url = public_url(url);
                     if let Some(tab) = tabs.get_mut(&id) {
+                        tab.crashed = crash_page;
                         // A sleeping tab shows about:blank but keeps its own address.
-                        let real = url != "about:blank" || !tab.has_page;
+                        let real = !crash_page && (url != "about:blank" || !tab.has_page);
                         if !tab.sleeping && real {
                             tab.has_page = true;
                             tab.url = url.clone();
@@ -2730,7 +2769,18 @@ fn main() -> wry::Result<()> {
                     blocked_count += adblock::take_blocked_requests();
                     if let Some(tab) = tabs.get_mut(&id) {
                         tab.loading = if tab.sleeping { false } else { loading };
-                        if !loading && !tab.sleeping {
+                        if loading {
+                            tab.error_page = false;
+                            // A reload that overtakes the crash page brings the page back without
+                            // a change of address, so `UrlChanged` alone would miss it.
+                            tab.crashed =
+                                tab.webview.url().is_ok_and(|url| error_page::is_crash_page(&url));
+                        } else if tab.error_page || tab.crashed {
+                            // The tab may have been made before the theme was changed.
+                            let script = own_page_settings_script(&data.settings);
+                            let _ = tab.webview.evaluate_script(&script);
+                        }
+                        if !loading && !tab.sleeping && !tab.crashed {
                             // An address that turned out to be a download leaves the page as it was.
                             if let Ok(url) = tab.webview.url().map(public_url) {
                                 if !url.is_empty() && url != "about:blank" {
@@ -2740,7 +2790,9 @@ fn main() -> wry::Result<()> {
                             if tab.title == "Loading..." {
                                 tab.title.clone_from(&tab.url);
                             }
-                            inject_matching_userscripts(tab, &data.userscripts);
+                            if !tab.error_page {
+                                inject_matching_userscripts(tab, &data.userscripts);
+                            }
                             // WebView2 counts every script run from here as a click by the person,
                             // which lets pop-ups through, so only send settings that are in use.
                             if !data.mock_rules.is_empty() || extra_ui.net_throttle != "online" {
@@ -2971,6 +3023,26 @@ fn main() -> wry::Result<()> {
                     if let Ok(msg_json) = serde_json::to_string(&msg) {
                         let script = format!("if(window.onToast) window.onToast({msg_json});");
                         let _ = chrome_webview.evaluate_script(&script);
+                    }
+                }
+                #[cfg(target_os = "windows")]
+                UserEvent::ErrorPageShown(id) => {
+                    if let Some(tab) = tabs.get_mut(&id) {
+                        tab.error_page = true;
+                    }
+                }
+                #[cfg(target_os = "windows")]
+                UserEvent::PageCrashed(id) => {
+                    if let Some(tab) = tabs.get_mut(&id) {
+                        // When the crash page itself cannot run, trying again would never end.
+                        if !tab.sleeping && !tab.crashed {
+                            tab.crashed = true;
+                            tab.audible = false;
+                            if tab.title == "Loading..." {
+                                tab.title.clone_from(&tab.url);
+                            }
+                            let _ = tab.webview.load_url(&loadable_url(&error_page::crash_url(&tab.url)));
+                        }
                     }
                 }
                 UserEvent::AdBlocked => {
@@ -3704,7 +3776,7 @@ fn main() -> wry::Result<()> {
                         if let Some(tab) = tabs.get_mut(&active_tab) {
                             tab.url = target.clone();
                             tab.loading = target != NEWTAB_URL;
-                            let _ = tab.webview.load_url(&target);
+                            let _ = tab.webview.load_url(&loadable_url(&target));
                             let _ = tab.webview.focus();
                         }
                         sync_chrome_ui(
@@ -4172,7 +4244,7 @@ fn main() -> wry::Result<()> {
                         if let Some(tab) = tabs.get_mut(&active_tab) {
                             tab.url = data.settings.home_url.clone();
                             tab.loading = tab.url != NEWTAB_URL;
-                            let _ = tab.webview.load_url(&tab.url);
+                            let _ = tab.webview.load_url(&loadable_url(&tab.url));
                         }
                         sync_chrome_ui(
                             &chrome_webview,
@@ -6690,5 +6762,7 @@ mod tests {
     fn new_tab_page_keeps_its_own_address() {
         assert_eq!(public_url("http://rustbrowser.newtab/".into()), NEWTAB_URL);
         assert_eq!(public_url("https://a.id/".into()), "https://a.id/");
+        assert_eq!(public_url(loadable_url(NEWTAB_URL)), NEWTAB_URL);
+        assert_eq!(loadable_url("https://example.com/"), "https://example.com/");
     }
 }

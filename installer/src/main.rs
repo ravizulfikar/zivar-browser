@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod identity;
 mod paint;
 mod setup;
 mod text;
