@@ -23,15 +23,6 @@ jobs:
           find target -name WebView2Loader.dll -path '*x64*' | head -1 | xargs -I{} cp {} out/
       - uses: actions/upload-artifact@v4
         with: { name: out, path: out, retention-days: 1 }
-  unit:
-    runs-on: windows-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/cache@v4
-        with: { path: "target\n~/.cargo/registry", key: "tmp-dl-unit-${{ github.sha }}", restore-keys: tmp-dl-unit- }
-      - run: cargo test 2>&1 | Select-String -Pattern "^test |^warning|^error|panicked|-->|test result"
-        shell: pwsh
   e2e:
     needs: build
     runs-on: windows-latest

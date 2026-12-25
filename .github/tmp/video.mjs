@@ -25,7 +25,7 @@ const srv = http.createServer(async (q, r) => {
   if (u.pathname === "/alir") return html("Film alir: bagian 1", `<video id=v width=640 height=360 muted autoplay loop></video><script>(async()=>{for(const x of ['master','v0'])await fetch('/hls/'+x+'.m3u8');v.src=URL.createObjectURL(await(await fetch('/film.mp4')).blob())})()</script>`);
   if (u.pathname === "/bingkai") return html("Halaman luar", `<iframe id=f src="http://localhost:8123/alir" width=700 height=420 style="border:0"></iframe>`);
   if (u.pathname === "/tertanam") return html("Film tertanam", `<video src="/hls/master.m3u8" width=640 height=360></video>`);
-  if (u.pathname === "/berteks") return html("Film berteks", `<video src="/hls/berteks.m3u8" width=640 height=360></video>`);
+  if (u.pathname === "/berteks") return html("Film berteks", `<video src="/hls/master.m3u8" width=640 height=360><track kind=subtitles srclang=id src="/hls/teks.vtt"></video>`);
   if (u.pathname === "/kosong") return html("Tidak ada film", `<p>kosong</p>`);
   const own = u.hostname === "localhost" ? /^http:\/\/localhost:8123\//.test(q.headers.referer || "") : /sesi=/.test(cookie), f = path.join(S, path.normalize(u.pathname));
   if (!own) { r.statusCode = 403; return r.end("masuk dulu"); } if (!fs.existsSync(f)) { r.statusCode = 404; return r.end(); }
