@@ -3142,11 +3142,11 @@
       const { step } = card;
       const isBusy = step === "looking" || step === "installing";
       videoEl("title").textContent = {
-        tools: "Get the video tools?", installing: "Getting the video tools", looking: "Looking for the video",
+        tools: "Download additional tools?", installing: "Downloading additional tools", looking: "Looking for the video",
         choose: "Download this video?", list: "Download this playlist?", failed: "This video did not work",
       }[step];
       videoEl("text").textContent = {
-        tools: `To save this video, Zivar needs yt-dlp, Deno and FFmpeg. It downloads them once from GitHub (about ${card.megabytes} MB). They only run while you download a video.`,
+        tools: `This video needs additional tools, about ${card.megabytes} MB, only once. They are optional: everything else in Zivar works without them. You can see and remove them in About Zivar.`,
         installing: `${card.percent}% done. Zivar looks for the video after this.`,
         looking: card.title || hostOf(card.page),
         list: "Each video is a download of its own, in one folder. Only download videos that you may keep.",
@@ -3162,7 +3162,8 @@
       videoEl("name").setAttribute("aria-label", step === "list" ? "Folder name" : "File name");
       const yes = videoAsk.querySelector("[data-answer=yes]");
       yes.hidden = isBusy;
-      yes.textContent = { tools: "Get them", failed: "Try again" }[step] || "Download";
+      yes.textContent = { failed: "Try again" }[step] || "Download";
+      videoAsk.querySelector("[data-answer=cancel]").textContent = step === "tools" ? "Not now" : "Cancel";
       videoAsk.querySelector("[data-answer=later]").hidden = !isChoice;
       yes.disabled = false;
       if (!isNew) return;

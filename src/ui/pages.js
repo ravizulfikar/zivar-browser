@@ -1351,10 +1351,50 @@ PANELS.about = {
         h("div.set-row.about-update", null,
           h("div.set-text", { role: "status" }, h("div.list-title", { id: "update-title" }), h("div.list-sub", { id: "update-note" })),
           button("", () => sendIpc({ type: updateView().action }), "primary", { id: "update-btn" }),
-          h("progress", { id: "update-bar", max: 100, "aria-labelledby": "update-title" }))));
+          h("progress", { id: "update-bar", max: 100, "aria-labelledby": "update-title" }))),
+      h("div", { id: "about-tools" }));
     syncUpdate();
+    drawTools();
+    sendIpc({ type: "list_tools" });
   },
 };
+
+// The programs that Zivar uses for some videos. Null until the app has told about them.
+let toolsState = null;
+window.onTools = (state) => {
+  toolsState = state;
+  drawTools();
+};
+
+const TOOL_USES = {
+  "yt-dlp": ["Finds and downloads the videos of websites", "https://github.com/yt-dlp/yt-dlp"],
+  Deno: ["Runs the scripts that some video websites need", "https://deno.com/"],
+  FFmpeg: ["Puts picture, sound and subtitles into one file", "https://ffmpeg.org/"],
+};
+
+function drawTools() {
+  const box = document.getElementById("about-tools");
+  if (!box || !toolsState) return;
+  const { tools, canInstall, megabytes, percent, problem } = toolsState;
+  const isBusy = percent !== null;
+  const isThere = (tool) => tool.version !== null;
+  const rows = tools.map((tool) => {
+    const [use, website] = TOOL_USES[tool.name];
+    return item({ title: tool.name, sub: use, hint: website, onOpen: () => sendIpc({ type: "new_tab", url: website }) },
+      h("span.list-sub", null, isThere(tool) ? tool.version || "Installed" : "Not installed"));
+  });
+  const all = tools.every(isThere);
+  const note = problem || (isBusy ? `${percent}% done. You can keep browsing.`
+    : !canInstall ? "Install the missing ones with the package manager of your system. Deno is only needed for YouTube."
+    : all ? "Zivar keeps them up to date. They run only while a video needs them." : `Downloads them once from GitHub, about ${megabytes} MB. Zivar also asks when a video needs them.`);
+  const change = h("div.set-row.about-update", null,
+    h("div.set-text", { role: "status" }, h("div.list-title", null, isBusy ? "Downloading additional tools" : all ? "All tools are installed" : "Not all tools are installed"), h("div.list-sub", null, note)),
+    canInstall && !isBusy && (tools.some(isThere) && all
+      ? sureButton(null, "Remove", "Remove the tools", () => sendIpc({ type: "remove_tools" }))
+      : button("Download", () => { window.onTools({ ...toolsState, percent: 0, problem: null }); sendIpc({ type: "install_tools" }); })),
+    isBusy && h("progress", { max: 100, value: percent, "aria-label": "Progress" }));
+  box.replaceChildren(group("Additional tools", "Optional. They are only for videos that are not a plain file, such as YouTube. Everything else works without them.", ...rows, change));
+}
 
 // How far the update is. The app reports it; null until the person asks for an update.
 let updateState = null;

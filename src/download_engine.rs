@@ -1279,7 +1279,7 @@ impl Shared {
     /// after a pause.
     fn download_video(self: &Arc<Self>, id: u32, plan: &mut Plan, login: &Login, private: bool, run: &Run) -> End {
         let Some(tools) = video_tools::find() else {
-            return End::Failed("The video tools are gone. Choose Download video on the page to get them again".into());
+            return End::Failed("The additional tools are gone. Choose Download video on the page to get them again".into());
         };
         let settings = open(&self.settings).clone();
         if plan.path.as_os_str().is_empty() {

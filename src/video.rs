@@ -603,7 +603,7 @@ fn run_in(scratch: &Path, tools: &Tools, visit: &Visit, args: &[String], stopper
     let _relay = if connection::follows_system() {
         None
     } else {
-        let relay = relay::Relay::start().map_err(|err| format!("Zivar could not connect the video tools ({err})"))?;
+        let relay = relay::Relay::start().map_err(|err| format!("Zivar could not connect the additional tools ({err})"))?;
         secrets += &option("--proxy", &relay.address());
         Some(relay)
     };
@@ -640,11 +640,11 @@ fn run_in(scratch: &Path, tools: &Tools, visit: &Visit, args: &[String], stopper
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
 
-    let mut child = command.spawn().map_err(|err| format!("The video tools could not be started ({err})"))?;
+    let mut child = command.spawn().map_err(|err| format!("The additional tools could not be started ({err})"))?;
     if let Err(err) = stopper.holds(&child) {
         let _ = child.kill();
         let _ = child.wait();
-        return Err(format!("The video tools could not be started ({err})"));
+        return Err(format!("The additional tools could not be started ({err})"));
     }
     if let Some(mut input) = child.stdin.take() {
         let _ = input.write_all(secrets.as_bytes());

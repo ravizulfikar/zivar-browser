@@ -607,6 +607,10 @@ const NOTIFICATION_BRIDGE_JS: &str = r#"
 enum IpcCommand {
     Ready,
     UpdateInstall,
+    /// Tells the page about Zivar which additional tools are there, see `video_tools`.
+    ListTools,
+    InstallTools,
+    RemoveTools,
     Restart,
     OpenReleases,
     Navigate { url: String },
@@ -1011,6 +1015,7 @@ enum UserEvent {
     PlaylistFound { ask: u32, found: Result<video::Playlist, String> },
     VideoToolsProgress { ask: u32, percent: u32 },
     VideoToolsReady { ask: u32, result: Result<(), String> },
+    ToolsRemoved(Result<(), String>),
     GrabStep(u32, grabber::Step),
     GrabDone(u32, Result<(), String>),
     /// Starts the downloads that were running when Zivar closed.
@@ -2361,6 +2366,29 @@ fn trim_downloads(downloads: &mut Vec<storage::DownloadItem>) {
     });
 }
 
+/// Gets the additional tools for the question with this number about a video.
+fn install_tools(proxy: &EventLoopProxy<UserEvent>, ask: u32) {
+    let proxy = proxy.clone();
+    std::thread::spawn(move || {
+        let result = video_tools::install(&|percent| {
+            let _ = proxy.send_event(UserEvent::VideoToolsProgress { ask, percent });
+        });
+        let _ = proxy.send_event(UserEvent::VideoToolsReady { ask, result: result.map(drop) });
+    });
+}
+
+/// Tells the page about Zivar about the additional tools. `percent` is set while they arrive.
+fn tell_tools(chrome_webview: &WebView, percent: Option<u32>, problem: Option<String>) {
+    let state = serde_json::json!({
+        "tools": video_tools::list(),
+        "canInstall": video_tools::can_install(),
+        "megabytes": video_tools::DOWNLOAD_MB,
+        "percent": percent,
+        "problem": problem,
+    });
+    let _ = chrome_webview.evaluate_script(&format!("window.onTools({state});"));
+}
+
 /// Shows a message outside of the window.
 fn notify(title: String, body: String) {
     std::thread::spawn(move || {
@@ -3475,7 +3503,7 @@ fn main() -> wry::Result<()> {
                     } else if video_tools::can_install() {
                         ask.show(&chrome_webview, VideoStep::Tools { megabytes: video_tools::DOWNLOAD_MB });
                     } else {
-                        ask.show(&chrome_webview, VideoStep::Failed { message: "Zivar needs yt-dlp and FFmpeg for this. Install both with the package manager of your system, then try again" });
+                        ask.show(&chrome_webview, VideoStep::Failed { message: "This video needs additional tools. The page About Zivar shows which ones to install" });
                     }
                 }
             };
@@ -4554,12 +4582,17 @@ fn main() -> wry::Result<()> {
                         }
                     }
                 }
+                UserEvent::ToolsRemoved(result) => {
+                    tell_tools(&chrome_webview, None, result.err());
+                }
                 UserEvent::VideoToolsProgress { ask: id, percent } => {
+                    tell_tools(&chrome_webview, Some(percent), None);
                     if let Some(ask) = video_ask.as_ref().filter(|ask| ask.id == id) {
                         ask.show(&chrome_webview, VideoStep::Installing { percent });
                     }
                 }
                 UserEvent::VideoToolsReady { ask: id, result } => {
+                    tell_tools(&chrome_webview, None, result.as_ref().err().cloned());
                     if let Some(ask) = video_ask.as_ref().filter(|ask| ask.id == id) {
                         match result {
                             Ok(()) => {
@@ -5887,13 +5920,7 @@ fn main() -> wry::Result<()> {
                                 }
                                 VideoAnswer::Install => {
                                     ask.show(&chrome_webview, VideoStep::Installing { percent: 0 });
-                                    let proxy = proxy.clone();
-                                    std::thread::spawn(move || {
-                                        let result = video_tools::install(&|percent| {
-                                            let _ = proxy.send_event(UserEvent::VideoToolsProgress { ask: id, percent });
-                                        });
-                                        let _ = proxy.send_event(UserEvent::VideoToolsReady { ask: id, result: result.map(drop) });
-                                    });
+                                    install_tools(&proxy, id);
                                 }
                                 VideoAnswer::Playlist => {
                                     ask.wants_list = true;
@@ -6819,6 +6846,19 @@ fn main() -> wry::Result<()> {
                     IpcCommand::ShowPageTab => {
                         if let Some(id) = page_tab(&tabs, active_tab) {
                             send!(IpcCommand::SwitchTab { id });
+                        }
+                    }
+                    IpcCommand::ListTools => tell_tools(&chrome_webview, None, None),
+                    // No question has this number, so only the page about Zivar follows it.
+                    IpcCommand::InstallTools => install_tools(&proxy, 0),
+                    IpcCommand::RemoveTools => {
+                        if downloads.iter().any(|d| d.video && d.state == downloads::ACTIVE) {
+                            tell_tools(&chrome_webview, None, Some("A video is downloading now. Try again when it is over.".into()));
+                        } else {
+                            let proxy = proxy.clone();
+                            std::thread::spawn(move || {
+                                let _ = proxy.send_event(UserEvent::ToolsRemoved(video_tools::remove()));
+                            });
                         }
                     }
                     IpcCommand::UpdateInstall => {
