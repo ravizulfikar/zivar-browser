@@ -2770,7 +2770,10 @@ fn main() -> wry::Result<()> {
                 active_tab = $tab;
                 split_tab = other_side(extra_ui.split_pair, active_tab);
                 front_tabs.insert(active_workspace.clone(), active_tab);
-                // A page of Zivar works on the website that was in front before it.
+                // A page of Zivar works on the website that was in front before it. Coming from
+                // another workspace, it goes on with the one that it had.
+                let before = before
+                    .filter(|id| tabs.get(id).is_some_and(|t| t.workspace == active_workspace));
                 if let Some(tab) = tabs.get_mut(&active_tab).filter(|t| t.is_own_page()) {
                     tab.opener = before.or(tab.opener);
                 }
@@ -4604,6 +4607,12 @@ fn main() -> wry::Result<()> {
                         // Each workspace has its own sign-ins, so this clears those of the one in
                         // use. The first one shares its profile with the interface.
                         let jar = data.jar(None, &active_workspace);
+                        // Only a tab with these sign-ins can clear them, and the workspace may have
+                        // nothing but tabs in containers or incognito.
+                        if jar.is_some() && !tabs.values().any(|t| t.jar == jar) {
+                            let _ = make_tab!(NEWTAB_URL);
+                            relayout!();
+                        }
                         let inside = match &jar {
                             None => Some(&chrome_webview),
                             Some(_) => tabs.values().find(|t| t.jar == jar).map(|t| &t.webview),
