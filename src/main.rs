@@ -860,6 +860,9 @@ enum UserEvent {
     /// Makes a page's tab the one in use if the page still has the focus.
     #[cfg(target_os = "windows")]
     FollowPage(u32),
+    /// The focus went to the toolbar, the tabs or the address bar.
+    #[cfg(target_os = "windows")]
+    ToolbarEntered,
     #[cfg(target_os = "windows")]
     NotificationShown(u32, bool),
     #[cfg(target_os = "windows")]
@@ -2401,6 +2404,8 @@ fn main() -> wry::Result<()> {
     }
     let chrome_webview = chrome_builder.build_as_child(&window)?;
     attach_windows_hotkeys(&chrome_webview, &proxy);
+    #[cfg(target_os = "windows")]
+    tab_events::on_focus(&chrome_webview, &proxy, || UserEvent::ToolbarEntered);
     set_webview_low_memory(&chrome_webview);
 
     // Lightweight background Auto Memory Saver ticker (every 30s)
@@ -2463,9 +2468,9 @@ fn main() -> wry::Result<()> {
     // The tab in front and since when.
     #[cfg(target_os = "windows")]
     let mut in_front = (0u32, std::time::Instant::now());
-    // The page that got the focus last.
+    // The page that has the focus, or had it until the person left for another program.
     #[cfg(target_os = "windows")]
-    let mut entered_page = 0u32;
+    let mut entered_page: Option<u32> = None;
 
     let first_tabs = if restore_session {
         data.session.clone()
@@ -2675,6 +2680,19 @@ fn main() -> wry::Result<()> {
                     }
                     send!(IpcCommand::SwitchTab { id });
                     show_window(&window);
+                }
+            };
+        }
+        // Makes the other side of split view the one in use. Both pages stay where they are, and
+        // so does the focus: the person may be typing in the address bar by now.
+        #[cfg(target_os = "windows")]
+        macro_rules! follow_split {
+            () => {
+                if let Some(other) = split_tab.filter(|_| !page_fullscreen) {
+                    split_tab = Some(active_tab);
+                    active_tab = other;
+                    wake_tab!(other);
+                    sync!();
                 }
             };
         }
@@ -3291,20 +3309,27 @@ fn main() -> wry::Result<()> {
                 }
                 #[cfg(target_os = "windows")]
                 UserEvent::PageEntered(id) => {
-                    entered_page = id;
+                    entered_page = Some(id);
                     let _ = proxy.send_event(UserEvent::FollowPage(id));
+                }
+                #[cfg(target_os = "windows")]
+                UserEvent::ToolbarEntered => {
+                    // The toolbar now has to act on the page that was in use until this moment.
+                    if entered_page.take().is_some_and(|id| split_tab == Some(id)) {
+                        follow_split!();
+                    }
                 }
                 #[cfg(target_os = "windows")]
                 UserEvent::FollowPage(id) => {
                     // The address bar and the lit tab follow the side of split view in use.
-                    if split_tab != Some(id) || entered_page != id || page_fullscreen {
+                    if split_tab != Some(id) || entered_page != Some(id) {
                         return;
                     }
                     // Here too, a late event must not undo a switch. A quick click looks the same
                     // and sends nothing more, so see later whether the page still has the focus.
                     let wait = std::time::Duration::from_millis(500);
                     if in_front.1.elapsed() > wait {
-                        send!(IpcCommand::SwitchTab { id });
+                        follow_split!();
                     } else {
                         let later = proxy.clone();
                         std::thread::spawn(move || {

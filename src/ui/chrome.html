@@ -4351,6 +4351,8 @@
       const focused = document.hasFocus() && document.activeElement === urlInput;
       const isInternal = siteInfo(tab.url).kind === "internal" && !/^(data|about|file):/.test(tab.url);
       if (!focused || reset) urlInput.value = isInternal ? "" : tab.url;
+      // The page in use can change right after a click here; typing must still replace it all.
+      if (focused && reset) urlInput.select();
       urlDisplay.innerHTML = "<b></b><span></span>";
       try {
         const u = new URL(tab.url);

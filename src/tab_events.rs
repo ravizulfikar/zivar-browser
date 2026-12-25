@@ -63,6 +63,25 @@ pub fn finish_new_window(request: u32, webview: Option<&WebView>) {
     }
 }
 
+/// Sends an event each time the focus goes into this webview.
+pub fn on_focus(
+    webview: &WebView,
+    proxy: &EventLoopProxy<UserEvent>,
+    event: impl Fn() -> UserEvent + 'static,
+) {
+    let p = proxy.clone();
+    let mut token = 0i64;
+    unsafe {
+        let _ = webview.controller().add_GotFocus(
+            &FocusChangedEventHandler::create(Box::new(move |_, _| {
+                let _ = p.send_event(event());
+                Ok(())
+            })),
+            &mut token,
+        );
+    }
+}
+
 pub fn attach(webview: &WebView, id: u32, proxy: &EventLoopProxy<UserEvent>) {
     let core = webview.webview();
     let controller = webview.controller();
@@ -92,14 +111,7 @@ pub fn attach(webview: &WebView, id: u32, proxy: &EventLoopProxy<UserEvent>) {
             &mut token,
         );
 
-        let p = proxy.clone();
-        let _ = controller.add_GotFocus(
-            &FocusChangedEventHandler::create(Box::new(move |_, _| {
-                let _ = p.send_event(UserEvent::PageEntered(id));
-                Ok(())
-            })),
-            &mut token,
-        );
+        on_focus(webview, proxy, move || UserEvent::PageEntered(id));
 
         let p = proxy.clone();
         let _ = core.add_HistoryChanged(
