@@ -4060,8 +4060,10 @@ fn main() -> wry::Result<()> {
                                 page_fullscreen = false;
                                 update_fullscreen!();
                             }
-                            let next =
-                                tab_after_closing(&tabs, &tab_order, idx, &active_workspace, opener);
+                            // The other side of split view is on screen already, so it stays.
+                            let next = split_tab.filter(|_| active_tab == id).or_else(|| {
+                                tab_after_closing(&tabs, &tab_order, idx, &active_workspace, opener)
+                            });
                             if next.is_none() {
                                 let new_id = next_tab_id;
                                 next_tab_id += 1;
