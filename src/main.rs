@@ -3737,7 +3737,8 @@ fn main() -> wry::Result<()> {
                         #[cfg(target_os = "windows")]
                         downloads::decide(offer.id, found.is_some());
                         if let Some(found) = found {
-                            let offer = *offer;
+                            let mut offer = *offer;
+                            offer.filename = downloads::without_number(&offer.filename, &found.file_name());
                             quit_warning_shown = false;
                             let ask = data.settings.downloads.ask;
                             let tab = tabs.get(&offer.tab_id).or(downloading_tabs.iter().find(|t| t.id == offer.tab_id));

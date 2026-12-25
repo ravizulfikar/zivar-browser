@@ -95,6 +95,20 @@ pub struct Found {
     pub mime: String,
 }
 
+impl Found {
+    /// The name that the server gives the file, or else the one in its address.
+    pub fn file_name(&self) -> String {
+        let name = || {
+            let name = rules::name_from_url(&self.address);
+            match extension_for(&self.mime).filter(|_| rules::extension(&name).is_empty()) {
+                Some(extension) => format!("{name}.{extension}"),
+                None => name,
+            }
+        };
+        self.name.clone().unwrap_or_else(name)
+    }
+}
+
 pub struct New {
     pub url: String,
     /// The page with the link.
@@ -196,13 +210,7 @@ impl Plan {
             return;
         }
         if !self.named {
-            self.name = found.name.clone().unwrap_or_else(|| {
-                let name = rules::name_from_url(&found.address);
-                match extension_for(&found.mime).filter(|_| rules::extension(&name).is_empty()) {
-                    Some(extension) => format!("{name}.{extension}"),
-                    None => name,
-                }
-            });
+            self.name = found.file_name();
             self.named = true;
         }
         let dir = if kind_folders { self.dir.join(rules::folder_of(rules::kind_of(&self.name))) } else { self.dir.clone() };

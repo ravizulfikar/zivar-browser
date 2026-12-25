@@ -139,6 +139,15 @@ pub fn release(path: &Path) {
     claimed(|claimed| claimed.remove(path));
 }
 
+/// Takes back the number that WebView2 puts behind a name when its own folder already has such a
+/// file. Zivar may save elsewhere, and counts itself.
+pub fn without_number(suggested: &str, real: &str) -> String {
+    let ((stem, ext), (real_stem, real_ext)) = (split_extension(suggested), split_extension(real));
+    let number = stem.strip_prefix(real_stem).and_then(|rest| rest.strip_prefix(" (")?.strip_suffix(')'));
+    let is_numbered = number.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    if is_numbered && ext == real_ext { real } else { suggested }.to_string()
+}
+
 /// Splits off the extension with its dot, and keeps double ones such as `.tar.gz` whole.
 fn split_extension(filename: &str) -> (&str, &str) {
     let Some(dot) = filename.rfind('.').filter(|&i| i > 0) else {
@@ -724,6 +733,14 @@ mod tests {
         }
         for name in ["laporan.exe.pdf", "exe", "foto.jpg", "arsip.zip"] {
             assert!(!can_harm(Path::new(name)), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_number_of_webview2_is_taken_back() {
+        assert_eq!(without_number("a (1).tar.gz", "a.tar.gz"), "a.tar.gz");
+        for (suggested, real) in [("a (1).zip", "a (1).zip"), ("a (x).zip", "a.zip"), ("a (1).zip", "a.exe"), ("b.zip", "a.zip")] {
+            assert_eq!(without_number(suggested, real), suggested);
         }
     }
 
