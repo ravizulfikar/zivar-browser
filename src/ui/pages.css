@@ -354,6 +354,11 @@ body.sidebar-collapsed .workspace-chip {
   gap: 10px;
 }
 
+.set-row.set-waits {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.set-line[hidden],
 .set-row[hidden],
 .filtered {
   display: none !important;
@@ -636,6 +641,10 @@ body.sidebar-collapsed .workspace-chip {
 
 .set-row.stack .set-note {
   margin: 0;
+}
+
+.set-row.stack .set-error {
+  color: var(--danger);
 }
 
 .set-row.stack .set-note:empty {

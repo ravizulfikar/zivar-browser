@@ -1,5 +1,6 @@
-//! Connections of the API client. They differ from those of ureq in two ways: every address of a
-//! host gets a chance soon, and a request can be stopped while its server is still silent.
+//! Connections of the API client and the updates. They differ from those of ureq in three ways:
+//! every address of a host gets a chance soon, a request can be stopped while its server is still
+//! silent, and they use the DNS server and the proxy that the person chose for Zivar.
 //!
 //! Windows spends two seconds on a local address that no one listens on. `localhost` starts with
 //! the IPv6 one, while most development servers only listen on the other.
@@ -9,20 +10,57 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::time::{Duration, Instant};
-use ureq::unversioned::resolver::DefaultResolver;
+use ureq::config::{Config, ConfigBuilder};
+use ureq::http::Uri;
+use ureq::typestate::AgentScope;
+use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
 use ureq::unversioned::transport::{
     Buffers, ConnectProxyConnector, ConnectionDetails, Connector, Either, LazyBuffers,
     NativeTlsConnector, NextTimeout, Transport,
 };
+
+use crate::connection;
 
 /// How long an address may take before the next one is tried beside it.
 const HEAD_START: Duration = Duration::from_millis(250);
 /// The same for this computer, which answers at once or not at all.
 const LOCAL_HEAD_START: Duration = Duration::from_millis(20);
 
-pub fn agent(config: ureq::config::Config) -> ureq::Agent {
+pub fn agent(mut config: ConfigBuilder<AgentScope>) -> ureq::Agent {
+    if !connection::follows_system() {
+        // Without this, ureq would still use a proxy from the environment variables.
+        config = config.proxy(None);
+    }
     let connector = ().chain(ConnectProxyConnector::default()).chain(Direct).chain(NativeTlsConnector::default());
-    ureq::Agent::with_parts(config, connector, DefaultResolver::default())
+    ureq::Agent::with_parts(config.build(), connector, ChosenResolver::default())
+}
+
+/// Finds the addresses to connect to. Those are of the proxy when it stands in between.
+#[derive(Debug, Default)]
+struct ChosenResolver(DefaultResolver);
+
+impl Resolver for ChosenResolver {
+    fn resolve(&self, uri: &Uri, config: &Config, timeout: NextTimeout) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        if connection::follows_system() {
+            return self.0.resolve(uri, config, timeout);
+        }
+        let (host, port) = target(uri)?;
+        let addresses = connection::addresses(host, port).map_err(|err| match err.kind() {
+            ErrorKind::NotFound => ureq::Error::HostNotFound,
+            _ => err.into(),
+        })?;
+        if addresses.is_empty() {
+            return Err(ureq::Error::HostNotFound);
+        }
+        let mut result = self.empty();
+        addresses.into_iter().take(16).for_each(|address| result.push(address));
+        Ok(result)
+    }
+}
+
+fn target(uri: &Uri) -> Result<(&str, u16), ureq::Error> {
+    let host = uri.host().ok_or(ureq::Error::HostNotFound)?;
+    Ok((host, uri.port_u16().unwrap_or(if uri.scheme_str() == Some("https") { 443 } else { 80 })))
 }
 
 /// Ends a request from another thread by closing the connection that it uses.
@@ -102,7 +140,16 @@ impl<In: Transport> Connector<In> for Direct {
             Some(time_left) => TcpStream::connect_timeout(&address, time_left),
             None => TcpStream::connect(address),
         })
-        .map_err(|err| explain(err, details.timeout, time_left))?;
+        .map_err(|err| match details.uri.host().and_then(connection::proxy_to) {
+            Some(proxy) if err.kind() != ErrorKind::TimedOut => {
+                io::Error::other(format!("the proxy {proxy} does not answer ({err})")).into()
+            }
+            _ => explain(err, details.timeout, time_left),
+        })?;
+        if !connection::follows_system() {
+            let (host, port) = target(details.uri)?;
+            connection::greet(&socket, host, port, time_left)?;
+        }
         let _ = socket.set_nodelay(true);
         let buffers = LazyBuffers::new(details.config.input_buffer_size(), details.config.output_buffer_size());
         Ok(Some(Either::B(Connection { socket: Arc::new(socket), buffers })))

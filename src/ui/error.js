@@ -191,7 +191,7 @@
           broken: COMPUTER,
           title: "Can't look up website addresses",
           text: "The DNS server that turns names into addresses isn't answering.",
-          tips: ["Restart the modem or router", "Check the DNS settings in Windows"],
+          tips: ["Check the DNS server in Zivar, under Settings > Network", "Restart the modem or router", "Check the DNS settings in Windows"],
           whenOnline: true,
         };
       case "ERR_CONNECTION_REFUSED":
@@ -255,8 +255,8 @@
         return {
           broken: COMPUTER,
           title: "The proxy server isn't working",
-          text: "Windows is set to use a proxy, and it didn't pass the page on.",
-          tips: ["Check the proxy in Windows Settings, under Network and internet", "Turn off your VPN and try again"],
+          text: "Zivar is set to use a proxy, and it didn't pass the page on.",
+          tips: ["Check the proxy in Zivar, under Settings > Network", "If Zivar uses the proxy of the system, check it in Windows Settings, under Network and internet", "Turn off your VPN and try again"],
         };
       case "ERR_TOO_MANY_REDIRECTS":
         return {

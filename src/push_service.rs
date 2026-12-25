@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use std::collections::HashMap;
 use std::io::ErrorKind;
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::TcpStream;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant, SystemTime};
 use tungstenite::client::{IntoClientRequest, uri_mode};
@@ -315,10 +315,7 @@ fn connect(server: &str, uaid: &mut String, report: &impl Fn(Event)) -> Option<S
         Mode::Tls => 443,
     });
 
-    let tcp = (host.trim_matches(['[', ']']), port)
-        .to_socket_addrs()
-        .ok()?
-        .find_map(|address| TcpStream::connect_timeout(&address, NETWORK_TIMEOUT).ok())?;
+    let tcp = crate::connection::open(&host, port, NETWORK_TIMEOUT).ok()?;
     tcp.set_read_timeout(Some(NETWORK_TIMEOUT)).ok()?;
     tcp.set_write_timeout(Some(NETWORK_TIMEOUT)).ok()?;
     let _ = tcp.set_nodelay(true);

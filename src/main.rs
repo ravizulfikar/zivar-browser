@@ -5,6 +5,7 @@ mod adblock;
 mod agent;
 mod api_client;
 mod api_connect;
+mod connection;
 mod downloads;
 mod error_page;
 mod groups;
@@ -71,6 +72,11 @@ const DEFAULT_HOME_URL: &str = "https://www.google.com/";
 // two colors. Full color costs about 4 MB of GPU memory with one tab and 10 MB with four.
 #[cfg(target_os = "windows")]
 const WEBVIEW2_ECO_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --enable-low-end-device-mode --disable-rgba-4444-textures --js-flags=--max-old-space-size=192 --renderer-process-limit=3 --disk-cache-size=20971520 --media-cache-size=20971520 --disable-gpu-shader-disk-cache";
+/// The arguments of the engine. They have to be the same for every webview of a data folder.
+#[cfg(target_os = "windows")]
+fn webview_args() -> String {
+    format!("{WEBVIEW2_ECO_ARGS}{}", connection::in_use().browser_args())
+}
 const NEWTAB_HTML: &str = include_str!("ui/newtab.html");
 const NEWTAB_DEFAULT_ATTRS: &str = r#"data-theme="dark" data-search="google""#;
 /// `<html>` attributes that give the new tab page the browser's theme and search engine.
@@ -586,7 +592,7 @@ const NOTIFICATION_BRIDGE_JS: &str = r#"
 enum IpcCommand {
     Ready,
     UpdateInstall,
-    UpdateRestart,
+    Restart,
     OpenReleases,
     Navigate { url: String },
     /// Opens one of Zivar's own pages, such as the settings.
@@ -621,6 +627,17 @@ enum IpcCommand {
     DeleteHistoryEntry { url: String, timestamp: u64 },
     ClearBrowsingData,
     SetHomeUrl { url: String },
+    /// Empty for the DNS server of the system.
+    SetDns { server: String },
+    SetProxyMode { mode: connection::ProxyMode },
+    SetProxyServer {
+        kind: connection::ProxyKind,
+        address: String,
+        bypass: String,
+        username: String,
+        /// Missing when the saved one stays.
+        password: Option<String>,
+    },
     SetStartup { mode: String },
     TogglePopupBlocker,
     Home,
@@ -852,6 +869,8 @@ enum UserEvent {
     PasskeyUsed(String),
     ScreenshotDone(String),
     Update(update::State),
+    /// The answer to a check of this DNS server.
+    DnsChecked(String, Result<(), String>),
     /// A message for the API client panel.
     ApiClient(serde_json::Value),
     TitleChanged(u32, String),
@@ -1024,6 +1043,9 @@ struct BrowserState<'a> {
     viewport_preset: &'a str,
     blocked_count: u64,
     agents: &'a agent::Agents,
+    connection_supported: bool,
+    /// Another connection was chosen than the one that Zivar started with.
+    connection_waits: bool,
 }
 
 struct Tab {
@@ -1546,6 +1568,13 @@ fn sync_window_state(window: &Window, chrome_webview: &WebView) {
 }
 
 /// Asks whether to import from another browser. Nothing is copied before the answer.
+/// Tells the settings page whether a DNS server or proxy was saved.
+fn report_connection(chrome_webview: &WebView, part: &str, answer: Result<(), String>) {
+    let error = serde_json::json!(answer.err());
+    let _ = chrome_webview
+        .evaluate_script(&format!("if(window.onConnectionSaved) window.onConnectionSaved(\"{part}\", {error});"));
+}
+
 fn show_import_offer(chrome_webview: &WebView, offer: &import::ImportOffer) {
     if let Ok(json) = serde_json::to_string(offer) {
         let _ = chrome_webview.evaluate_script(&format!("window.onImportOffer({json});"));
@@ -1744,7 +1773,12 @@ fn jar_context<'a>(
     }
     let ctx = container_contexts
         .entry(name.to_string())
-        .or_insert_with(|| WebContext::new(Some(storage::jar_data_dir(name))));
+        .or_insert_with(|| {
+            let dir = storage::jar_data_dir(name);
+            #[cfg(target_os = "windows")]
+            connection::prepare_folder(&dir);
+            WebContext::new(Some(dir))
+        });
     (ctx, None)
 }
 
@@ -1933,7 +1967,7 @@ fn create_tab(
     {
         builder = builder
             .with_browser_accelerator_keys(false)
-            .with_additional_browser_args(WEBVIEW2_ECO_ARGS);
+            .with_additional_browser_args(webview_args());
         if let Some(profile) = container_profile {
             builder = builder.with_profile_name(profile);
         }
@@ -2474,6 +2508,9 @@ fn sync_chrome_ui(
         viewport_preset,
         blocked_count,
         agents: &extra.agents,
+        connection_supported: connection::SUPPORTED,
+        connection_waits: connection::SUPPORTED
+            && data.settings.connection.needs_restart(connection::in_use()),
     };
 
     if let Ok(json) = serde_json::to_string(&state) {
@@ -2488,8 +2525,12 @@ fn main() -> wry::Result<()> {
         mcp::run();
         return Ok(());
     }
+    #[cfg(target_os = "windows")]
+    connection::wait_for_earlier();
     update::clean_up();
     let mut data = storage::load_data();
+    #[cfg(target_os = "windows")]
+    connection::start(&data.settings.connection);
     data.complete_workspaces();
     let adblock_flag = Arc::new(AtomicBool::new(data.settings.adblock_enabled));
     NOTIFICATIONS_ENABLED.store(data.settings.notifications_enabled, Ordering::Relaxed);
@@ -2526,7 +2567,10 @@ fn main() -> wry::Result<()> {
         .expect("failed to build window");
 
     let mut normal_ctx = WebContext::new(Some(storage::normal_data_dir()));
-    let mut incognito_ctx = WebContext::new(Some(storage::incognito_data_dir()));
+    let incognito_dir = storage::incognito_data_dir();
+    #[cfg(target_os = "windows")]
+    connection::prepare_folder(&incognito_dir);
+    let mut incognito_ctx = WebContext::new(Some(incognito_dir));
     let mut container_contexts: HashMap<String, WebContext> = HashMap::new();
 
     let size = window.inner_size().to_logical::<f64>(window.scale_factor());
@@ -2555,12 +2599,14 @@ fn main() -> wry::Result<()> {
     {
         chrome_builder = chrome_builder
             .with_browser_accelerator_keys(false)
-            .with_additional_browser_args(WEBVIEW2_ECO_ARGS);
+            .with_additional_browser_args(webview_args());
     }
     let chrome_webview = chrome_builder.build_as_child(&window)?;
     attach_windows_hotkeys(&chrome_webview, &proxy);
     #[cfg(target_os = "windows")]
     tab_events::on_focus(&chrome_webview, &proxy, || UserEvent::ToolbarEntered);
+    #[cfg(target_os = "windows")]
+    tab_events::sign_in_to_proxy(&chrome_webview);
     set_webview_low_memory(&chrome_webview);
 
     // Lightweight background Auto Memory Saver ticker (every 30s)
@@ -2627,7 +2673,7 @@ fn main() -> wry::Result<()> {
     let mut notification_asks: Vec<push::Ask> = Vec::new();
     #[cfg(target_os = "windows")]
     let mut quitting = false;
-    // Set when the person closes Zivar to start the version that was just installed.
+    // Set when the person closes Zivar to open it again, for a new version or connection.
     #[cfg(target_os = "windows")]
     let mut restarting = false;
     // The tab in front and since when.
@@ -3038,7 +3084,9 @@ fn main() -> wry::Result<()> {
                             tabs.values().filter(|t| t.notifying_until.is_some()),
                         );
                         quitting = true;
-                        update::finish_after_exit(restarting);
+                        if !update::finish_after_exit(restarting) && restarting {
+                            connection::reopen_after_exit();
+                        }
                     }
                     #[cfg(not(target_os = "windows"))]
                     {
@@ -3232,6 +3280,14 @@ fn main() -> wry::Result<()> {
                 UserEvent::ApiClient(message) => {
                     let script = format!("if(window.onApiClient) window.onApiClient({message});");
                     let _ = chrome_webview.evaluate_script(&script);
+                }
+                UserEvent::DnsChecked(dns, answer) => {
+                    if answer.is_ok() {
+                        data.settings.connection.dns = dns;
+                        storage::save_data(&data);
+                        sync!();
+                    }
+                    report_connection(&chrome_webview, "dns", answer);
                 }
                 UserEvent::Update(state) => {
                     if let Ok(json) = serde_json::to_string(&state) {
@@ -4652,6 +4708,50 @@ fn main() -> wry::Result<()> {
                         };
                         toast(&chrome_webview, message);
                     }
+                    IpcCommand::SetDns { server } => match connection::read_dns(&server) {
+                        Ok(dns) if connection::is_known_service(&dns) => {
+                            let _ = proxy.send_event(UserEvent::DnsChecked(dns, Ok(())));
+                        }
+                        Ok(dns) => {
+                            let dns_proxy = proxy.clone();
+                            std::thread::spawn(move || {
+                                let answer = connection::check_dns(&dns);
+                                let _ = dns_proxy.send_event(UserEvent::DnsChecked(dns, answer));
+                            });
+                        }
+                        Err(error) => report_connection(&chrome_webview, "dns", Err(error)),
+                    },
+                    IpcCommand::SetProxyMode { mode } => {
+                        let chosen = &mut data.settings.connection;
+                        // Without an address there is nothing to connect to yet.
+                        if mode != connection::ProxyMode::Server || !chosen.proxy_server.address.is_empty() {
+                            chosen.proxy = mode;
+                            storage::save_data(&data);
+                            sync!();
+                        }
+                    }
+                    IpcCommand::SetProxyServer { kind, address, bypass, username, password } => {
+                        let answer = connection::read_proxy_address(&address).and_then(|address| {
+                            let bypass = connection::read_bypass(&bypass)?;
+                            let chosen = &mut data.settings.connection;
+                            let username = username.trim().to_string();
+                            // The page never gets the password, so it says when to keep the old one.
+                            let password = match password {
+                                _ if username.is_empty() => String::new(),
+                                Some(password) => connection::protect(&password),
+                                None => std::mem::take(&mut chosen.proxy_server.password),
+                            };
+                            chosen.proxy = connection::ProxyMode::Server;
+                            chosen.proxy_server =
+                                connection::ProxyServer { kind, address, bypass, username, password };
+                            Ok(())
+                        });
+                        if answer.is_ok() {
+                            storage::save_data(&data);
+                            sync!();
+                        }
+                        report_connection(&chrome_webview, "proxy", answer);
+                    }
                     IpcCommand::SetHomeUrl { url } => {
                         data.settings.home_url = if url.trim().is_empty() {
                             DEFAULT_HOME_URL.to_string()
@@ -5411,7 +5511,7 @@ fn main() -> wry::Result<()> {
                             let _ = update_proxy.send_event(UserEvent::Update(state));
                         });
                     }
-                    IpcCommand::UpdateRestart => {
+                    IpcCommand::Restart => {
                         #[cfg(target_os = "windows")]
                         {
                             restarting = true;

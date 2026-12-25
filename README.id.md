@@ -62,6 +62,7 @@ Semua data berjalan lokal tanpa telemetri — bookmark, sesi container, password
 - **Password Vault Lokal & Passkey**: penyimpanan kredensial terenkripsi AES-256-GCM (`vault.enc`) dengan autofill 1-klik, plus dukungan Passkey WebAuthn / FIDO2 (Native OS Windows Hello / Touch ID atau Software Authenticator ES256 lokal).
 - **Import Data Browser**: saat pertama dibuka, Zivar menawarkan impor bookmark & riwayat dari Google Chrome, lengkap dengan pilihan profil. Edge, Brave, dan Firefox ada di Settings. Password dipindahkan lewat file hasil ekspor Chrome (panel Passwords).
 - **Web push dan notifikasi**: menerima web push di Windows, juga dari layanan seperti OneSignal, dan bertanya dulu sebelum sebuah situs boleh mengirim. Pesan masuk selama Zivar berjalan. Server push-nya milik Mozilla; `pushServer` di `data.json` bisa menggantinya.
+- **DNS dan proxy sendiri**: Zivar bisa memakai server DNS sendiri (Cloudflare, Google, Quad9, AdGuard, atau server mana pun yang mendukung DNS over HTTPS) dan proxy sendiri (HTTP dengan login opsional, atau SOCKS5) tanpa mengikuti Windows, termasuk untuk API client dan pembaruan. Atur di Settings > Network; berlaku setelah browser dibuka ulang. Bawaannya “Same as system”. Hanya di Windows.
 
 ## Instalasi
 

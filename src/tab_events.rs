@@ -1,14 +1,15 @@
 //! WebView2 events and commands that wry does not expose.
 
-use crate::UserEvent;
+use crate::{UserEvent, connection};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tao::event_loop::EventLoopProxy;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
-    CallDevToolsProtocolMethodCompletedHandler, ContainsFullScreenElementChangedEventHandler,
+    BasicAuthenticationRequestedEventHandler, CallDevToolsProtocolMethodCompletedHandler,
+    ContainsFullScreenElementChangedEventHandler,
     ContentLoadingEventHandler, FocusChangedEventHandler, HistoryChangedEventHandler,
     IsDocumentPlayingAudioChangedEventHandler, NewWindowRequestedEventHandler,
     ProcessFailedEventHandler, ShowSaveAsUICompletedHandler, SourceChangedEventHandler,
@@ -82,6 +83,35 @@ pub fn on_focus(
     }
 }
 
+/// Signs in to the proxy with the saved name and password. Without them, or when the proxy keeps
+/// refusing them, WebView2 asks the person.
+pub fn sign_in_to_proxy(webview: &WebView) {
+    const TRIES: u32 = 3;
+    let Ok(core) = webview.webview().cast::<ICoreWebView2_10>() else { return };
+    let tries = std::cell::Cell::new((Instant::now(), 0));
+    let mut token = 0i64;
+    let _ = unsafe {
+        core.add_BasicAuthenticationRequested(
+            &BasicAuthenticationRequestedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut uri = PWSTR::null();
+                args.Uri(&mut uri)?;
+                let Some((username, password)) = connection::login_for(&take_pwstr(uri)) else { return Ok(()) };
+                let (since, count) = tries.get();
+                let is_recent = since.elapsed() < Duration::from_secs(30);
+                if is_recent && count >= TRIES {
+                    return Ok(());
+                }
+                tries.set(if is_recent { (since, count + 1) } else { (Instant::now(), 1) });
+                let response = args.Response()?;
+                response.SetUserName(&HSTRING::from(username))?;
+                response.SetPassword(&HSTRING::from(password))
+            })),
+            &mut token,
+        )
+    };
+}
+
 pub fn attach(webview: &WebView, id: u32, proxy: &EventLoopProxy<UserEvent>) {
     let core = webview.webview();
     let controller = webview.controller();
@@ -112,6 +142,7 @@ pub fn attach(webview: &WebView, id: u32, proxy: &EventLoopProxy<UserEvent>) {
         );
 
         on_focus(webview, proxy, move || UserEvent::PageEntered(id));
+        sign_in_to_proxy(webview);
 
         let p = proxy.clone();
         let _ = core.add_HistoryChanged(
