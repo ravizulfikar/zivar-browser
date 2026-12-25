@@ -27,7 +27,7 @@ mod update;
 mod vault;
 
 use agent::{Action, Destination};
-use downloads::DownloadEvent;
+use downloads::{DownloadEvent, Wish};
 use groups::TabGroup;
 use qrcode::render::svg;
 use qrcode::QrCode;
@@ -68,6 +68,7 @@ const TOPBAR_HEIGHT: f64 = 84.0;
 const SIDEBAR_WIDTH: f64 = 260.0;
 const SIDEBAR_COLLAPSED_WIDTH: f64 = 56.0;
 const NEWTAB_URL: &str = "rustbrowser://newtab";
+const MAX_LINKS: usize = 1000;
 const MAX_DOWNLOADS: usize = 100;
 const DEFAULT_HOME_URL: &str = "https://www.google.com/";
 // Low-end mode alone stores textures in 16 bits, which shows flat dark backgrounds as patches of
@@ -624,6 +625,20 @@ enum IpcCommand {
     KeepDownload { id: u32 },
     RemoveDownload { id: u32 },
     ClearDownloads,
+    /// Starts a download that waits for the person, or puts it aside for later.
+    AnswerDownload { id: u32, name: String, now: bool },
+    /// Links that the person typed or pasted, see `download_engine::read_links`.
+    AddDownloads { links: String, now: bool },
+    PauseDownload { id: u32 },
+    ResumeDownload { id: u32 },
+    PauseDownloads,
+    ResumeDownloads,
+    MoveDownload { id: u32, places: i32 },
+    ChangeDownloadLink { id: u32, url: String },
+    AwaitDownloadLink { id: u32, awaits: bool },
+    /// Works out a checksum, of the same kind as `like`.
+    CheckDownload { id: u32, like: String },
+    SetDownloadSettings { settings: download_rules::DownloadSettings },
     PickDownloadDir,
     ResetDownloadDir,
     DeleteHistoryEntry { url: String, timestamp: u64 },
@@ -884,6 +899,7 @@ enum UserEvent {
     OpenNewTab { opener: u32, url: String },
     AdBlocked,
     Download(DownloadEvent),
+    Engine(download_engine::Event),
     ImportRead(Result<import::Imported, String>),
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     Agent(agent::Event),
@@ -977,6 +993,8 @@ struct TabInfo {
 
 #[derive(Default)]
 struct ExtraUiState {
+    /// The downloads that wait for their turn, starting with the next one.
+    download_queue: Vec<u32>,
     always_on_top: bool,
     vault_unlocked: bool,
     vault_master: Option<String>,
@@ -1028,6 +1046,9 @@ struct BrowserState<'a> {
     bookmarks: &'a [storage::Bookmark],
     history: &'a [storage::HistoryEntry],
     downloads: &'a [storage::DownloadItem],
+    download_queue: &'a [u32],
+    /// Whether the engine can take over downloads that websites start.
+    download_capture: bool,
     settings: &'a storage::AppSettings,
     userscripts: &'a [storage::Userscript],
     mock_rules: &'a [storage::MockRule],
@@ -2113,6 +2134,15 @@ fn finished_download(downloads: &[storage::DownloadItem], id: u32) -> Option<&st
     downloads.iter().find(|d| d.id == id && d.state == downloads::DONE)
 }
 
+/// Forgets the oldest downloads that are over once there are many.
+fn trim_downloads(downloads: &mut Vec<storage::DownloadItem>) {
+    let mut finished = 0;
+    downloads.retain(|item| {
+        finished += usize::from(!downloads::is_unfinished(&item.state));
+        downloads::is_unfinished(&item.state) || finished <= MAX_DOWNLOADS
+    });
+}
+
 /// Shows a short message in the browser's own interface.
 fn toast(chrome_webview: &WebView, message: &str) {
     if let Ok(json) = serde_json::to_string(message) {
@@ -2468,6 +2498,8 @@ fn sync_chrome_ui(
         bookmarks: &data.bookmarks,
         history: &data.history,
         downloads,
+        download_queue: &extra.download_queue,
+        download_capture: cfg!(target_os = "windows"),
         settings: &data.settings,
         userscripts: &data.userscripts,
         mock_rules: &data.mock_rules,
@@ -2539,16 +2571,35 @@ fn main() -> wry::Result<()> {
     #[cfg(target_os = "windows")]
     tab_events::BLOCK_POPUPS.store(data.settings.block_popups, Ordering::Relaxed);
     storage::set_downloads_dir(&data.settings.download_dir);
-    // A download that was still running when Zivar closed can no longer finish.
-    for item in data.downloads.iter_mut().filter(|d| d.state == downloads::ACTIVE) {
-        item.state = downloads::FAILED.to_string();
-    }
+    download_rules::use_settings(&data.settings.downloads);
     let next_download_id = Arc::new(std::sync::atomic::AtomicU32::new(
         data.downloads.iter().map(|d| d.id).max().unwrap_or(0) + 1,
     ));
 
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
+
+    let engine_proxy = std::sync::Mutex::new(proxy.clone());
+    let engine = download_engine::Engine::new(
+        storage::app_data_dir().join("downloads"),
+        &data.settings.downloads,
+        move |event| {
+            if let Ok(proxy) = engine_proxy.lock() {
+                let _ = proxy.send_event(UserEvent::Engine(event));
+            }
+        },
+    );
+    engine.restore(|id| {
+        let item = data.downloads.iter().find(|d| d.id == id);
+        item.is_some_and(|d| d.state == downloads::FAILED || downloads::is_unfinished(&d.state))
+    });
+    // The engine goes on with its own downloads. Others that still ran can no longer finish.
+    for item in &mut data.downloads {
+        item.own = engine.has(item.id);
+        if downloads::is_unfinished(&item.state) {
+            item.state = if item.own { downloads::PAUSED } else { downloads::FAILED }.to_string();
+        }
+    }
 
     let app_icon = Icon::from_rgba(APP_ICON_RGBA.to_vec(), 64, 64).ok();
     let mut win_builder = WindowBuilder::new()
@@ -3002,7 +3053,11 @@ fn main() -> wry::Result<()> {
                     push.release(&removed.webview);
                 }
                 let _ = removed.webview.set_visible(false);
-                if has_active_download(&downloads, removed.id) {
+                #[cfg(target_os = "windows")]
+                let is_needed = downloads::is_offering(removed.id);
+                #[cfg(not(target_os = "windows"))]
+                let is_needed = false;
+                if is_needed || has_active_download(&downloads, removed.id) {
                     downloading_tabs.push(removed);
                 } else {
                     drop_tab!(removed);
@@ -3058,24 +3113,103 @@ fn main() -> wry::Result<()> {
         }
         macro_rules! save_downloads {
             () => {
-                data.downloads = downloads.iter().filter(|d| !d.incognito).cloned().collect();
+                let is_kept = |d: &&storage::DownloadItem| !d.incognito && d.state != downloads::ASKING;
+                data.downloads = downloads.iter().filter(is_kept).cloned().collect();
                 storage::save_data(&data);
+            };
+        }
+        // Lets go of closed tabs whose downloads are over.
+        macro_rules! drop_downloading_tabs {
+            () => {
+                #[cfg(target_os = "windows")]
+                let is_needed = |id| downloads::is_offering(id) || has_active_download(&downloads, id);
+                #[cfg(not(target_os = "windows"))]
+                let is_needed = |id| has_active_download(&downloads, id);
+                for tab in downloading_tabs.extract_if(.., |tab| !is_needed(tab.id)) {
+                    drop_tab!(tab);
+                }
+            };
+        }
+        // A link that opens a new tab only to download leaves that tab empty.
+        macro_rules! close_empty_tab {
+            ($tab:expr) => {
+                let id = $tab;
+                if tabs.get(&id).is_some_and(|t| !t.has_page && t.opener.is_some()) {
+                    send!(IpcCommand::CloseTab { id });
+                }
+            };
+        }
+        // Does what the person wants with the sign-ins of the right profile. Reading them takes a
+        // moment, so `DownloadEvent::LoggedIn` carries it out.
+        macro_rules! with_logins {
+            ($jar:expr, $incognito:expr, $urls:expr, $wish:expr) => {
+                let (jar, incognito, urls, wish): (Option<String>, bool, Vec<String>, _) = ($jar, $incognito, $urls, $wish);
+                #[cfg(target_os = "windows")]
+                {
+                    let mut inside: Vec<_> = tabs.values().filter(|t| t.jar == jar && t.incognito == incognito).collect();
+                    inside.sort_by_key(|t| t.sleeping);
+                    let toolbar = (jar.is_none() && !incognito).then_some(&chrome_webview);
+                    if let Some(webview) = toolbar.or(inside.first().map(|t| &t.webview)) {
+                        let proxy = proxy.clone();
+                        downloads::read_logins(webview, &urls, move |logins| {
+                            let _ = proxy.send_event(UserEvent::Download(DownloadEvent::LoggedIn(wish, logins)));
+                        });
+                    } else {
+                        let logins = vec![download_engine::Login::default(); urls.len()];
+                        let _ = proxy.send_event(UserEvent::Download(DownloadEvent::LoggedIn(wish, logins)));
+                    }
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    let _ = (jar, incognito);
+                    let logins = vec![download_engine::Login::default(); urls.len()];
+                    let _ = proxy.send_event(UserEvent::Download(DownloadEvent::LoggedIn(wish, logins)));
+                }
+            };
+        }
+        macro_rules! resume_download {
+            ($item:expr) => {
+                let item: &storage::DownloadItem = $item;
+                with_logins!(item.jar.clone(), item.incognito, vec![item.url.clone()], Wish::Resume(item.id));
+            };
+        }
+        // Takes finished downloads off the list, and what is left of failed ones off the disk.
+        macro_rules! clear_downloads {
+            () => {
+                downloads.retain(|d| {
+                    let stays = downloads::is_unfinished(&d.state);
+                    if !stays && d.own {
+                        engine.cancel(d.id);
+                    }
+                    stays
+                });
+                save_downloads!();
             };
         }
         macro_rules! quit {
             () => {
-                if downloads.iter().any(|d| d.state == downloads::ACTIVE) && !quit_warning_shown {
+                let is_running = |d: &&storage::DownloadItem| matches!(d.state.as_str(), downloads::ACTIVE | downloads::QUEUED);
+                if downloads.iter().any(|d| is_running(&d)) && !quit_warning_shown {
                     quit_warning_shown = true;
-                    toast(
-                        &chrome_webview,
-                        "Downloads are still running. Close again to stop them and quit.",
-                    );
+                    let will_go_on = downloads.iter().filter(is_running).all(|d| d.own && !d.incognito);
+                    toast(&chrome_webview, if will_go_on {
+                        "Downloads are still running. Close again to pause them and quit."
+                    } else {
+                        "Downloads are still running. Close again to stop them and quit."
+                    });
                 } else {
+                    window.set_visible(false);
+                    engine.rest();
+                    for item in downloads.iter_mut().filter(|d| d.own && downloads::is_unfinished(&d.state)) {
+                        if item.state != downloads::ASKING {
+                            item.state = downloads::PAUSED.to_string();
+                        }
+                    }
+                    save_downloads!();
                     data.session = session_tabs(&tabs, &tab_order, active_tab, &extra_ui.tab_groups);
                     storage::save_data(&data);
                     #[cfg(target_os = "windows")]
                     {
-                        window.set_visible(false);
                         push::hide_notifications(&chrome_webview);
                         for tab in downloading_tabs.drain(..) {
                             drop_tab!(tab);
@@ -3511,27 +3645,27 @@ fn main() -> wry::Result<()> {
                 UserEvent::Download(event) => match event {
                     DownloadEvent::Started { id, tab_id, filename, url, path, total } => {
                         quit_warning_shown = false;
-                        let tab = tabs.get(&tab_id);
+                        let tab = tabs.get(&tab_id).or(downloading_tabs.iter().find(|t| t.id == tab_id));
                         downloads.insert(
                             0,
                             storage::DownloadItem {
                                 id,
+                                kind: download_rules::kind_of(&filename).to_string(),
                                 filename,
                                 url,
                                 path,
                                 state: downloads::ACTIVE.to_string(),
-                                received: 0,
                                 total: total.unwrap_or(0),
-                                needs_confirm: false,
+                                page: tab.map(|t| t.url.clone()).unwrap_or_default(),
+                                jar: tab.and_then(|t| t.jar.clone()),
+                                added: storage::now_secs(),
                                 tab_id,
                                 incognito: tab.is_some_and(|t| t.incognito),
+                                ..Default::default()
                             },
                         );
-                        downloads.truncate(MAX_DOWNLOADS);
-                        // A link that opens a new tab only to download leaves that tab empty.
-                        if tab.is_some_and(|t| !t.has_page && t.opener.is_some()) {
-                            send!(IpcCommand::CloseTab { id: tab_id });
-                        }
+                        trim_downloads(&mut downloads);
+                        close_empty_tab!(tab_id);
                         sync!();
                         toast(&chrome_webview, &format!("Downloading {}", downloads[0].filename));
                     }
@@ -3540,7 +3674,7 @@ fn main() -> wry::Result<()> {
                             item.received = received;
                             // Only the numbers change, so the whole interface is not sent again.
                             let _ = chrome_webview.evaluate_script(&format!(
-                                "if(window.onDownloadProgress) window.onDownloadProgress({id},{received});"
+                                "if(window.onDownloadProgress) window.onDownloadProgress({id},{received},0,0);"
                             ));
                         }
                     }
@@ -3569,13 +3703,210 @@ fn main() -> wry::Result<()> {
                             }
                         }
                         save_downloads!();
-                        for tab in downloading_tabs
-                            .extract_if(.., |tab| !has_active_download(&downloads, tab.id))
-                        {
-                            drop_tab!(tab);
-                        }
+                        drop_downloading_tabs!();
                         sync!();
                     }
+                    DownloadEvent::Offered(offer) => {
+                        let earlier = engine.with_address(&offer.url);
+                        if let Some(id) = earlier.or_else(|| engine.awaiting(offer.total)) {
+                            #[cfg(target_os = "windows")]
+                            downloads::decide(offer.id, true);
+                            close_empty_tab!(offer.tab_id);
+                            let state = downloads.iter().find(|d| d.id == id).map(|d| d.state.as_str());
+                            if earlier.is_none() {
+                                engine.change_address(id, &offer.url, offer.login);
+                                toast(&chrome_webview, "Going on with the new link");
+                            } else if matches!(state, Some(downloads::PAUSED | downloads::FAILED)) {
+                                engine.resume(id, offer.login);
+                                toast(&chrome_webview, "Going on with the earlier download of this file");
+                            } else if state != Some(downloads::ASKING) {
+                                toast(&chrome_webview, "This file is already downloading");
+                            }
+                            drop_downloading_tabs!();
+                        } else {
+                            let proxy = proxy.clone();
+                            engine.look_up(offer.url.clone(), offer.page.clone(), offer.login.clone(), move |found| {
+                                let _ = proxy.send_event(UserEvent::Download(DownloadEvent::LookedUp(offer, found)));
+                            });
+                        }
+                    }
+                    DownloadEvent::LookedUp(offer, found) => {
+                        // A link that works only once, or a form, gives something else the second
+                        // time. WebView2 then finishes what it has already begun.
+                        let found = found.ok().filter(|found| found.total == Some(offer.total));
+                        #[cfg(target_os = "windows")]
+                        downloads::decide(offer.id, found.is_some());
+                        if let Some(found) = found {
+                            let offer = *offer;
+                            quit_warning_shown = false;
+                            let ask = data.settings.downloads.ask;
+                            let tab = tabs.get(&offer.tab_id).or(downloading_tabs.iter().find(|t| t.id == offer.tab_id));
+                            let item = storage::DownloadItem {
+                                id: offer.id,
+                                kind: download_rules::kind_of(&offer.filename).to_string(),
+                                filename: offer.filename.clone(),
+                                url: offer.url.clone(),
+                                state: if ask { downloads::ASKING } else { downloads::QUEUED }.to_string(),
+                                total: offer.total,
+                                page: offer.page.clone(),
+                                jar: tab.and_then(|t| t.jar.clone()),
+                                own: true,
+                                harmful: downloads::can_harm(std::path::Path::new(&offer.filename)),
+                                resumable: found.resumable,
+                                added: storage::now_secs(),
+                                incognito: tab.is_some_and(|t| t.incognito),
+                                ..Default::default()
+                            };
+                            let new = download_engine::New {
+                                url: offer.url,
+                                page: offer.page,
+                                name: Some(offer.filename),
+                                dir: storage::downloads_dir(),
+                                private: item.incognito,
+                                total: Some(offer.total),
+                                resumable: found.resumable,
+                            };
+                            if !ask {
+                                toast(&chrome_webview, &format!("Downloading {}", item.filename));
+                            } else if !window.is_focused() {
+                                window.request_user_attention(Some(UserAttentionType::Informational));
+                            }
+                            downloads.insert(0, item);
+                            trim_downloads(&mut downloads);
+                            let begin = if ask { download_engine::Begin::Ask } else { download_engine::Begin::Now };
+                            engine.add(offer.id, new, offer.login, begin);
+                            close_empty_tab!(offer.tab_id);
+                            sync!();
+                        }
+                        drop_downloading_tabs!();
+                    }
+                    DownloadEvent::LoggedIn(wish, mut logins) => {
+                        for login in &mut logins {
+                            if !data.settings.user_agent.is_empty() {
+                                login.user_agent.clone_from(&data.settings.user_agent);
+                            } else if login.user_agent.is_empty() {
+                                login.user_agent = download_engine::USER_AGENT.to_string();
+                            }
+                        }
+                        match wish {
+                            Wish::Resume(id) => engine.resume(id, logins.pop().unwrap_or_default()),
+                            Wish::ChangeAddress(id, url) => {
+                                engine.change_address(id, &url, logins.pop().unwrap_or_default());
+                            }
+                            Wish::Add { urls, jar, page, incognito, now } => {
+                                quit_warning_shown = false;
+                                let mut added = Vec::new();
+                                for (url, login) in urls.into_iter().zip(logins) {
+                                    if engine.with_address(&url).is_some() {
+                                        continue;
+                                    }
+                                    let id = next_download_id.fetch_add(1, Ordering::Relaxed);
+                                    let filename = download_rules::name_from_url(&url);
+                                    downloads.insert(0, storage::DownloadItem {
+                                        id,
+                                        kind: download_rules::kind_of(&filename).to_string(),
+                                        filename,
+                                        url: url.clone(),
+                                        state: if now { downloads::QUEUED } else { downloads::PAUSED }.to_string(),
+                                        page: page.clone(),
+                                        jar: jar.clone(),
+                                        own: true,
+                                        added: storage::now_secs(),
+                                        incognito,
+                                        ..Default::default()
+                                    });
+                                    let new = download_engine::New {
+                                        url,
+                                        page: page.clone(),
+                                        name: None,
+                                        dir: storage::downloads_dir(),
+                                        private: incognito,
+                                        total: None,
+                                        resumable: false,
+                                    };
+                                    added.push((id, new, login));
+                                }
+                                if added.is_empty() {
+                                    toast(&chrome_webview, "Already in the list");
+                                }
+                                for (id, new, login) in added {
+                                    let begin = if now { download_engine::Begin::Now } else { download_engine::Begin::Later };
+                                    engine.add(id, new, login, begin);
+                                }
+                                trim_downloads(&mut downloads);
+                                extra_ui.download_queue = engine.queue();
+                                save_downloads!();
+                                sync!();
+                            }
+                        }
+                    }
+                },
+                UserEvent::Engine(event) => match event {
+                    download_engine::Event::Progress { id, received, speed, connections } => {
+                        if let Some(item) = downloads.iter_mut().find(|d| d.id == id) {
+                            item.received = received;
+                            let _ = chrome_webview.evaluate_script(&format!(
+                                "if(window.onDownloadProgress) window.onDownloadProgress({id},{received},{speed},{connections});"
+                            ));
+                        }
+                    }
+                    download_engine::Event::Changed(report) => {
+                        let queue = engine.queue();
+                        let queue_changed = queue != extra_ui.download_queue;
+                        extra_ui.download_queue = queue;
+                        // Removed downloads report once more that they are canceled.
+                        if let Some(item) = downloads.iter_mut().find(|d| d.id == report.id) {
+                            let before = item.clone();
+                            item.state = report.state.to_string();
+                            item.kind = download_rules::kind_of(&report.filename).to_string();
+                            item.filename = report.filename;
+                            item.path = report.path;
+                            item.url = report.url;
+                            item.received = report.received;
+                            item.total = report.total.unwrap_or(if report.state == downloads::DONE { report.received } else { 0 });
+                            item.resumable = report.resumable;
+                            item.needs_confirm = report.needs_confirm;
+                            item.awaits_link = report.awaits_link;
+                            item.error = report.error;
+                            item.own = !matches!(report.state, downloads::DONE | downloads::CANCELED);
+                            let after = item.clone();
+                            if after.state == downloads::CANCELED && before.state == downloads::ASKING {
+                                downloads.retain(|d| d.id != after.id);
+                            }
+                            if after.needs_confirm && !before.needs_confirm {
+                                send!(IpcCommand::OpenPage { page: "downloads".to_string() });
+                            }
+                            if after.state != before.state {
+                                let news = match after.state.as_str() {
+                                    downloads::DONE => "Downloaded",
+                                    downloads::FAILED => "Download failed:",
+                                    _ => "",
+                                };
+                                if !news.is_empty() {
+                                    if !window.is_focused() && data.settings.downloads.notify && !after.incognito {
+                                        let title = news.trim_end_matches(':').to_string();
+                                        let _ = proxy.send_event(UserEvent::WebNotification(title, after.filename.clone()));
+                                    } else {
+                                        toast(&chrome_webview, &format!("{news} {}", after.filename));
+                                    }
+                                }
+                                save_downloads!();
+                            }
+                            if after != before || queue_changed {
+                                sync!();
+                            }
+                        }
+                    }
+                    download_engine::Event::Sum { id, result } => match result {
+                        Ok((method, sum)) => {
+                            if let Some(item) = downloads.iter_mut().find(|d| d.id == id) {
+                                item.sum = Some((method.to_string(), sum));
+                                save_downloads!();
+                                sync!();
+                            }
+                        }
+                        Err(_) => toast(&chrome_webview, "The file was moved or deleted"),
+                    },
                 },
                 #[cfg(target_os = "windows")]
                 UserEvent::PushRequest { tab, address, request } => {
@@ -3714,6 +4045,7 @@ fn main() -> wry::Result<()> {
                 UserEvent::MemoryTick => {
                     #[cfg(target_os = "windows")]
                     deliver_push!();
+                    engine.forget_late_links();
                     let newly_blocked = adblock::take_blocked_requests();
                     blocked_count += newly_blocked;
                     let mut changed = newly_blocked > 0;
@@ -4634,6 +4966,7 @@ fn main() -> wry::Result<()> {
                             }
                         }
                     }
+                    IpcCommand::CancelDownload { id } if engine.has(id) => engine.cancel(id),
                     IpcCommand::CancelDownload { id } => {
                         #[cfg(target_os = "windows")]
                         downloads::cancel(id);
@@ -4643,6 +4976,7 @@ fn main() -> wry::Result<()> {
                             toast(&chrome_webview, "This system cannot cancel downloads");
                         }
                     }
+                    IpcCommand::KeepDownload { id } if engine.has(id) => engine.keep(id),
                     IpcCommand::KeepDownload { id } => {
                         #[cfg(target_os = "windows")]
                         downloads::answer(id, true);
@@ -4651,15 +4985,94 @@ fn main() -> wry::Result<()> {
                         }
                         sync!();
                     }
-                    // Both only shorten the list. The files stay on disk.
+                    // Both only shorten the list. Finished files stay on disk.
                     IpcCommand::RemoveDownload { id } => {
                         downloads.retain(|d| d.id != id || d.state == downloads::ACTIVE);
+                        if !downloads.iter().any(|d| d.id == id) {
+                            engine.cancel(id);
+                        }
+                        extra_ui.download_queue = engine.queue();
                         save_downloads!();
                         sync!();
                     }
                     IpcCommand::ClearDownloads => {
-                        downloads.retain(|d| d.state == downloads::ACTIVE);
-                        save_downloads!();
+                        clear_downloads!();
+                        sync!();
+                    }
+                    IpcCommand::AnswerDownload { id, name, now } => {
+                        engine.start(id, &name, now);
+                        if let Some(tab) = tabs.get(&active_tab) {
+                            let _ = tab.webview.focus();
+                        }
+                    }
+                    IpcCommand::AddDownloads { links, now } => match download_engine::read_links(&links, MAX_LINKS) {
+                        Ok(urls) => {
+                            let jar = data.jar(None, &active_workspace);
+                            let wish = Wish::Add { urls: urls.clone(), jar: jar.clone(), page: String::new(), incognito: false, now };
+                            with_logins!(jar, false, urls, wish);
+                            let _ = chrome_webview.evaluate_script("window.onDownloadsAdded(\"\");");
+                        }
+                        Err(problem) => {
+                            if let Ok(json) = serde_json::to_string(&problem) {
+                                let _ = chrome_webview.evaluate_script(&format!("window.onDownloadsAdded({json});"));
+                            }
+                        }
+                    },
+                    IpcCommand::PauseDownload { id } => engine.pause(id),
+                    IpcCommand::PauseDownloads => {
+                        // The last ones first, so that none of them moves up on the way.
+                        for id in engine.queue().into_iter().rev() {
+                            engine.pause(id);
+                        }
+                        for item in downloads.iter().filter(|d| d.own && d.state == downloads::ACTIVE) {
+                            engine.pause(item.id);
+                        }
+                    }
+                    IpcCommand::ResumeDownload { id } => {
+                        if let Some(item) = downloads.iter().find(|d| d.id == id && d.own) {
+                            resume_download!(item);
+                        } else if let Some(at) = downloads.iter().position(|d| {
+                            d.id == id && matches!(d.state.as_str(), downloads::FAILED | downloads::CANCELED)
+                        }) {
+                            // Nothing is left of these, so they start anew.
+                            let item = downloads[at].clone();
+                            downloads.retain(|d| d.id != id);
+                            let urls = vec![item.url];
+                            let wish = Wish::Add { urls: urls.clone(), jar: item.jar.clone(), page: item.page, incognito: item.incognito, now: true };
+                            with_logins!(item.jar, item.incognito, urls, wish);
+                        }
+                    }
+                    IpcCommand::ResumeDownloads => {
+                        // The newest is the first in the list, but the oldest goes first.
+                        for item in downloads.iter().rev().filter(|d| d.own && d.state == downloads::PAUSED) {
+                            resume_download!(item);
+                        }
+                    }
+                    IpcCommand::MoveDownload { id, places } => {
+                        engine.move_in_queue(id, places);
+                        extra_ui.download_queue = engine.queue();
+                        sync!();
+                    }
+                    IpcCommand::ChangeDownloadLink { id, url } => {
+                        let links = download_engine::read_links(&url, 1);
+                        if let (Ok(urls), Some(item)) = (links, downloads.iter().find(|d| d.id == id)) {
+                            let wish = Wish::ChangeAddress(id, urls[0].clone());
+                            with_logins!(item.jar.clone(), item.incognito, urls, wish);
+                        } else {
+                            toast(&chrome_webview, "That is not a web address");
+                        }
+                    }
+                    IpcCommand::AwaitDownloadLink { id, awaits } => engine.await_link(id, awaits),
+                    IpcCommand::CheckDownload { id, like } => {
+                        if let Some(item) = finished_download(&downloads, id) {
+                            engine.check_sum(id, (&item.path).into(), &like);
+                        }
+                    }
+                    IpcCommand::SetDownloadSettings { settings } => {
+                        data.settings.downloads = settings.tidy();
+                        download_rules::use_settings(&data.settings.downloads);
+                        engine.use_settings(&data.settings.downloads);
+                        storage::save_data(&data);
                         sync!();
                     }
                     IpcCommand::PickDownloadDir => {
@@ -4700,8 +5113,7 @@ fn main() -> wry::Result<()> {
                         #[cfg(target_os = "windows")]
                         push.forget_profile(jar.as_deref());
                         data.history.clear();
-                        downloads.retain(|d| d.state == downloads::ACTIVE);
-                        save_downloads!();
+                        clear_downloads!();
                         sync!();
                         let message = if cleared {
                             "Browsing data cleared"

@@ -482,6 +482,49 @@ body.sidebar-collapsed .workspace-chip {
   white-space: normal;
 }
 
+/* The details stay with their row */
+.set-card > .download-open + *,
+.set-card > * + .download-open {
+  border-top: 1px solid var(--line);
+}
+
+.download-details {
+  display: grid;
+  gap: 12px;
+  padding: 4px 16px 16px 50px;
+}
+
+.download-facts {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+}
+
+.download-fact {
+  display: grid;
+  grid-template-columns: 100px 1fr;
+  gap: 12px;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.download-fact dt {
+  color: var(--text-muted);
+}
+
+.download-fact dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.download-fact .icon-btn {
+  display: inline-flex;
+  width: 22px;
+  height: 22px;
+  vertical-align: middle;
+}
+
 .set-empty {
   padding: 28px 16px;
   text-align: center;

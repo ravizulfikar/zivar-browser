@@ -17,6 +17,10 @@ const DEFAULT_TYPES: &str = "3GP 7Z AAC ACE AIF APK ARJ ASF AVI BIN BZ2 DEB DMG 
     LZH M4A M4V MKV MOV MP3 MP4 MPA MPE MPEG MPG MSI MSIX MSU OGG OGV PDF PKG PLJ PPS PPT QT R0* R1* \
     RA RAR RM RMVB RPM SEA SIT SITX TAR TIF TIFF WAV WEBM WMA WMV XZ Z ZIP ZST";
 
+/// Websites that hand out files in their own way, taken over from Zivar DM.
+const DEFAULT_SKIPPED_SITES: &str =
+    "update.microsoft.com windowsupdate.com siteseal.thawte.com ecom.cimetz.com voice2page.com";
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct DownloadSettings {
@@ -49,7 +53,7 @@ impl Default for DownloadSettings {
             capture: true,
             ask: true,
             types: DEFAULT_TYPES.split_whitespace().map(str::to_string).collect(),
-            skipped_sites: Vec::new(),
+            skipped_sites: DEFAULT_SKIPPED_SITES.split(' ').map(str::to_string).collect(),
             notify: true,
         }
     }

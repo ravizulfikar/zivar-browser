@@ -131,6 +131,13 @@ const PAGE_ICONS = {
   key: '<circle cx="8" cy="15" r="4"/><path d="m11 12 8.5-8.5M16 7l3 3"/>',
   check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  pause: '<path d="M9 6v12M15 6v12"/>',
+  play: '<path d="M8 5.5v13l10.5-6.5z"/>',
+  retry: '<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4v4h-4"/>',
+  up: '<path d="m6 14.5 6-6 6 6"/>',
+  down: '<path d="m6 9.5 6 6 6-6"/>',
+  stop: '<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>',
+  link: '<path d="M10 14a4 4 0 0 0 5.7 0l3.1-3.1a4 4 0 0 0-5.7-5.7L12 6.3M14 10a4 4 0 0 0-5.7 0l-3.1 3.1a4 4 0 0 0 5.7 5.7l1.1-1.1"/>',
 };
 
 const plural = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
@@ -204,10 +211,7 @@ PANELS.settings = {
         row("Clear browsing data", `Removes history, cookies and cache, and signs you out of websites in the workspace “${appState.activeWorkspace}”. Other workspaces and containers stay signed in.`,
           sureButton(null, "Clear data", "Clear and sign out", send("clear_browsing_data")))),
       connectionSettings(),
-      group("Downloads", null,
-        row("Download folder", s.downloadDir || "Your system's Downloads folder",
-          s.downloadDir && button("Reset", send("reset_download_dir")),
-          button("Change", send("pick_download_dir")))),
+      downloadSettings(),
       group("Performance", null,
         row("Save memory", "Pauses hidden tabs and puts idle ones to sleep after 3 minutes", toggle("Save memory", s.ecoRamMode !== false, send("toggle_eco_ram_mode")))),
       group("Import", null,
@@ -221,6 +225,35 @@ PANELS.settings = {
     sendIpc({ type: "list_notification_sites" });
   },
 };
+
+const saveDownloadSettings = (change) => sendIpc({ type: "set_download_settings", settings: { ...appState.settings.downloads, ...change } });
+
+const SPEED_LIMITS = [0, 128, 256, 512, 1024, 2048, 5120, 10240, 20480, 51200];
+
+function downloadSettings() {
+  const s = appState.settings;
+  const d = s.downloads;
+  const pick = (label, name, values, text = String) => choice(label, [...new Set([...values, d[name]])].sort((a, b) => a - b).map((n) => [n, text(n)]), d[name], (value) => saveDownloadSettings({ [name]: Number(value) }));
+  const flip = (label, name) => toggle(label, d[name], () => saveDownloadSettings({ [name]: !d[name] }));
+  const types = textBox("File types", { keep: "download-types", value: d.types.join(" "), rows: 3 });
+  const sites = field("example.com, files.example.org", { keep: "download-sites", value: d.skippedSites.join(", "), "aria-label": "Websites to leave out", onEnter: () => saveSites() });
+  const saveSites = () => { forgetTyped("download-sites"); saveDownloadSettings({ skippedSites: [sites.value] }); };
+  const saveTypes = () => { forgetTyped("download-types"); saveDownloadSettings({ types: [types.value] }); };
+  const takesOver = appState.downloadCapture;
+  return group("Downloads", null,
+    row("Download folder", s.downloadDir || "Your system's Downloads folder",
+      s.downloadDir && button("Reset", () => sendIpc({ type: "reset_download_dir" })),
+      button("Change", () => sendIpc({ type: "pick_download_dir" }))),
+    row("Sort into folders", "Puts videos, music, images, documents, archives and programs into folders of their own", flip("Sort into folders", "kindFolders")),
+    row("Connections for each file", "More can be faster. Some websites allow only a few.", pick("Connections for each file", "connections", [1, 2, 4, 6, 8, 12, 16])),
+    row("Files at the same time", "The others wait in the queue", pick("Files at the same time", "atOnce", [1, 2, 3, 4, 5, 6, 8, 10])),
+    row("Speed limit", "For all downloads together", pick("Speed limit", "speedLimit", SPEED_LIMITS, (kb) => kb ? formatBytes(kb * 1024).replace(".0 ", " ") + "/s" : "No limit")),
+    row("Tell me when a download is over", "Shows a notification while Zivar is in the background", flip("Tell me when a download is over", "notify")),
+    takesOver && row("Fast downloads from websites", "Takes over the file types below, so they use several connections and can be paused", flip("Fast downloads from websites", "capture")),
+    takesOver && d.capture && row("Ask before each download", "Shows the name, the size and the website first", flip("Ask before each download", "ask")),
+    takesOver && d.capture && stack("File types", "Other files download in the usual way. A star stands for the rest of a name, as in R0*.", types, line(button("Save", saveTypes))),
+    takesOver && d.capture && row("Websites to leave out", "Their files always download in the usual way", sites, button("Save", saveSites)));
+}
 
 // The DNS services that Zivar offers, by the addresses that src/connection.rs knows them by.
 const DNS_SERVICES = [
@@ -330,9 +363,7 @@ window.onConnectionSaved = function (part, error) {
   }
   // The settings now have the values, in the form that Zivar gave them.
   connectionDraft[part === "dns" ? "ownDns" : "ownProxy"] = false;
-  const { typed } = memoryOf("settings");
-  for (const key of Object.keys(typed)) if (key.startsWith(part)) delete typed[key];
-  drawerBody.querySelectorAll(`[data-keep^="${part}"]`).forEach((el) => el.removeAttribute("data-keep"));
+  forgetTyped(part, "settings");
   if (currentPanel === "settings") renderDrawer();
 };
 
@@ -416,32 +447,175 @@ PANELS.history = {
 };
 
 // ---- Downloads ----
+const KIND_NAMES = { video: "Videos", audio: "Music", image: "Images", document: "Documents", archive: "Archives", program: "Programs", other: "Other" };
+const KIND_ICONS = {
+  video: '<rect x="3.5" y="5.5" width="17" height="13" rx="2"/><path d="m10.5 9.5 4 2.5-4 2.5z"/>',
+  audio: '<path d="M9 17.5V6l10-2v11.5"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/>',
+  image: '<rect x="3.5" y="5" width="17" height="14" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="m4 17 5-4 3.5 3 3-2.5 4.5 4"/>',
+  document: '<path d="M6 3h8l5 5v13H6zM14 3v5h5M9 13h7M9 16.5h5"/>',
+  archive: '<path d="M4 4.5h16v4H4zM5.5 8.5v11h13v-11M10 12h4"/>',
+  program: '<rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M3.5 9h17M6.5 7v.01M9 7v.01"/>',
+  other: PAGE_ICONS.file,
+};
+const isUnfinished = (d) => ["active", "queued", "paused"].includes(d.state);
+
+const downloadsView = {
+  // Whether the form for new links is open, and whether Zivar is reading them.
+  isAdding: false,
+  // The download that shows its details.
+  open: null,
+};
+
 PANELS.downloads = {
   title: "Downloads",
   icon: PAGE_ICONS.downloads,
-  count: (s) => s.downloads.filter((d) => d.state === "active").length,
-  uses: (s) => s.downloads.map(({ received, ...rest }) => rest),
-  live: (s) => s.downloads.forEach((d) => window.onDownloadProgress(d.id, d.received)),
-  actions: () => appState.downloads.length ? [button("Clear list", () => sendIpc({ type: "clear_downloads" }), "", { title: "The files stay on your computer" })] : [],
-  render(body) {
-    if (!appState.downloads.length) {
-      body.append(empty("No downloads yet", "Files that you download appear here."));
+  search: "Search downloads",
+  sections: [["all", "All"], ["unfinished", "Unfinished"], ["done", "Finished"], ...Object.entries(KIND_NAMES)],
+  count: (s) => s.downloads.filter((d) => d.state === "active" || d.state === "queued").length,
+  uses: (s) => [s.downloads.map(({ received, ...rest }) => rest), s.downloadQueue],
+  live: (s) => s.downloads.forEach((d) => showDownloadProgress(d)),
+  actions() {
+    const own = appState.downloads.filter((d) => d.own);
+    return [
+      own.some((d) => d.state === "active" || d.state === "queued") && button("Pause all", () => sendIpc({ type: "pause_downloads" })),
+      own.some((d) => d.state === "paused") && button("Resume all", () => sendIpc({ type: "resume_downloads" })),
+      appState.downloads.some((d) => !isUnfinished(d) && d.state !== "asking") && button("Clear list", () => sendIpc({ type: "clear_downloads" }), "", { title: "Finished files stay on your computer" }),
+      button("Add links", () => {
+        downloadsView.isAdding = !downloadsView.isAdding;
+        if (downloadsView.isAdding) focusNext = "download-links";
+        renderDrawer();
+      }, "primary", { "aria-expanded": String(downloadsView.isAdding) }),
+    ].filter(Boolean);
+  },
+  render(body, query, section) {
+    if (downloadsView.isAdding) body.append(addDownloadsForm());
+    const listed = appState.downloads.filter((d) => d.state !== "asking");
+    if (!listed.length) {
+      body.append(empty("No downloads yet", "Files that you download appear here. With Add links you can also paste addresses."));
       return;
     }
-    body.append(group(null, null, ...appState.downloads.map((d) => {
-      const act = (type) => () => sendIpc({ type, id: d.id });
-      const done = d.state === "done";
-      const controls = d.needsConfirm ? [button("Discard", act("cancel_download")), button("Keep", act("keep_download"))]
-        : d.state === "active" ? [button("Cancel", act("cancel_download"))]
-        : [done && iconButton(PAGE_ICONS.folder, "Show in folder", act("show_download")), iconButton(PAGE_ICONS.remove, "Remove from the list", act("remove_download"))];
-      const el = item({ lead: h("span.lead", null, iconEl(PAGE_ICONS.file)), title: d.filename, sub: " ", hint: d.path, onOpen: done && act("open_download") }, ...controls);
-      el.dataset.download = d.id;
-      el.querySelector(".set-text").append(h("progress", { "aria-label": "Progress of " + d.filename }));
-      updateDownloadRow(el, d);
-      return el;
-    })));
+    const isShown = (d) => section === "all" || (section === "unfinished" ? isUnfinished(d) : section === "done" ? d.state === "done" : d.kind === section);
+    const found = listed.filter((d) => isShown(d) && matches(query, d.filename + " " + d.url));
+    if (!found.length) {
+      body.append(empty(query ? "No downloads found" : "Nothing here", query ? "Try another word." : "No download in the list belongs here."));
+      return;
+    }
+    // The queue shows who is next, so its order counts more than when they were added.
+    const turn = (d) => d.state === "queued" ? appState.downloadQueue.indexOf(d.id) : -1;
+    const waiting = found.filter((d) => turn(d) >= 0).sort((a, b) => turn(a) - turn(b));
+    const others = found.filter((d) => turn(d) < 0);
+    if (waiting.length) {
+      const running = others.filter((d) => d.state === "active");
+      if (running.length) body.append(group("Now", null, ...running.map(downloadRow)));
+      body.append(group("Waiting", null, ...waiting.map(downloadRow)));
+      const rest = others.filter((d) => d.state !== "active");
+      if (rest.length) body.append(group("Earlier", null, ...rest.map(downloadRow)));
+    } else {
+      body.append(group(null, null, ...others.map(downloadRow)));
+    }
   },
 };
+
+function addDownloadsForm() {
+  const links = textBox("https://example.com/file.zip", { id: "download-links", keep: "download-links", rows: 4, "aria-label": "Links" });
+  const problem = h("p.set-note.set-error", { id: "download-links-problem", role: "alert" });
+  const add = (now) => () => {
+    problem.textContent = "";
+    sendIpc({ type: "add_downloads", links: links.value, now });
+  };
+  links.onkeydown = (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); add(true)(); } };
+  return group("Add links", null, stack(null, null,
+    links,
+    h("p.set-note", null, "One link on each line. For numbered files, write the numbers like this: https://example.com/photo-[001-120].jpg"),
+    problem,
+    line(button("Download", add(true), "primary"), button("Add for later", add(false)), button("Cancel", () => { downloadsView.isAdding = false; renderDrawer(); }))));
+}
+
+// Zivar read the links. `problem` is empty when all of them are fine.
+window.onDownloadsAdded = function (problem) {
+  if (!problem) {
+    forgetTyped("download-links");
+    const links = document.getElementById("download-links");
+    if (links) links.value = "";
+    downloadsView.isAdding = false;
+    if (isDrawerOpen && currentPanel === "downloads") renderDrawer();
+    return;
+  }
+  const el = document.getElementById("download-links-problem");
+  if (el) el.textContent = problem;
+};
+
+function downloadRow(d) {
+  const act = (type, more) => () => sendIpc({ type, id: d.id, ...more });
+  const done = d.state === "done";
+  const isOpen = downloadsView.open === d.id;
+  const showDetails = () => { downloadsView.open = isOpen ? null : d.id; renderDrawer(); };
+  const canStart = /^https?:/.test(d.url);
+  const cancel = iconButton(PAGE_ICONS.stop, "Cancel", act("cancel_download"));
+  const remove = iconButton(PAGE_ICONS.remove, "Remove from the list", act("remove_download"));
+  const controls = d.needsConfirm ? [button("Discard", act("cancel_download")), button("Keep", act("keep_download"))]
+    : d.state === "active" ? [d.own && iconButton(PAGE_ICONS.pause, "Pause", act("pause_download")), cancel]
+    : d.state === "queued" ? [
+      iconButton(PAGE_ICONS.up, "Move up", act("move_download", { places: -1 })),
+      iconButton(PAGE_ICONS.down, "Move down", act("move_download", { places: 1 })),
+      iconButton(PAGE_ICONS.pause, "Pause", act("pause_download")), cancel]
+    : d.state === "paused" ? [iconButton(PAGE_ICONS.play, "Resume", act("resume_download")), cancel]
+    : done ? [iconButton(PAGE_ICONS.folder, "Show in folder", act("show_download")), remove]
+    : [canStart && iconButton(PAGE_ICONS.retry, d.own ? "Try again" : "Download again", act("resume_download")), remove];
+  const details = iconButton(isOpen ? PAGE_ICONS.up : PAGE_ICONS.down, isOpen ? "Hide details" : "Details", showDetails);
+  details.setAttribute("aria-expanded", String(isOpen));
+  if (d.state === "queued") details.firstChild.innerHTML = icon(ICONS.info, 16);
+  const el = item({ lead: h("span.lead", null, iconEl(KIND_ICONS[d.kind] || PAGE_ICONS.file)), title: d.filename, sub: " ", hint: d.path || d.url, onOpen: done ? act("open_download") : showDetails }, ...controls.filter(Boolean), details);
+  el.dataset.download = d.id;
+  el.querySelector(".set-text").append(h("progress", { "aria-label": "Progress of " + d.filename }));
+  updateDownloadRow(el, d);
+  return isOpen ? h("div.download-open", null, el, downloadDetails(d, act)) : el;
+}
+
+function downloadDetails(d, act) {
+  const fact = (name, value, ...more) => value && h("div.download-fact", null, h("dt", null, name), h("dd", null, value, ...more));
+  const facts = h("dl.download-facts", null,
+    fact("Address", d.url, " ", iconButton(PAGE_ICONS.copy, "Copy the address", () => copyText(d.url, "Address copied"))),
+    fact("Website", hostOf(d.page) || hostOf(d.url)),
+    fact("Saved as", d.path),
+    fact("Kind", KIND_NAMES[d.kind]),
+    fact("Size", d.total ? formatBytes(d.total) : isUnfinished(d) && "Not known yet"),
+    fact("Added", d.added ? new Date(d.added * 1000).toLocaleString() : ""),
+    d.own && d.total ? fact("After a pause", d.resumable ? "Goes on where it stopped" : "Starts over, because the website sends this file only as a whole") : null);
+  const parts = [facts];
+  if (d.own && (d.state === "failed" || d.state === "paused")) {
+    const link = field("https://", { keep: "download-link-" + d.id, "aria-label": "New link", onEnter: () => change() });
+    const change = () => {
+      if (!link.value.trim()) return link.focus();
+      const url = link.value;
+      forgetTyped("download-link-" + d.id);
+      link.value = "";
+      sendIpc({ type: "change_download_link", id: d.id, url });
+    };
+    parts.push(rowText("The link no longer works?", d.awaitsLink
+      ? "Open the website and click its download link now. Zivar goes on with this download when the file has the same size."
+      : "Zivar can go on with a new link to the same file. Paste it here, or click it on the website."),
+      line(link, button("Use this link", change),
+        appState.downloadCapture && d.total > 0 && button(d.awaitsLink ? "Stop waiting" : "Wait for a click", act("await_download_link", { awaits: !d.awaitsLink }))));
+  }
+  if (d.state === "done") {
+    const expected = field("Paste the checksum from the website", { keep: "download-sum-" + d.id, oninput: () => compare() });
+    const verdict = h("p.set-note", { role: "status" });
+    const LENGTHS = { MD5: 32, "SHA-1": 40, "SHA-256": 64 };
+    const compare = () => {
+      const wanted = expected.value.trim().toLowerCase();
+      const [method, sum] = d.sum || [];
+      const isWrong = !!sum && wanted.length === LENGTHS[method] && wanted !== sum;
+      verdict.classList.toggle("set-error", isWrong);
+      verdict.textContent = !sum ? "" : wanted === sum ? `The file is right. Its ${method} matches.`
+        : isWrong ? `This is not the file that the website describes. Its ${method} is ${sum}` : `${method}: ${sum}`;
+    };
+    parts.push(rowText("Check the file", "Compares it with the MD5, SHA-1 or SHA-256 that a website shows"),
+      line(expected, button("Check", () => sendIpc({ type: "check_download", id: d.id, like: expected.value.trim() }))), verdict);
+    compare();
+  }
+  return h("div.download-details", null, ...parts);
+}
 
 // ---- Passwords ----
 PANELS.passwords = {
@@ -1072,6 +1246,13 @@ let drawnUses = "";
 let focusNext = "";
 
 const sectionOf = (page) => PANELS[page].sections ? openSections[page] || PANELS[page].sections[0][0] : "";
+
+// Lets go of what was typed in the fields whose `keep` starts with `part`, once it is saved.
+function forgetTyped(part, view = drawnView) {
+  const { typed } = memoryOf(view);
+  for (const key of Object.keys(typed)) if (key.startsWith(part)) delete typed[key];
+  drawerBody.querySelectorAll(`[data-keep^="${part}"]`).forEach((el) => el.removeAttribute("data-keep"));
+}
 
 function rememberPage() {
   if (!drawnView) return;

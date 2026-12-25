@@ -29,12 +29,16 @@ const REPORT_INTERVAL: Duration = Duration::from_millis(500);
 const SAVE_INTERVAL: Duration = Duration::from_secs(5);
 /// How long a server may stay silent.
 const SILENCE: Duration = Duration::from_secs(45);
+/// The same while WebView2 waits for the engine to decide about a download.
+const SHORT_SILENCE: Duration = Duration::from_secs(8);
 const MAX_REDIRECTS: usize = 10;
 /// How often a connection may fail in a row without getting anything.
 const MAX_FAILURES: u32 = 8;
 /// How long a download waits for a new link that the person clicks on a page.
 const AWAIT_LINK: Duration = Duration::from_secs(180);
 const UNKNOWN_END: u64 = u64::MAX;
+/// For systems where the name of the browser is not known. Many servers want to see one.
+pub const USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
 
 #[derive(Debug, Clone)]
 pub enum Event {
@@ -68,6 +72,12 @@ pub struct Report {
 pub struct Login {
     pub cookies: String,
     pub user_agent: String,
+}
+
+impl std::fmt::Debug for Login {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Login")
+    }
 }
 
 /// A file as its server describes it.
@@ -145,9 +155,7 @@ impl Part {
 
 impl Plan {
     fn part_path(&self) -> PathBuf {
-        let mut path = self.path.clone().into_os_string();
-        path.push(".zvpart");
-        path.into()
+        downloads::part_path(&self.path)
     }
 
     fn received(&self) -> u64 {
@@ -320,6 +328,8 @@ struct Shared {
     settings: Mutex<DownloadSettings>,
     /// Holds the plans of downloads that are not over.
     dir: PathBuf,
+    /// Held while Zivar is open. A second Zivar goes without it and leaves the plans alone.
+    lock: Option<File>,
     report: Box<dyn Fn(Event) + Send + Sync>,
 }
 
@@ -327,12 +337,15 @@ pub struct Engine(Arc<Shared>);
 
 impl Engine {
     pub fn new(dir: PathBuf, settings: &DownloadSettings, report: impl Fn(Event) + Send + Sync + 'static) -> Self {
+        let _ = std::fs::create_dir_all(&dir);
+        let lock = File::create(dir.join("lock")).ok().filter(|file| file.try_lock().is_ok());
         let shared = Shared {
             state: Mutex::default(),
             stopped: Condvar::new(),
             limiter: Limiter::default(),
             settings: Mutex::default(),
             dir,
+            lock,
             report: Box::new(report),
         };
         let engine = Self(Arc::new(shared));
@@ -350,6 +363,9 @@ impl Engine {
     /// Brings back the downloads that were not over when Zivar closed, all paused. Plans of
     /// downloads that the list no longer has are thrown away.
     pub fn restore(&self, is_listed: impl Fn(u32) -> bool) {
+        if self.0.lock.is_none() {
+            return;
+        }
         let Ok(files) = std::fs::read_dir(&self.0.dir) else { return };
         let mut state = self.0.lock();
         for file in files.flatten().map(|file| file.path()) {
@@ -467,11 +483,6 @@ impl Engine {
         self.0.fill_places(&mut state);
     }
 
-    /// The address that a download goes on from, and the page that it came from.
-    pub fn address(&self, id: u32) -> Option<String> {
-        self.0.lock().jobs.get(&id).map(|job| job.plan.url.clone())
-    }
-
     pub fn pause(&self, id: u32) {
         let mut state = self.0.lock();
         state.queue.retain(|&queued| queued != id);
@@ -555,7 +566,7 @@ impl Engine {
     /// Asks a server about a file in the background. The answer comes from another thread.
     pub fn look_up(&self, url: String, page: String, login: Login, answer: impl FnOnce(Result<Found, String>) + Send + 'static) {
         std::thread::spawn(move || {
-            let found = Stop::default().during(|| look_up(&agent(), &url, &page, &login));
+            let found = Stop::default().during(|| look_up(&agent(SHORT_SILENCE), &url, &page, &login));
             answer(found.map_err(|failure| failure.text));
         });
     }
@@ -638,9 +649,11 @@ impl Shared {
     }
 
     fn save_plan(&self, id: u32, plan: &Plan) {
+        if self.lock.is_none() {
+            return;
+        }
         let file = self.plan_file(id);
         let draft = file.with_extension("tmp");
-        let _ = std::fs::create_dir_all(&self.dir);
         // The old plan stays whole until the new one is.
         if let Ok(text) = serde_json::to_vec(plan)
             && std::fs::write(&draft, text).is_ok()
@@ -684,7 +697,7 @@ impl Shared {
             // Even when it was cancelled at the last moment, the file is there now.
             let job = state.jobs.remove(&id).expect("it was there");
             downloads::release(&job.plan.path);
-            let _ = std::fs::remove_file(self.plan_file(id));
+            self.forget_plan(id);
             (self.report)(job.report_as(id, downloads::DONE));
         } else if job.dropped {
             self.drop_job(&mut state, id);
@@ -723,7 +736,13 @@ impl Shared {
             let _ = std::fs::remove_file(plan.part_path());
             downloads::release(&plan.path);
         }
-        let _ = std::fs::remove_file(self.plan_file(id));
+        self.forget_plan(id);
+    }
+
+    fn forget_plan(&self, id: u32) {
+        if self.lock.is_some() {
+            let _ = std::fs::remove_file(self.plan_file(id));
+        }
     }
 }
 
@@ -804,14 +823,14 @@ impl Failure {
     }
 }
 
-fn agent() -> ureq::Agent {
+fn agent(silence: Duration) -> ureq::Agent {
     let config = ureq::config::Config::builder()
         .http_status_as_error(false)
         // Zivar follows them itself, to keep cookies from other websites.
         .max_redirects(0)
         .timeout_connect(Some(Duration::from_secs(20)))
-        .timeout_recv_response(Some(SILENCE))
-        .timeout_per_read(Some(SILENCE))
+        .timeout_recv_response(Some(silence))
+        .timeout_per_read(Some(silence))
         .tls_config(crate::api_client::tls(true));
     api_connect::agent(config)
 }
@@ -1031,15 +1050,11 @@ impl Run {
         parts.push(Part { next: middle, end: part.end, is_busy: true });
         Some(parts.len() - 1)
     }
-
-    fn return_part(&self, at: usize) {
-        open(&self.parts)[at].is_busy = false;
-    }
 }
 
 impl Shared {
     fn download(self: &Arc<Self>, id: u32, plan: &mut Plan, login: &Login, private: bool, run: &Arc<Run>) -> End {
-        let agent = agent();
+        let agent = agent(SILENCE);
         let mut failures = 0;
         let mut looked_again = false;
         if plan.is_complete() && !plan.part_path().exists() {

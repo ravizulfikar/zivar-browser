@@ -399,9 +399,9 @@ fn cookies_stay_with_their_website() {
     let (server, base) = Server::start(10);
     let (other, other_base) = Server::start(10);
     let login = Login { cookies: "sesi=abc; ticket=1".into(), user_agent: String::new() };
-    let found = look_up(&agent(), &format!("{base}/to//a.zip"), "", &login).unwrap();
+    let found = look_up(&agent(SILENCE), &format!("{base}/to//a.zip"), "", &login).unwrap();
     assert_eq!(found.cookies, "sesi=abc; ticket=7");
-    let found = look_up(&agent(), &format!("{base}/to/{other_base}/a.zip"), "", &login).unwrap();
+    let found = look_up(&agent(SILENCE), &format!("{base}/to/{other_base}/a.zip"), "", &login).unwrap();
     assert_eq!((found.cookies.as_str(), found.total), ("", Some(10)));
     assert!(open(&server.requests).iter().all(|request| request.to_ascii_lowercase().matches("cookie:").count() == 1));
     assert!(open(&other.requests).iter().all(|request| !request.to_ascii_lowercase().contains("cookie:")));
@@ -415,10 +415,26 @@ fn private_downloads_are_not_written_down() {
     let new = New { private: true, ..bench.new_file(format!("{base}/a.zip")) };
     bench.engine.add(1, new, Login::default(), Begin::Now);
     bench.until_received(1, 1);
-    assert!(!bench.dir.join("plans").exists());
+    assert!(!bench.dir.join("plans/1.json").exists());
     assert!(bench.dir.join("Archives/a.zip.zvpart").exists());
     bench.engine.rest();
     assert!(!bench.dir.join("Archives/a.zip.zvpart").exists());
+}
+
+#[test]
+fn a_second_zivar_leaves_the_downloads_of_the_first_alone() {
+    let (server, base) = Server::start(4 * MB);
+    server.delay.store(60, Ordering::SeqCst);
+    let first = Bench::new("second", DownloadSettings::default());
+    first.add(1, format!("{base}/a.zip"));
+    first.until_received(1, 1);
+    let second = Bench::open(first.dir.clone(), DownloadSettings::default());
+    second.engine.restore(|_| false);
+    second.add(1, format!("{base}/a.zip"));
+    let done = second.until(1, downloads::DONE);
+    assert!(is_whole(&server, &done) && done.filename == "a (1).zip");
+    let done = first.until(1, downloads::DONE);
+    assert!(is_whole(&server, &done) && done.filename == "a.zip");
 }
 
 #[test]

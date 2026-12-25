@@ -1381,6 +1381,38 @@
       overflow-wrap: anywhere;
     }
 
+    .download-ask {
+      width: 400px;
+      padding: 18px;
+    }
+
+    .download-ask h2 {
+      margin-bottom: 12px;
+      font-size: 15px;
+    }
+
+    .download-ask .ua-input {
+      width: 100%;
+    }
+
+    .download-ask p {
+      margin-top: 10px;
+      overflow-wrap: anywhere;
+    }
+
+    #download-ask-harm {
+      color: var(--text);
+      padding-left: 10px;
+      border-left: 3px solid var(--danger);
+    }
+
+    .download-ask-again {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 14px;
+    }
+
     .import-choices {
       display: grid;
       gap: 2px;
@@ -2677,6 +2709,19 @@
       </div>
     </div>
 
+    <div class="pop import-card download-ask" id="download-ask" role="dialog" aria-labelledby="download-ask-title">
+      <h2 id="download-ask-title"></h2>
+      <input class="ua-input" id="download-ask-name" type="text" aria-label="File name" autocomplete="off" spellcheck="false">
+      <p id="download-ask-about"></p>
+      <p id="download-ask-harm" hidden>This type of file can harm your computer. Download it only if you trust the website.</p>
+      <label class="download-ask-again"><input type="checkbox" id="download-ask-again" checked> Ask before each download</label>
+      <div class="import-actions">
+        <button class="pill-btn" data-answer="cancel">Cancel</button>
+        <button class="pill-btn" data-answer="later">Later</button>
+        <button class="pill-btn primary" data-answer="now">Download</button>
+      </div>
+    </div>
+
     <div class="pop" id="agent-menu">
       <div id="agent-rows"></div>
       <div class="menu-sep"></div>
@@ -2943,6 +2988,47 @@
       answerNotifyAsk("later");
     });
 
+    // ---- Downloads that wait for a yes ----
+    const downloadAsk = document.getElementById("download-ask");
+    const askEl = (name) => document.getElementById("download-ask-" + name);
+
+    function renderDownloadAsk() {
+      // The one that came first is the last in the list.
+      const asks = appState.downloads.filter((d) => d.state === "asking");
+      const d = asks[asks.length - 1];
+      askEl("title").textContent = asks.length > 1 ? `Download this file? (1 of ${asks.length})` : "Download this file?";
+      const id = d ? String(d.id) : "";
+      if ((downloadAsk.dataset.ask || "") !== id) {
+        downloadAsk.dataset.ask = id;
+        downloadAsk.classList.toggle("open", !!d);
+        if (d) {
+          const folder = appState.settings.downloads.kindFolders ? `Downloads, in ${KIND_NAMES[d.kind]}` : "Downloads";
+          askEl("name").value = d.filename;
+          askEl("about").textContent = `${formatBytes(d.total)} from ${hostOf(d.url)}. ${d.resumable ? "It can be paused." : "It starts over after a pause."} Goes to ${folder}.`;
+          askEl("harm").hidden = !d.harmful;
+          askEl("again").checked = appState.settings.downloads.ask;
+        }
+      }
+      placeFixedPops();
+    }
+
+    function answerDownloadAsk(answer) {
+      const id = Number(downloadAsk.dataset.ask);
+      if (!askEl("again").checked) saveDownloadSettings({ ask: false });
+      if (answer === "cancel") sendIpc({ type: "cancel_download", id });
+      else sendIpc({ type: "answer_download", id, name: askEl("name").value, now: answer === "now" });
+    }
+
+    downloadAsk.addEventListener("click", (e) => {
+      const button = e.target.closest("[data-answer]");
+      if (button) answerDownloadAsk(button.dataset.answer);
+    });
+    downloadAsk.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape" && !(e.key === "Enter" && e.target === askEl("name"))) return;
+      e.stopPropagation();
+      answerDownloadAsk(e.key === "Escape" ? "cancel" : "now");
+    });
+
     // One list for normal tabs and one for every container with an open tab.
     const notifySites = new Map();
 
@@ -3104,6 +3190,7 @@
       if (isFindOpen) placePop(findBar, { right: 20, top: popTop() });
       if (importCard.classList.contains("open")) placePop(importCard, { left: (win.width - importCard.offsetWidth) / 2, top: (win.height - importCard.offsetHeight) / 2 });
       if (notifyAsk.classList.contains("open")) placePop(notifyAsk, { left: appState.settings.sidebarMode ? 300 : 12, top: popTop() });
+      if (downloadAsk.classList.contains("open")) placePop(downloadAsk, { right: 20, top: popTop() });
       if (agentCard.classList.contains("open")) placePop(agentCard, { left: (win.width - agentCard.offsetWidth) / 2, top: (win.height - agentCard.offsetHeight) / 2 });
       if (toastEl.classList.contains("open")) {
         // Zivar's own pages have their controls at the top.
@@ -4497,30 +4584,51 @@
       return (i === 0 ? n : n.toFixed(1)) + " " + units[i];
     }
 
+    // What changes many times a second: bytes per second and the number of connections.
+    const downloadPace = new Map();
+
+    function formatTime(seconds) {
+      if (seconds < 60) return `${Math.max(1, Math.round(seconds))} s`;
+      if (seconds < 3600) return `${Math.round(seconds / 60)} min`;
+      return `${Math.floor(seconds / 3600)} h ${Math.round(seconds % 3600 / 60)} min`;
+    }
+
     function describeDownload(d) {
       if (d.needsConfirm) return "This type of file can harm your computer. Keep it only if you trust where it came from.";
+      const amount = d.total
+        ? `${formatBytes(d.received)} of ${formatBytes(d.total)} (${Math.min(100, Math.floor(d.received / d.total * 100))}%)`
+        : `${formatBytes(d.received)} so far`;
       if (d.state === "active") {
-        return d.total
-          ? `${formatBytes(d.received)} of ${formatBytes(d.total)} (${Math.min(100, Math.floor(d.received / d.total * 100))}%)`
-          : `${formatBytes(d.received)} so far`;
+        const { speed, connections } = downloadPace.get(d.id) || {};
+        if (!speed) return d.received ? amount : "Starting…";
+        const left = d.total && formatTime((d.total - d.received) / speed) + " left";
+        return [amount, formatBytes(speed) + "/s", left, connections > 1 && `${connections} connections`].filter(Boolean).join(" · ");
       }
+      if (d.state === "queued") return d.received ? `Waiting · ${amount}` : "Waiting for its turn";
+      if (d.state === "paused") return d.awaitsLink ? "Waiting for a new link" : d.received ? `Paused · ${amount}` : "Paused";
       if (d.state === "done") return formatBytes(d.total);
-      return d.state === "canceled" ? "Canceled" : "Failed";
+      if (d.state === "canceled") return "Canceled";
+      return d.awaitsLink ? "Waiting for a new link" : d.error || "Failed";
     }
 
     function updateDownloadRow(row, d) {
       row.querySelector(".list-sub").textContent = describeDownload(d);
       const bar = row.querySelector("progress");
-      bar.hidden = d.state !== "active" || d.needsConfirm;
+      bar.hidden = d.needsConfirm || !(d.state === "active" || d.received && ["paused", "queued"].includes(d.state));
       if (d.total) { bar.max = d.total; bar.value = d.received; }
     }
 
-    window.onDownloadProgress = function (id, received) {
+    function showDownloadProgress(d) {
+      const row = isDrawerOpen && currentPanel === "downloads" && drawerBody.querySelector(`[data-download="${d.id}"]`);
+      if (row) updateDownloadRow(row, d);
+    }
+
+    window.onDownloadProgress = function (id, received, speed, connections) {
       const d = appState && appState.downloads.find((x) => x.id === id);
       if (!d) return;
       d.received = received;
-      const row = isDrawerOpen && currentPanel === "downloads" && drawerBody.querySelector(`[data-download="${id}"]`);
-      if (row) updateDownloadRow(row, d);
+      downloadPace.set(id, { speed, connections });
+      showDownloadProgress(d);
     };
 
     // The body of the API client.
@@ -4924,6 +5032,10 @@
       }
       downloadsBtn.style.display = state.downloads.length ? "" : "none";
       downloadsBtn.classList.toggle("active", state.downloads.some((d) => d.state === "active"));
+      for (const id of downloadPace.keys()) {
+        if (!state.downloads.some((d) => d.id === id && d.state === "active")) downloadPace.delete(id);
+      }
+      renderDownloadAsk();
 
       syncPages(activeTab);
       renderAgents();
