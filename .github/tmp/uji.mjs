@@ -3,14 +3,14 @@ const exe = path.resolve("out/zivar-browser.exe"), D = path.resolve("data"), F =
 fs.mkdirSync(F, { recursive: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms)), log = (...a) => console.log(((Date.now() - T0) / 1000).toFixed(1) + "s", ...a);
 const check = (n, ok, extra) => { log(ok ? "PASS" : "FAIL", n, ok ? "" : JSON.stringify(extra)); if (!ok) bad++; };
-const until = async (f, ms = 20000) => { const end = Date.now() + ms; let v; do { try { v = await f(); if (v) return v; } catch {} await sleep(100); } while (Date.now() < end); return v; };
+const until = async (f, ms = 12000) => { const end = Date.now() + ms; let v; do { try { v = await f(); if (v) return v; } catch {} await sleep(100); } while (Date.now() < end); return v; };
 const ps = (c) => spawnSync("powershell.exe", ["-NoProfile", "-Command", c], { encoding: "utf8" }).stdout.trim();
 // ---- server ----
 const MB = 1048576, body = crypto.randomBytes(12 * MB), small = crypto.randomBytes(300000); let delay = 0, seen = [], once = 0, dead = false, busy = 0, mostBusy = 0;
 const srv = http.createServer(async (q, r) => {
   const u = new URL(q.url, "http://x"), cookie = q.headers.cookie || ""; seen.push({ m: q.method, p: u.pathname + u.search, range: q.headers.range, cookie, ua: q.headers["user-agent"], ref: q.headers.referer });
   if (u.pathname === "/halaman") { r.setHeader("content-type", "text/html"); r.setHeader("set-cookie", `sesi=${u.searchParams.get("s")}; Max-Age=9999; HttpOnly`);
-    return r.end(`<title>uji</title><a id=exe href="/f/pasang.exe">exe</a><a id=tab target=_blank href="/f/tab.zip">tab</a><a id=once href="/once.zip">once</a><a id=txt href="/f/catatan.dat">dat</a><a id=lain href="/lain/ganti.zip">lain</a><form id=form method=post action="/form.zip"><input name=a value=1></form>`); }
+    return r.end(`<title>uji</title><a id=exe href="/f/pasang.exe">exe</a><a id=tab target=_blank href="/f/tab.zip">tab</a><a id=once href="/once.zip">once</a><a id=txt href="/f/catatan.dat">dat</a><a id=lain href="/lain/ganti.zip">lain</a><form id=form method=post action="/form.zip"><button id=kirim>kirim</button></form>`); }
   if (u.pathname === "/once.zip") { if (once++) { r.statusCode = 410; return r.end("habis"); } r.setHeader("content-disposition", "attachment; filename=sekali.zip"); r.setHeader("content-length", small.length); return r.end(small); }
   if (u.pathname === "/form.zip") { if (q.method !== "POST") { r.statusCode = 405; return r.end("no"); } r.setHeader("content-disposition", "attachment; filename=formulir.zip"); r.setHeader("content-length", small.length); return r.end(small); }
   if (!/sesi=/.test(cookie) || (dead && u.pathname.startsWith("/f/"))) { r.statusCode = 403; return r.end("masuk dulu"); }
@@ -32,9 +32,9 @@ const ipc = (m) => ev(`sendIpc(${JSON.stringify(m)})`);
 const list = async () => JSON.parse(await ev("JSON.stringify(appState.downloads)"));
 const item = async (name) => (await list()).find((d) => d.filename === name);
 const wait = (name, f, ms) => until(async () => { const d = await item(name); return d && f(d) ? d : null; }, ms);
-const page = (s) => until(async () => (await targets()).find((t) => t.type === "page" && t.url.endsWith("/halaman?s=" + s)));
+const page = (s) => until(async () => { for (const t of (await targets()).reverse()) if (t.type === "page" && t.url.endsWith("/halaman?s=" + s) && await ev("!!document.getElementById('form')", t)) return t; });
 const open = async (s, incognito = false) => { await ipc({ type: "new_tab", url: `${B}/halaman?s=${s}`, incognito }); return page(s); };
-const click = (t, id) => ev(`document.getElementById('${id}').click()`, t);
+const click = async (t, id) => { const { x, y } = JSON.parse(await ev(`(()=>{const r=document.getElementById('${id}').getBoundingClientRect();return JSON.stringify({x:r.x+r.width/2,y:r.y+r.height/2})})()`, t)); const o = { x, y, button: "left", clickCount: 1 }; await cdp(t, "Input.dispatchMouseEvent", { type: "mousePressed", ...o }); await cdp(t, "Input.dispatchMouseEvent", { type: "mouseReleased", ...o }); };
 const same = (f, b = body) => { try { return fs.readFileSync(path.join(F, f)).equals(b); } catch (e) { return false; } };
 const zone = (f) => { try { return fs.readFileSync(path.join(F, f) + ":Zone.Identifier", "utf8"); } catch (e) { return ""; } };
 const files = () => fs.readdirSync(F).sort(), plans = () => fs.readdirSync(path.join(D, "RustBrowser/downloads")).filter((f) => f.endsWith(".json"));
@@ -57,13 +57,13 @@ try {
   delay = 0; let n = await ev("appState.tabs.length"); await click(t, "tab"); check("tautan tab baru: kartu", (await until(card)) === "tab.zip"); await until(async () => (await ev("appState.tabs.length")) === n); check("tab kosong tertutup", (await ev("appState.tabs.length")) === n); await press("now"); check("tab.zip selesai", !!(await wait("tab.zip", (x) => x.state === "done")) && same("tab.zip"), await list());
   // 3-5. yang harus tetap di WebView2
   await click(t, "once"); d = await wait("sekali.zip", (x) => x.state === "done"); check("tautan sekali pakai selesai lewat WebView2", d && !d.own && same("sekali.zip", small), [d, once]);
-  await ev("document.getElementById('form').submit()", t); d = await wait("formulir.zip", (x) => x.state === "done"); check("hasil formulir lewat WebView2", d && same("formulir.zip", small), await list());
+  await click(t, "kirim"); d = await wait("formulir.zip", (x) => x.state === "done"); check("hasil formulir lewat WebView2", d && same("formulir.zip", small), await list());
   seen = []; await click(t, "txt"); d = await wait("catatan.dat", (x) => x.state === "done"); check("jenis lain lewat WebView2", d && same("catatan.dat") && seen.length === 1, [d, seen.length]);
   // 6. tanpa kartu: Keep/Discard
   await settings({ ask: false }); await click(t, "exe"); d = await wait("pasang (1).exe", (x) => x.needsConfirm); check("tanpa kartu: menunggu Keep", !!d && !same("pasang (1).exe"), [await list(), files()]); await ipc({ type: "keep_download", id: d?.id }); check("Keep menyimpan", !!(await wait("pasang (1).exe", (x) => x.state === "done")) && same("pasang (1).exe"));
   await click(t, "exe"); d = await wait("pasang (2).exe", (x) => x.needsConfirm); await ipc({ type: "cancel_download", id: d?.id }); await wait("pasang (2).exe", (x) => x.state === "canceled"); check("Discard membuang", !files().some((f) => f.includes("(2)")) && !plans().length, files());
   // 7. jeda, tutup, buka, lanjut
-  delay = 60; await click(t, "tab"); d = await wait("tab (1).zip", (x) => x.received > 2 * MB); check("berjalan", !!d, await list()); await click(t, "tab"); await sleep(1500); check("klik kedua tidak menggandakan", (await list()).filter((x) => x.filename.startsWith("tab")).length === 2, await list());
+  delay = 250; await click(t, "tab"); d = await wait("tab (1).zip", (x) => x.received > 2 * MB); check("berjalan", !!d, await list()); await click(t, "tab"); await sleep(1500); check("klik kedua tidak menggandakan", (await list()).filter((x) => x.filename.startsWith("tab")).length === 2, await list());
   await ipc({ type: "pause_download", id: d.id }); d = await wait("tab (1).zip", (x) => x.state === "paused"); check("jeda", d && d.received > 2 * MB, d);
   await ipc({ type: "resume_download", id: d.id }); await wait("tab (1).zip", (x) => x.state === "active"); await sleep(700);
   await ipc({ type: "close_window" }); await sleep(800); check("tutup pertama hanya memperingatkan", !!alive()); const q0 = Date.now(); await ipc({ type: "close_window" }); await until(() => !alive(), 15000); check("tutup kedua menutup", !alive()); log("  menutup dalam", Date.now() - q0, "ms");
