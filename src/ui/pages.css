@@ -772,7 +772,7 @@ body.sidebar-collapsed .workspace-chip {
 /* ---- About ---- */
 .about-app {
   gap: 20px;
-  padding: 20px;
+  padding: 20px 16px;
 }
 
 .about-logo {
