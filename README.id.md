@@ -27,6 +27,11 @@
   <a href="#build-dari-source">Pengembangan</a>
 </p>
 
+<p align="center">
+  <a href="https://github.com/ravizulfikar/zivar-browser/blob/main/docs/video/zivar-browser-id.mp4"><img src="docs/video/cover-id.png" width="640" alt="Tonton video ZIVAR Browser (1 menit)"></a><br>
+  <a href="https://github.com/ravizulfikar/zivar-browser/blob/main/docs/video/zivar-browser-id.mp4">Tonton videonya (1 menit)</a>
+</p>
+
 ---
 
 ## Apa itu ZIVAR Browser?

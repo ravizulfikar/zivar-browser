@@ -27,6 +27,11 @@
   <a href="#build-from-source">Development</a>
 </p>
 
+<p align="center">
+  <a href="https://github.com/ravizulfikar/zivar-browser/blob/main/docs/video/zivar-browser-en.mp4"><img src="docs/video/cover-en.png" width="640" alt="Watch the ZIVAR Browser video (1 minute)"></a><br>
+  <a href="https://github.com/ravizulfikar/zivar-browser/blob/main/docs/video/zivar-browser-en.mp4">Watch the video (1 minute)</a>
+</p>
+
 ---
 
 ## What is ZIVAR Browser?
