@@ -40,8 +40,11 @@ pub struct Offer {
     pub filename: String,
     pub url: String,
     pub page: String,
+    /// Zero when the server does not say.
     pub total: u64,
     pub login: Login,
+    /// Whose sign-ins it uses and whether it is incognito, when no tab can tell.
+    pub owner: Option<(Option<String>, bool)>,
 }
 
 /// What the person wants to do as soon as the sign-ins are known.
@@ -51,6 +54,10 @@ pub enum Wish {
     Add { urls: Vec<String>, jar: Option<String>, page: String, incognito: bool, now: bool },
     Resume(u32),
     ChangeAddress(u32, String),
+    /// Finds out how to save the video with this question.
+    Video(u32),
+    /// The same for a video that is a plain file.
+    VideoFile(u32),
 }
 
 pub const ACTIVE: &str = "active";
@@ -388,7 +395,7 @@ mod tracker {
             let proxy = proxy.clone();
             read_logins_of(core, &[url.clone()], move |mut logins| {
                 let login = logins.pop().unwrap_or_default();
-                let offer = Offer { id, tab_id, filename, url, page, total: total as u64, login };
+                let offer = Offer { id, tab_id, filename, url, page, total: total as u64, login, owner: None };
                 let _ = proxy.send_event(UserEvent::Download(DownloadEvent::Offered(Box::new(offer))));
             });
             Ok(true)

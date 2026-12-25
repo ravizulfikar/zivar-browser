@@ -138,7 +138,7 @@ impl Bench {
     }
 
     fn new_file(&self, url: String) -> New {
-        New { url, page: String::new(), name: None, dir: self.dir.clone(), private: false, total: None, resumable: false }
+        New { url, page: String::new(), name: None, dir: self.dir.clone(), private: false, total: None, resumable: false, video: None }
     }
 
     fn add(&self, id: u32, url: String) {

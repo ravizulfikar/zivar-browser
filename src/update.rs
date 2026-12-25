@@ -50,15 +50,15 @@ pub enum State {
 }
 
 #[derive(Deserialize)]
-struct Release {
-    tag_name: String,
-    assets: Vec<Asset>,
+pub struct Release {
+    pub tag_name: String,
+    pub assets: Vec<Asset>,
 }
 
 #[derive(Deserialize)]
-struct Asset {
-    name: String,
-    size: u64,
+pub struct Asset {
+    pub name: String,
+    pub size: u64,
     digest: Option<String>,
     browser_download_url: String,
 }
@@ -83,7 +83,7 @@ pub fn start(report: impl Fn(State) + Send + 'static) {
 fn run(report: &impl Fn(State)) -> Result<State, String> {
     report(State::Checking);
     let agent = http_agent();
-    let release = newest_release(&agent)?;
+    let release = release_at(&agent, FEED)?;
     let version = release.tag_name.trim_start_matches('v').to_string();
     if !is_newer(&version, VERSION) {
         return Ok(State::Latest);
@@ -95,7 +95,7 @@ fn run(report: &impl Fn(State)) -> Result<State, String> {
         format!("Zivar {version} is out, but its installer for Windows is not ready yet. Try again later.")
     })?;
 
-    let hash = expected_hash(asset)?;
+    let hash = expected_hash(asset, DOWNLOADS, MAX_INSTALLER_SIZE)?;
 
     let folder = download_dir();
     let installer = folder.join(INSTALLER);
@@ -121,7 +121,7 @@ fn installed() -> Option<PathBuf> {
     INSTALLED.lock().ok()?.clone()
 }
 
-fn http_agent() -> ureq::Agent {
+pub fn http_agent() -> ureq::Agent {
     // ureq picks its own TLS library unless told otherwise, and Zivar does not include that.
     let tls = ureq::tls::TlsConfig::builder()
         .provider(ureq::tls::TlsProvider::NativeTls)
@@ -137,9 +137,9 @@ fn http_agent() -> ureq::Agent {
     crate::api_connect::agent(config)
 }
 
-fn newest_release(agent: &ureq::Agent) -> Result<Release, String> {
+pub fn release_at(agent: &ureq::Agent, address: &str) -> Result<Release, String> {
     let response = agent
-        .get(FEED)
+        .get(address)
         .header("Accept", "application/vnd.github+json")
         .call()
         .map_err(explain)?;
@@ -161,7 +161,7 @@ fn explain(error: ureq::Error) -> String {
 }
 
 fn cannot_save(error: io::Error) -> String {
-    format!("Could not save the update on this computer. ({error})")
+    format!("Could not save the download on this computer. ({error})")
 }
 
 /// Compares versions such as 0.10.0 by number. A version that is not three numbers is never
@@ -174,19 +174,20 @@ fn is_newer(candidate: &str, current: &str) -> bool {
     matches!((numbers(candidate), numbers(current)), (Some(new), Some(old)) if new > old)
 }
 
-/// Returns the SHA-256 that the installer must have, or refuses a release that does not say.
-fn expected_hash(asset: &Asset) -> Result<&str, String> {
+/// Returns the SHA-256 that a file must have, or refuses a release that does not say. The file has
+/// to come from an address that starts with `source`.
+pub fn expected_hash<'a>(asset: &'a Asset, source: &str, largest: u64) -> Result<&'a str, String> {
     asset
         .digest
         .as_deref()
         .and_then(|digest| digest.strip_prefix("sha256:"))
-        .filter(|_| asset.browser_download_url.starts_with(DOWNLOADS))
-        .filter(|_| (1..=MAX_INSTALLER_SIZE).contains(&asset.size))
-        .ok_or_else(|| "Zivar could not verify the update, so nothing was installed.".into())
+        .filter(|_| asset.browser_download_url.starts_with(source))
+        .filter(|_| (1..=largest).contains(&asset.size))
+        .ok_or_else(|| "Zivar could not verify the download, so nothing was installed.".into())
 }
 
-/// Saves the installer and makes sure it is exactly the file that GitHub describes.
-fn download(
+/// Saves a file of a release and makes sure it is exactly the one that GitHub describes.
+pub fn download(
     agent: &ureq::Agent,
     asset: &Asset,
     expected: &str,
@@ -433,10 +434,10 @@ mod tests {
     #[test]
     fn only_verifiable_files_from_the_releases_are_downloaded() {
         let mut asset = asset(b"abc", 3);
-        assert!(expected_hash(&asset).is_err());
+        assert!(expected_hash(&asset, DOWNLOADS, MAX_INSTALLER_SIZE).is_err());
         asset.browser_download_url = format!("{DOWNLOADS}v9.9.9/{INSTALLER}");
-        assert_eq!(expected_hash(&asset).unwrap(), ABC);
+        assert_eq!(expected_hash(&asset, DOWNLOADS, MAX_INSTALLER_SIZE).unwrap(), ABC);
         asset.digest = None;
-        assert!(expected_hash(&asset).is_err());
+        assert!(expected_hash(&asset, DOWNLOADS, MAX_INSTALLER_SIZE).is_err());
     }
 }

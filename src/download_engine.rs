@@ -20,6 +20,7 @@ use url::Url;
 use crate::api_connect::{self, Stop};
 use crate::download_rules::{self as rules, DownloadSettings};
 use crate::downloads;
+use crate::{video, video_tools};
 
 /// A part is only divided when both halves are worth a connection of their own.
 const SMALLEST_PART: u64 = 1024 * 1024;
@@ -43,8 +44,8 @@ pub const USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.
 #[derive(Debug, Clone)]
 pub enum Event {
     Changed(Box<Report>),
-    /// Only the numbers changed.
-    Progress { id: u32, received: u64, speed: u64, connections: usize },
+    /// Only the numbers changed. `total` is there when that changed as well.
+    Progress { id: u32, received: u64, total: Option<u64>, speed: u64, connections: usize },
     /// The answer to `check_sum`: the name of the method and the value, or what went wrong.
     Sum { id: u32, result: Result<(&'static str, String), String> },
 }
@@ -120,6 +121,8 @@ pub struct New {
     pub private: bool,
     pub total: Option<u64>,
     pub resumable: bool,
+    /// For videos that yt-dlp gets. `url` is then where it finds the video.
+    pub video: Option<video::Plan>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -151,6 +154,7 @@ struct Plan {
     kept: bool,
     /// The address was replaced, so the server may describe the same file in another way.
     moved: bool,
+    video: Option<video::Plan>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -173,7 +177,10 @@ impl Plan {
     }
 
     fn received(&self) -> u64 {
-        received(&self.parts, self.total)
+        match &self.video {
+            Some(video) => video.received,
+            None => received(&self.parts, self.total),
+        }
     }
 
     fn is_complete(&self) -> bool {
@@ -213,8 +220,12 @@ impl Plan {
             self.name = found.file_name();
             self.named = true;
         }
-        let dir = if kind_folders { self.dir.join(rules::folder_of(rules::kind_of(&self.name))) } else { self.dir.clone() };
-        self.set_path(downloads::claim(&dir, &self.name));
+        self.set_path(downloads::claim(&self.dir_for(kind_folders), &self.name));
+    }
+
+    /// Where the file may be saved, by the settings.
+    fn dir_for(&self, kind_folders: bool) -> PathBuf {
+        if kind_folders { self.dir.join(rules::folder_of(rules::kind_of(&self.name))) } else { self.dir.clone() }
     }
 
     fn set_path(&mut self, path: PathBuf) {
@@ -424,6 +435,8 @@ impl Engine {
             dir: new.dir,
             total: new.total,
             resumable: new.resumable,
+            kept: new.video.is_some(),
+            video: new.video,
             ..Plan::default()
         };
         let status = match begin {
@@ -692,7 +705,10 @@ impl Shared {
         let shared = Arc::clone(self);
         let (mut plan, login, private) = (job.plan.clone(), job.login.clone(), job.private);
         std::thread::spawn(move || {
-            let work = std::panic::AssertUnwindSafe(|| shared.download(id, &mut plan, &login, private, &run));
+            let work = std::panic::AssertUnwindSafe(|| match plan.video {
+                Some(_) => shared.download_video(id, &mut plan, &login, private, &run),
+                None => shared.download(id, &mut plan, &login, private, &run),
+            });
             let end = std::panic::catch_unwind(work)
                 .unwrap_or_else(|_| End::Failed("Something went wrong inside Zivar".into()));
             shared.finish(id, plan, end);
@@ -744,7 +760,10 @@ impl Shared {
 
     fn throw_away(&self, id: u32, plan: &Plan) {
         if !plan.path.as_os_str().is_empty() {
-            let _ = std::fs::remove_file(plan.part_path());
+            let _ = match plan.video {
+                Some(_) => std::fs::remove_dir_all(plan.part_path()),
+                None => std::fs::remove_file(plan.part_path()),
+            };
             downloads::release(&plan.path);
         }
         self.forget_plan(id);
@@ -913,6 +932,16 @@ fn look_up(agent: &ureq::Agent, url: &str, page: &str, login: &Login) -> Result<
     Err(Failure::new("The website sends the download around in circles", false))
 }
 
+/// Reads the first part of a text on the web, for a look at what it is.
+pub fn read_start(url: &str, page: &str, login: &Login) -> Option<String> {
+    let agent = agent(SHORT_SILENCE);
+    let found = look_up(&agent, url, page, login).ok()?;
+    let response = get(&agent, &found.address, page, &found.cookies, &login.user_agent, None).ok()?;
+    let mut text = Vec::new();
+    response.into_body().into_reader().take(64 * 1024).read_to_end(&mut text).ok()?;
+    Some(String::from_utf8_lossy(&text).into_owned())
+}
+
 fn text<T>(response: &Response<T>, name: header::HeaderName) -> Option<&str> {
     response.headers().get(name)?.to_str().ok()
 }
@@ -965,6 +994,8 @@ struct Run {
     parts: Mutex<Vec<Part>>,
     /// What each connection is doing, to end it at once.
     stops: Mutex<Vec<Stop>>,
+    /// Ends the program that gets a video.
+    video: video::Stopper,
     failure: Mutex<Option<Failure>>,
 }
 
@@ -979,6 +1010,7 @@ impl Run {
             halted: Condvar::new(),
             parts: Mutex::new(plan.parts.clone()),
             stops: Mutex::default(),
+            video: video::Stopper::default(),
             failure: Mutex::default(),
         }
     }
@@ -986,6 +1018,7 @@ impl Run {
     fn halt(&self) {
         *open(&self.is_halted) = true;
         self.halted.notify_all();
+        self.video.stop();
         self.hang_up();
     }
 
@@ -1134,10 +1167,102 @@ impl Shared {
         if !plan.kept && cfg!(target_os = "windows") && downloads::can_harm(&plan.path) {
             return End::Unsure;
         }
-        match put_in_place(plan, private) {
+        match put_in_place(plan, &plan.part_path(), private) {
             Ok(()) => End::Done,
             Err(err) => Failure::of_file(&err).into(),
         }
+    }
+
+    /// Lets yt-dlp get a video into a folder beside the final file, where it finds everything again
+    /// after a pause.
+    fn download_video(self: &Arc<Self>, id: u32, plan: &mut Plan, login: &Login, private: bool, run: &Run) -> End {
+        let Some(tools) = video_tools::find() else {
+            return End::Failed("The video tools are gone. Choose Download video on the page to get them again".into());
+        };
+        let settings = open(&self.settings).clone();
+        if plan.path.as_os_str().is_empty() {
+            plan.set_path(downloads::claim(&plan.dir_for(settings.kind_folders), &plan.name));
+        }
+        let dir = plan.part_path();
+        if let Err(err) = std::fs::create_dir_all(&dir) {
+            return Failure::of_file(&err).into();
+        }
+        if !private {
+            self.save_plan(id, plan);
+        }
+        {
+            let mut state = self.lock();
+            if let Some(job) = state.jobs.get_mut(&id) {
+                job.plan = plan.clone();
+                (self.report)(job.report(id));
+            }
+        }
+        let mut failures = 0;
+        let file = loop {
+            let video = plan.video.clone().unwrap_or_default();
+            let before = video.received;
+            let order = video::Order {
+                address: &plan.url,
+                page: &plan.page,
+                login,
+                plan: &video,
+                dir: &dir,
+                connections: settings.connections,
+                speed_limit: u64::from(open(&self.settings).speed_limit) * 1024,
+                private,
+            };
+            let mut last = (before, plan.total);
+            let result = video::download(&tools, &order, &run.video, |progress| {
+                last = (progress.received, Some(progress.total));
+                if !run.is_halted() {
+                    let (received, total) = (progress.received, Some(progress.total));
+                    (self.report)(Event::Progress { id, received, total, speed: progress.speed, connections: 0 });
+                }
+            });
+            plan.total = last.1;
+            if let Some(video) = &mut plan.video {
+                video.received = last.0;
+            }
+            if run.is_halted() {
+                return End::Halted;
+            }
+            let failure = match result {
+                Ok(file) => break file,
+                Err(failure) => Failure::new(failure.text, failure.may_pass),
+            };
+            if let Some(video) = &mut plan.video
+                && video.answer.take().is_some()
+            {
+                // It may have become too old, so the website has to be asked again.
+                continue;
+            }
+            failures = if last.0 > before { 1 } else { failures + 1 };
+            // yt-dlp itself has already tried several times.
+            if !failure.may_pass || failures > 3 {
+                return failure.into();
+            }
+            if !run.sleep(failure.pause(failures)) {
+                return End::Halted;
+            }
+        };
+        let extension = file.extension().unwrap_or_default().to_string_lossy().into_owned();
+        if !rules::extension(&plan.name).eq_ignore_ascii_case(&extension) {
+            // The website had this quality only in another format.
+            let stem = plan.name.rsplit_once('.').map_or(plan.name.as_str(), |(stem, _)| stem);
+            let path = downloads::claim(plan.path.parent().unwrap_or(Path::new("")), &format!("{stem}.{extension}"));
+            downloads::release(&plan.path);
+            plan.set_path(path);
+        }
+        let size = file.metadata().map_or(0, |file| file.len());
+        if let Err(err) = put_in_place(plan, &file, private) {
+            return Failure::of_file(&err).into();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        plan.total = Some(size);
+        if let Some(video) = &mut plan.video {
+            video.received = size;
+        }
+        End::Done
     }
 
     /// Gets the parts that are missing. Afterwards `run.failure` tells what went wrong.
@@ -1174,7 +1299,7 @@ impl Shared {
             let speed = speed.add(received.saturating_sub(last), last_time.elapsed());
             (last, last_time) = (received, Instant::now());
             if !run.is_over() {
-                (self.report)(Event::Progress { id, received, speed, connections });
+                (self.report)(Event::Progress { id, received, total: None, speed, connections });
             }
             if saved.elapsed() >= SAVE_INTERVAL && !private && plan.resumable && file.sync_data().is_ok() {
                 self.save_plan(id, plan);
@@ -1407,19 +1532,18 @@ fn write_at(file: &File, mut bytes: &[u8], mut offset: u64) -> io::Result<()> {
 }
 
 /// Gives a whole file its real name.
-fn put_in_place(plan: &mut Plan, private: bool) -> io::Result<()> {
-    let part = plan.part_path();
+fn put_in_place(plan: &mut Plan, part: &Path, private: bool) -> io::Result<()> {
     #[cfg(target_os = "windows")]
-    if let Ok(file) = File::options().write(true).open(&part) {
+    if let Ok(file) = File::options().write(true).open(part) {
         set_sparse(&file, false);
     }
-    mark_as_downloaded(&part, if private { "" } else { &plan.url });
+    mark_as_downloaded(part, if private { "" } else { &plan.url });
     // Something else may have taken the name meanwhile.
     if plan.path.symlink_metadata().is_ok() {
         let dir = plan.path.parent().unwrap_or(Path::new("")).to_path_buf();
         let path = downloads::claim(&dir, &plan.name);
         downloads::release(&plan.path);
-        if let Err(err) = std::fs::rename(&part, &path) {
+        if let Err(err) = std::fs::rename(part, &path) {
             downloads::release(&path);
             downloads::claim_again(&plan.path);
             return Err(err);
@@ -1427,7 +1551,7 @@ fn put_in_place(plan: &mut Plan, private: bool) -> io::Result<()> {
         plan.set_path(path);
         return Ok(());
     }
-    std::fs::rename(&part, &plan.path)
+    std::fs::rename(part, &plan.path)
 }
 
 /// Tells Windows that a file comes from the internet, so that it checks programs before they run.

@@ -20,11 +20,14 @@ mod pages;
 mod push;
 #[cfg(target_os = "windows")]
 mod push_service;
+mod relay;
 mod storage;
 #[cfg(target_os = "windows")]
 mod tab_events;
 mod update;
 mod vault;
+mod video;
+mod video_tools;
 
 use agent::{Action, Destination};
 use downloads::{DownloadEvent, Wish};
@@ -97,6 +100,8 @@ const CHROME_SCRIPTS: [(&str, &str); 3] = [
 ];
 const APP_ICON_RGBA: &[u8] = include_bytes!("../assets/icon_64.rgba");
 
+/// Shows the download button on videos.
+const VIDEO_JS: &str = include_str!("ui/video.js");
 const CONTENT_SHORTCUT_JS: &str = r#"
 (function() {
   if (window.__rustBrowserShortcuts) return;
@@ -638,6 +643,10 @@ enum IpcCommand {
     AwaitDownloadLink { id: u32, awaits: bool },
     /// Works out a checksum, of the same kind as `like`.
     CheckDownload { id: u32, like: String },
+    /// Looks for a video on the page in front.
+    DownloadVideo,
+    /// What the person does with the question about a video, see `VideoAsk`.
+    AnswerVideo { id: u32, answer: VideoAnswer },
     SetDownloadSettings { settings: download_rules::DownloadSettings },
     PickDownloadDir,
     ResetDownloadDir,
@@ -798,6 +807,7 @@ impl IpcCommand {
                 self,
                 Self::Print
                     | Self::SavePage
+                    | Self::DownloadVideo
                     | Self::ToggleReaderMode
                     | Self::ExportMarkdown
                     | Self::TogglePip
@@ -822,8 +832,61 @@ impl IpcCommand {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "step", rename_all = "snake_case")]
+enum VideoAnswer {
+    /// Gets the programs that this needs.
+    Install,
+    Again,
+    Download { name: String, choice: usize, now: bool },
+    Cancel,
+}
+
+/// The video that the person wants to download, until it is in the list of downloads.
+struct VideoAsk {
+    id: u32,
+    asked: video::Asked,
+    jar: Option<String>,
+    incognito: bool,
+    /// For `asked.addresses()`, in the same order.
+    logins: Vec<download_engine::Login>,
+    found: Option<video::Found>,
+    stopper: video::Stopper,
+}
+
+/// What the card about a video shows.
+#[derive(Serialize)]
+#[serde(tag = "step", rename_all = "camelCase")]
+enum VideoStep<'a> {
+    /// Asks whether Zivar may get the programs.
+    Tools { megabytes: u32 },
+    Installing { percent: u32 },
+    Looking,
+    Choose { name: &'a str, choices: &'a [video::Choice] },
+    Failed { message: &'a str },
+}
+
+impl VideoAsk {
+    fn show(&self, chrome_webview: &WebView, step: VideoStep) {
+        #[derive(Serialize)]
+        struct Card<'a> {
+            id: u32,
+            title: &'a str,
+            page: &'a str,
+            #[serde(flatten)]
+            step: VideoStep<'a>,
+        }
+        let title = self.found.as_ref().map_or(self.asked.title.as_str(), |found| found.title.as_str());
+        if let Ok(json) = serde_json::to_string(&Card { id: self.id, title, page: &self.asked.page, step }) {
+            let _ = chrome_webview.evaluate_script(&format!("window.onVideo({json});"));
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum ContentIpc {
+    /// The person wants to download a video of this page.
+    Video(video::Asked),
     Shortcut { action: String },
     DevLog { kind: String, message: String },
     SiteStorage {
@@ -900,6 +963,13 @@ enum UserEvent {
     AdBlocked,
     Download(DownloadEvent),
     Engine(download_engine::Event),
+    /// The person clicked the download button on a video of this tab.
+    VideoAsked(u32, video::Asked),
+    /// What the server says about a video that is a plain file.
+    VideoFile { ask: u32, login: download_engine::Login, found: Result<download_engine::Found, String> },
+    VideoFound { ask: u32, found: Result<video::Found, String> },
+    VideoToolsProgress { ask: u32, percent: u32 },
+    VideoToolsReady { ask: u32, result: Result<(), String> },
     ImportRead(Result<import::Imported, String>),
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     Agent(agent::Event),
@@ -1871,6 +1941,9 @@ fn create_tab(
         .with_ipc_handler(move |req| {
             if let Ok(msg) = serde_json::from_str::<ContentIpc>(req.body()) {
                 match msg {
+                    ContentIpc::Video(asked) => {
+                        let _ = shortcut_proxy.send_event(UserEvent::VideoAsked(id, asked));
+                    }
                     ContentIpc::Shortcut { action } if action == "middle_down" => {
                         #[cfg(target_os = "windows")]
                         tab_events::middle_button_pressed();
@@ -1983,6 +2056,10 @@ fn create_tab(
             _ => PermissionResponse::Default,
         });
 
+    if download_rules::in_use().video_button {
+        // Players often sit in a frame of another website.
+        builder = builder.with_initialization_script_for_main_only(VIDEO_JS, false);
+    }
     if !user_agent.is_empty() {
         builder = builder.with_user_agent(user_agent);
     }
@@ -2562,6 +2639,7 @@ fn main() -> wry::Result<()> {
     #[cfg(target_os = "windows")]
     connection::wait_for_earlier();
     update::clean_up();
+    std::thread::spawn(video_tools::clean_up);
     let mut data = storage::load_data();
     #[cfg(target_os = "windows")]
     connection::start(&data.settings.connection);
@@ -2687,6 +2765,7 @@ fn main() -> wry::Result<()> {
     let mut page_fullscreen = false;
     let mut window_fullscreen = false;
     let mut quit_warning_shown = false;
+    let mut video_ask: Option<VideoAsk> = None;
     let mut last_find = String::new();
     let mut dev_logs: Vec<DevLogEntry> = Vec::new();
     let mut extra_ui = ExtraUiState {
@@ -3164,6 +3243,53 @@ fn main() -> wry::Result<()> {
                     let _ = (jar, incognito);
                     let logins = vec![download_engine::Login::default(); urls.len()];
                     let _ = proxy.send_event(UserEvent::Download(DownloadEvent::LoggedIn(wish, logins)));
+                }
+            };
+        }
+        // Looks for the qualities of the video that the person asked for.
+        macro_rules! look_for_video {
+            () => {
+                if let Some(ask) = &mut video_ask {
+                    let addresses = ask.asked.addresses();
+                    if addresses.is_empty() {
+                        ask.show(&chrome_webview, VideoStep::Failed { message: "This page is no website" });
+                    } else if video_tools::find().is_some() {
+                        ask.stopper = video::Stopper::default();
+                        ask.show(&chrome_webview, VideoStep::Looking);
+                        with_logins!(ask.jar.clone(), ask.incognito, addresses, Wish::Video(ask.id));
+                    } else if video_tools::can_install() {
+                        ask.show(&chrome_webview, VideoStep::Tools { megabytes: video_tools::DOWNLOAD_MB });
+                    } else {
+                        ask.show(&chrome_webview, VideoStep::Failed { message: "Zivar needs yt-dlp and FFmpeg for this. Install both with the package manager of your system, then try again" });
+                    }
+                }
+            };
+        }
+        macro_rules! ask_for_video {
+            ($asked:expr, $jar:expr, $incognito:expr) => {
+                let (asked, jar, incognito): (video::Asked, Option<String>, bool) = ($asked.tidy(), $jar, $incognito);
+                if let Some(earlier) = video_ask.take() {
+                    earlier.stopper.stop();
+                }
+                let id = next_download_id.fetch_add(1, Ordering::Relaxed);
+                let src = asked.src.clone();
+                let ask = VideoAsk { id, asked, jar, incognito, logins: Vec::new(), found: None, stopper: Default::default() };
+                if src.is_empty() {
+                    video_ask = Some(ask);
+                    look_for_video!();
+                } else {
+                    // A plain file needs no other programs.
+                    ask.show(&chrome_webview, VideoStep::Looking);
+                    with_logins!(ask.jar.clone(), ask.incognito, vec![src], Wish::VideoFile(id));
+                    video_ask = Some(ask);
+                }
+            };
+        }
+        macro_rules! close_video_ask {
+            () => {
+                if let Some(ask) = video_ask.take() {
+                    ask.stopper.stop();
+                    let _ = chrome_webview.evaluate_script("window.onVideo(null);");
                 }
             };
         }
@@ -3733,7 +3859,7 @@ fn main() -> wry::Result<()> {
                     DownloadEvent::LookedUp(offer, found) => {
                         // A link that works only once, or a form, gives something else the second
                         // time. WebView2 then finishes what it has already begun.
-                        let found = found.ok().filter(|found| found.total == Some(offer.total));
+                        let found = found.ok().filter(|found| found.total.unwrap_or(0) == offer.total);
                         #[cfg(target_os = "windows")]
                         downloads::decide(offer.id, found.is_some());
                         if let Some(found) = found {
@@ -3741,6 +3867,9 @@ fn main() -> wry::Result<()> {
                             quit_warning_shown = false;
                             let ask = data.settings.downloads.ask;
                             let tab = tabs.get(&offer.tab_id).or(downloading_tabs.iter().find(|t| t.id == offer.tab_id));
+                            let (jar, incognito) = offer.owner.clone().unwrap_or_else(|| {
+                                (tab.and_then(|t| t.jar.clone()), tab.is_some_and(|t| t.incognito))
+                            });
                             let item = storage::DownloadItem {
                                 id: offer.id,
                                 kind: download_rules::kind_of(&offer.filename).to_string(),
@@ -3749,12 +3878,12 @@ fn main() -> wry::Result<()> {
                                 state: if ask { downloads::ASKING } else { downloads::QUEUED }.to_string(),
                                 total: offer.total,
                                 page: offer.page.clone(),
-                                jar: tab.and_then(|t| t.jar.clone()),
+                                jar: jar.clone(),
                                 own: true,
                                 harmful: downloads::can_harm(std::path::Path::new(&offer.filename)),
                                 resumable: found.resumable,
                                 added: storage::now_secs(),
-                                incognito: tab.is_some_and(|t| t.incognito),
+                                incognito,
                                 ..Default::default()
                             };
                             let new = download_engine::New {
@@ -3763,8 +3892,9 @@ fn main() -> wry::Result<()> {
                                 name: Some(offer.filename),
                                 dir: storage::downloads_dir(),
                                 private: item.incognito,
-                                total: Some(offer.total),
+                                total: found.total,
                                 resumable: found.resumable,
+                                video: None,
                             };
                             if !ask {
                                 toast(&chrome_webview, &format!("Downloading {}", item.filename));
@@ -3792,6 +3922,29 @@ fn main() -> wry::Result<()> {
                             Wish::Resume(id) => engine.resume(id, logins.pop().unwrap_or_default()),
                             Wish::ChangeAddress(id, url) => {
                                 engine.change_address(id, &url, logins.pop().unwrap_or_default());
+                            }
+                            Wish::Video(id) => {
+                                if let Some(ask) = video_ask.as_mut().filter(|ask| ask.id == id)
+                                    && let Some(tools) = video_tools::find()
+                                {
+                                    ask.logins = logins;
+                                    let (asked, logins, private) = (ask.asked.clone(), ask.logins.clone(), ask.incognito);
+                                    let (stopper, proxy) = (ask.stopper.clone(), proxy.clone());
+                                    std::thread::spawn(move || {
+                                        let found = video::look_up(&tools, &asked, &logins, private, &stopper);
+                                        let _ = proxy.send_event(UserEvent::VideoFound { ask: id, found });
+                                        // Ready for the next video, so that nobody has to wait for it.
+                                        video_tools::renew(false);
+                                    });
+                                }
+                            }
+                            Wish::VideoFile(id) => {
+                                if let Some(ask) = video_ask.as_ref().filter(|ask| ask.id == id) {
+                                    let (proxy, login) = (proxy.clone(), logins.pop().unwrap_or_default());
+                                    engine.look_up(ask.asked.src.clone(), ask.asked.page.clone(), login.clone(), move |found| {
+                                        let _ = proxy.send_event(UserEvent::VideoFile { ask: id, login, found });
+                                    });
+                                }
                             }
                             Wish::Add { urls, jar, page, incognito, now } => {
                                 quit_warning_shown = false;
@@ -3823,6 +3976,7 @@ fn main() -> wry::Result<()> {
                                         private: incognito,
                                         total: None,
                                         resumable: false,
+                                        video: None,
                                     };
                                     added.push((id, new, login));
                                 }
@@ -3841,12 +3995,79 @@ fn main() -> wry::Result<()> {
                         }
                     }
                 },
+                UserEvent::VideoAsked(tab, asked) => {
+                    if let Some(tab) = tabs.get(&tab) {
+                        ask_for_video!(asked, tab.jar.clone(), tab.incognito);
+                    }
+                }
+                UserEvent::VideoFile { ask: id, login, found } => {
+                    if let Some(ask) = video_ask.as_mut().filter(|ask| ask.id == id) {
+                        let is_file = |found: &download_engine::Found| {
+                            ["video/", "audio/", "application/octet-stream", "binary/octet-stream"].iter().any(|kind| found.mime.starts_with(kind))
+                        };
+                        match found {
+                            Ok(found) if is_file(&found) => {
+                                let url = std::mem::take(&mut ask.asked.src);
+                                if engine.with_address(&url).is_some() {
+                                    toast(&chrome_webview, "This video is already in the list of downloads");
+                                } else {
+                                    let offer = downloads::Offer {
+                                        id,
+                                        tab_id: 0,
+                                        filename: video::Asked { src: url.clone(), ..ask.asked.clone() }.file_name(&found.mime),
+                                        url,
+                                        page: ask.asked.page.clone(),
+                                        total: found.total.unwrap_or(0),
+                                        login,
+                                        owner: Some((ask.jar.clone(), ask.incognito)),
+                                    };
+                                    let _ = proxy.send_event(UserEvent::Download(DownloadEvent::LookedUp(Box::new(offer), Ok(found))));
+                                }
+                                close_video_ask!();
+                            }
+                            _ => {
+                                // It may still be found in another way.
+                                ask.asked.src.clear();
+                                look_for_video!();
+                            }
+                        }
+                    }
+                }
+                UserEvent::VideoFound { ask: id, found } => {
+                    if let Some(ask) = video_ask.as_mut().filter(|ask| ask.id == id && !ask.stopper.is_stopped()) {
+                        match found {
+                            Ok(found) => {
+                                ask.found = Some(found);
+                                let Some(found) = &ask.found else { return };
+                                ask.show(&chrome_webview, VideoStep::Choose { name: &found.title, choices: &found.choices });
+                            }
+                            Err(message) => ask.show(&chrome_webview, VideoStep::Failed { message: &message }),
+                        }
+                    }
+                }
+                UserEvent::VideoToolsProgress { ask: id, percent } => {
+                    if let Some(ask) = video_ask.as_ref().filter(|ask| ask.id == id) {
+                        ask.show(&chrome_webview, VideoStep::Installing { percent });
+                    }
+                }
+                UserEvent::VideoToolsReady { ask: id, result } => {
+                    if let Some(ask) = video_ask.as_ref().filter(|ask| ask.id == id) {
+                        match result {
+                            Ok(()) => {
+                                look_for_video!();
+                            }
+                            Err(message) => ask.show(&chrome_webview, VideoStep::Failed { message: &message }),
+                        }
+                    }
+                }
                 UserEvent::Engine(event) => match event {
-                    download_engine::Event::Progress { id, received, speed, connections } => {
+                    download_engine::Event::Progress { id, received, total, speed, connections } => {
                         if let Some(item) = downloads.iter_mut().find(|d| d.id == id) {
                             item.received = received;
+                            item.total = total.unwrap_or(item.total);
+                            let total = item.total;
                             let _ = chrome_webview.evaluate_script(&format!(
-                                "if(window.onDownloadProgress) window.onDownloadProgress({id},{received},{speed},{connections});"
+                                "if(window.onDownloadProgress) window.onDownloadProgress({id},{received},{speed},{connections},{total});"
                             ));
                         }
                     }
@@ -5036,6 +5257,14 @@ fn main() -> wry::Result<()> {
                         }) {
                             // Nothing is left of these, so they start anew.
                             let item = downloads[at].clone();
+                            if item.video {
+                                let is_page = item.url == item.page;
+                                let title = item.filename.rsplit_once('.').map_or("", |(stem, _)| stem).to_string();
+                                let streams = if is_page { Vec::new() } else { vec![item.url.clone()] };
+                                let asked = video::Asked { page: item.page.clone(), title, streams, ..Default::default() };
+                                ask_for_video!(asked, item.jar.clone(), item.incognito);
+                                return;
+                            }
                             downloads.retain(|d| d.id != id);
                             let urls = vec![item.url];
                             let wish = Wish::Add { urls: urls.clone(), jar: item.jar.clone(), page: item.page, incognito: item.incognito, now: true };
@@ -5066,6 +5295,83 @@ fn main() -> wry::Result<()> {
                     IpcCommand::CheckDownload { id, like } => {
                         if let Some(item) = finished_download(&downloads, id) {
                             engine.check_sum(id, (&item.path).into(), &like);
+                        }
+                    }
+                    IpcCommand::DownloadVideo => {
+                        if let Some(tab) = tabs.get(&active_tab) {
+                            let asked = video::Asked { page: tab.url.clone(), title: tab.title.clone(), ..Default::default() };
+                            ask_for_video!(asked, tab.jar.clone(), tab.incognito);
+                        }
+                    }
+                    IpcCommand::AnswerVideo { id, answer } => {
+                        if let Some(ask) = video_ask.as_mut().filter(|ask| ask.id == id) {
+                            match answer {
+                                VideoAnswer::Cancel => {
+                                    close_video_ask!();
+                                }
+                                VideoAnswer::Again => {
+                                    look_for_video!();
+                                }
+                                VideoAnswer::Install => {
+                                    ask.show(&chrome_webview, VideoStep::Installing { percent: 0 });
+                                    let proxy = proxy.clone();
+                                    std::thread::spawn(move || {
+                                        let result = video_tools::install(&|percent| {
+                                            let _ = proxy.send_event(UserEvent::VideoToolsProgress { ask: id, percent });
+                                        });
+                                        let _ = proxy.send_event(UserEvent::VideoToolsReady { ask: id, result: result.map(drop) });
+                                    });
+                                }
+                                VideoAnswer::Download { name, choice, now } => {
+                                    let picked = ask.found.take().and_then(|found| Some((found.choices.get(choice)?.clone(), found)));
+                                    if let Some((choice, found)) = picked {
+                                        quit_warning_shown = false;
+                                        let at = ask.asked.addresses().iter().position(|address| *address == found.address);
+                                        let login = at.and_then(|at| ask.logins.get(at)).cloned().unwrap_or_default();
+                                        let name = if name.trim().is_empty() { found.title } else { name };
+                                        let filename = download_rules::safe_name(&format!("{}.{}", name.trim(), choice.extension()));
+                                        let item = storage::DownloadItem {
+                                            id,
+                                            kind: download_rules::kind_of(&filename).to_string(),
+                                            filename: filename.clone(),
+                                            url: found.address.clone(),
+                                            state: if now { downloads::QUEUED } else { downloads::PAUSED }.to_string(),
+                                            total: choice.size,
+                                            page: ask.asked.page.clone(),
+                                            jar: ask.jar.clone(),
+                                            own: true,
+                                            resumable: true,
+                                            video: true,
+                                            added: storage::now_secs(),
+                                            incognito: ask.incognito,
+                                            ..Default::default()
+                                        };
+                                        let new = download_engine::New {
+                                            url: found.address,
+                                            page: item.page.clone(),
+                                            name: Some(filename),
+                                            dir: storage::downloads_dir(),
+                                            private: item.incognito,
+                                            total: Some(choice.size).filter(|&size| size > 0),
+                                            resumable: true,
+                                            video: Some(video::Plan { choice, signs_in: found.signs_in, received: 0, answer: found.answer }),
+                                        };
+                                        if now {
+                                            toast(&chrome_webview, &format!("Downloading {}", item.filename));
+                                        }
+                                        downloads.insert(0, item);
+                                        trim_downloads(&mut downloads);
+                                        engine.add(id, new, login, if now { download_engine::Begin::Now } else { download_engine::Begin::Later });
+                                        extra_ui.download_queue = engine.queue();
+                                        save_downloads!();
+                                        sync!();
+                                    }
+                                    close_video_ask!();
+                                    if let Some(tab) = tabs.get(&active_tab) {
+                                        let _ = tab.webview.focus();
+                                    }
+                                }
+                            }
                         }
                     }
                     IpcCommand::SetDownloadSettings { settings } => {

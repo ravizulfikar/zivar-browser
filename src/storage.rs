@@ -56,6 +56,9 @@ pub struct DownloadItem {
     /// This kind of file can harm the computer, so its card says so.
     #[serde(default, skip_deserializing)]
     pub harmful: bool,
+    /// yt-dlp gets it, see `video`.
+    #[serde(default)]
+    pub video: bool,
     /// Why it failed.
     #[serde(default)]
     pub error: String,

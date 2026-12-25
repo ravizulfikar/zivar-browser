@@ -249,6 +249,7 @@ function downloadSettings() {
     row("Files at the same time", "The others wait in the queue", pick("Files at the same time", "atOnce", [1, 2, 3, 4, 5, 6, 8, 10])),
     row("Speed limit", "For all downloads together", pick("Speed limit", "speedLimit", SPEED_LIMITS, (kb) => kb ? formatBytes(kb * 1024).replace(".0 ", " ") + "/s" : "No limit")),
     row("Tell me when a download is over", "Shows a notification while Zivar is in the background", flip("Tell me when a download is over", "notify")),
+    row("Download button on videos", "Shows a button on the videos of a page. Tabs that you open from now on follow this.", flip("Download button on videos", "videoButton")),
     takesOver && row("Fast downloads from websites", "Takes over the file types below, so they use several connections and can be paused", flip("Fast downloads from websites", "capture")),
     takesOver && d.capture && row("Ask before each download", "Shows the name, the size and the website first", flip("Ask before each download", "ask")),
     takesOver && d.capture && stack("File types", "Other files download in the usual way. A star stands for the rest of a name, as in R0*.", types, line(button("Save", saveTypes))),
@@ -583,7 +584,7 @@ function downloadDetails(d, act) {
     fact("Added", d.added ? new Date(d.added * 1000).toLocaleString() : ""),
     d.own && d.total ? fact("After a pause", d.resumable ? "Goes on where it stopped" : "Starts over, because the website sends this file only as a whole") : null);
   const parts = [facts];
-  if (d.own && (d.state === "failed" || d.state === "paused")) {
+  if (d.own && !d.video && (d.state === "failed" || d.state === "paused")) {
     const link = field("https://", { keep: "download-link-" + d.id, "aria-label": "New link", onEnter: () => change() });
     const change = () => {
       if (!link.value.trim()) return link.focus();

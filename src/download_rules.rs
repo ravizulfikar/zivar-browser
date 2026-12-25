@@ -41,6 +41,8 @@ pub struct DownloadSettings {
     pub skipped_sites: Vec<String>,
     /// Tells when a download is over while Zivar is in the background.
     pub notify: bool,
+    /// Shows a download button on the videos of a page.
+    pub video_button: bool,
 }
 
 impl Default for DownloadSettings {
@@ -55,6 +57,7 @@ impl Default for DownloadSettings {
             types: DEFAULT_TYPES.split_whitespace().map(str::to_string).collect(),
             skipped_sites: DEFAULT_SKIPPED_SITES.split(' ').map(str::to_string).collect(),
             notify: true,
+            video_button: true,
         }
     }
 }

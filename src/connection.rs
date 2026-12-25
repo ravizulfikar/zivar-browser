@@ -401,7 +401,6 @@ pub fn follows_system() -> bool {
 }
 
 /// Connects to a host the way that the person has chosen.
-#[cfg(target_os = "windows")]
 pub fn open(host: &str, port: u16, timeout: Duration) -> io::Result<TcpStream> {
     let mut failure = io::Error::from(ErrorKind::AddrNotAvailable);
     for address in addresses(host, port)? {
