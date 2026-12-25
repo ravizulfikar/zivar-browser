@@ -80,6 +80,7 @@ impl DownloadSettings {
     }
 
     /// Whether the engine should try to take over a download from a website.
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     pub fn wants(&self, url: &str, filename: &str) -> bool {
         let Ok(url) = Url::parse(url) else { return false };
         let Some(host) = url.host_str().filter(|_| matches!(url.scheme(), "http" | "https")) else {
@@ -90,6 +91,7 @@ impl DownloadSettings {
         self.capture && !self.skipped_sites.iter().any(is_skipped) && self.has_type(filename)
     }
 
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     fn has_type(&self, filename: &str) -> bool {
         let extension = extension(filename).to_ascii_uppercase();
         !extension.is_empty()
@@ -120,6 +122,7 @@ pub fn use_settings(settings: &DownloadSettings) {
     }
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub fn in_use() -> DownloadSettings {
     IN_USE.read().ok().and_then(|settings| settings.clone()).unwrap_or_default()
 }

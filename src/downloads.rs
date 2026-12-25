@@ -141,7 +141,8 @@ pub fn release(path: &Path) {
 
 /// Takes back the number that WebView2 puts behind a name when its own folder already has such a
 /// file. Zivar may save elsewhere, and counts itself.
-pub fn without_number(suggested: &str, real: &str) -> String {
+#[cfg(any(target_os = "windows", test))]
+fn without_number(suggested: &str, real: &str) -> String {
     let ((stem, ext), (real_stem, real_ext)) = (split_extension(suggested), split_extension(real));
     let number = stem.strip_prefix(real_stem).and_then(|rest| rest.strip_prefix(" (")?.strip_suffix(')'));
     let is_numbered = number.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
@@ -370,11 +371,9 @@ mod tracker {
     ) -> windows::core::Result<bool> {
         unsafe {
             let operation = args.DownloadOperation()?;
-            let (mut suggested, mut total) = (PWSTR::null(), 0i64);
-            args.ResultFilePath(&mut suggested)?;
+            let mut total = 0i64;
             operation.TotalBytesToReceive(&mut total)?;
-            let suggested = PathBuf::from(take_pwstr(suggested));
-            let filename = suggested.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let filename = file_name(args, &operation)?;
             let url = uri(&operation)?;
             // Without a size there is no telling whether the engine would get the same file.
             if total <= 0 || !download_rules::in_use().wants(&url, &filename) || was_interrupted(&operation)? {
@@ -516,6 +515,22 @@ mod tracker {
         Ok(take_pwstr(uri))
     }
 
+    /// The name that WebView2 suggests for a file, without a number of its own.
+    unsafe fn file_name(
+        args: &ICoreWebView2DownloadStartingEventArgs,
+        operation: &ICoreWebView2DownloadOperation,
+    ) -> windows::core::Result<String> {
+        unsafe {
+            let (mut suggested, mut header) = (PWSTR::null(), PWSTR::null());
+            args.ResultFilePath(&mut suggested)?;
+            operation.ContentDisposition(&mut header)?;
+            let suggested = PathBuf::from(take_pwstr(suggested));
+            let suggested = suggested.file_name().unwrap_or_default().to_string_lossy();
+            let real = download_rules::name_from_header(&take_pwstr(header));
+            Ok(without_number(&suggested, &real.unwrap_or(download_rules::name_from_url(&uri(operation)?))))
+        }
+    }
+
     unsafe fn received(operation: &ICoreWebView2DownloadOperation) -> windows::core::Result<i64> {
         let mut received = 0i64;
         unsafe { operation.BytesReceived(&mut received)? };
@@ -619,10 +634,7 @@ mod tracker {
             let operation = args.DownloadOperation()?;
             let retried = retried_download(&operation, tab_id)?;
             let id = retried.unwrap_or(new_id);
-            let mut suggested = PWSTR::null();
-            args.ResultFilePath(&mut suggested)?;
-            let suggested = PathBuf::from(take_pwstr(suggested));
-            let name = suggested.file_name().unwrap_or_default().to_string_lossy();
+            let name = file_name(args, &operation)?;
             let mut total = 0i64;
             operation.TotalBytesToReceive(&mut total)?;
 

@@ -97,7 +97,7 @@ pub struct Found {
 
 impl Found {
     /// The name that the server gives the file, or else the one in its address.
-    pub fn file_name(&self) -> String {
+    fn file_name(&self) -> String {
         let name = || {
             let name = rules::name_from_url(&self.address);
             match extension_for(&self.mime).filter(|_| rules::extension(&name).is_empty()) {
