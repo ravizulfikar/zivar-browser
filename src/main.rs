@@ -2351,7 +2351,6 @@ fn notify(title: String, body: String) {
     });
 }
 
-/// Shows a short message in the browser's own interface.
 /// Runs a script in a page without counting as a click by the person, which would let the page
 /// open pop-ups.
 fn run_quietly(webview: &WebView, script: &str) {
@@ -2375,6 +2374,7 @@ fn tell_languages(chrome_webview: &WebView, problem: Option<String>) {
     let _ = chrome_webview.evaluate_script(&format!("window.onLanguages({state});"));
 }
 
+/// Shows a short message in the browser's own interface.
 fn toast(chrome_webview: &WebView, message: &str) {
     if let Ok(json) = serde_json::to_string(message) {
         let _ = chrome_webview
@@ -3339,7 +3339,6 @@ fn main() -> wry::Result<()> {
                 let _ = chrome_webview.evaluate_script(&format!("window.onLoginAsks({cards});"));
             };
         }
-        // Whether Zivar may help on this page. An AI agent must not get to anything saved.
         // Has a page translated, or once more with another language.
         macro_rules! show_translation {
             ($tab:expr, $translation:expr) => {
@@ -3352,6 +3351,7 @@ fn main() -> wry::Result<()> {
                 }
             };
         }
+        // Whether Zivar may help on this page. An AI agent must not get to anything saved.
         macro_rules! may_fill {
             ($tab:expr) => {
                 !(data.settings.agent_access && $tab.is_open_to_agents())
