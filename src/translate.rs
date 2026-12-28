@@ -254,8 +254,10 @@ fn get(agent: &ureq::Agent, file: &Record, folder: &Path, progress: &dyn Fn(u64)
     fs::write(folder.join(&file.file_type), bytes).map_err(cannot_save)
 }
 
-fn unpack(_packed: &[u8]) -> Option<Vec<u8>> {
-    None
+fn unpack(packed: &[u8]) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    ruzstd::decoding::StreamingDecoder::new(packed).ok()?.take(LARGEST).read_to_end(&mut bytes).ok()?;
+    Some(bytes)
 }
 
 /// A downloaded direction, for the settings.
@@ -405,6 +407,15 @@ mod tests {
         let engine = serve_from(&dir, "/engine.wasm").unwrap().1;
         assert!(is_hash(&engine, "f38ef807636a7c994afedaab7ff8ffe0d590d21897f05139f747b80fd7bbe926"));
         assert!(String::from_utf8(serve_from(&dir, "/worker.js").unwrap().1).unwrap().contains("function loadBergamot"));
+    }
+
+    #[test]
+    fn models_are_unpacked_and_damaged_ones_refused() {
+        // "Zivar " 500 times.
+        let packed = [40, 181, 47, 253, 96, 184, 10, 109, 0, 0, 48, 90, 105, 118, 97, 114, 32, 1, 0, 175, 139, 95, 138];
+        assert_eq!(unpack(&packed).unwrap(), "Zivar ".repeat(500).as_bytes());
+        assert_eq!(unpack(&packed[..14]), None);
+        assert_eq!(unpack(b"<html>"), None);
     }
 
     #[test]

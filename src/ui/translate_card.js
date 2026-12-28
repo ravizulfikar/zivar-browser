@@ -63,7 +63,7 @@ function drawTranslate(isNew = false) {
       : step ? tr("The translation did not work") : isShown ? tr("This page is translated") : tr("Translate this page?");
   translateEl("text").textContent = isBusy ? tr("{0}% done. Zivar translates the page after this.", step.percent)
     : step?.step === "ask" ? tr("Zivar gets it once from Mozilla, about {0} MB. After that it translates on this computer, and no text of a page leaves it.", Math.ceil(step.bytes / 1e6))
-      : step ? say(step.message) + "." : tr("Zivar translates on this computer. No text of the page leaves it.");
+      : step ? say(step.message).replace(/([^.])$/, "$1.") : tr("Zivar translates on this computer. No text of the page leaves it.");
   for (const select of [from, to]) select.disabled = isBusy;
   translateEl("progress").hidden = !isBusy;
   if (isBusy) translateEl("progress").value = step.percent;
