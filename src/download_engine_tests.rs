@@ -392,7 +392,8 @@ fn a_dead_link_can_be_replaced() {
 #[test]
 fn a_sign_in_page_does_not_replace_the_file() {
     let (server, base) = Server::start(4 * MB);
-    server.delay.store(60, Ordering::SeqCst);
+    // Slow enough that the pause comes before the end on any computer.
+    server.delay.store(400, Ordering::SeqCst);
     let bench = Bench::new("sign-in", DownloadSettings::default());
     bench.add(1, format!("{base}/a.zip"));
     bench.until_received(1, 1);
@@ -406,7 +407,8 @@ fn a_sign_in_page_does_not_replace_the_file() {
 #[test]
 fn another_file_behind_a_new_link_is_refused() {
     let (server, base) = Server::start(4 * MB);
-    server.delay.store(60, Ordering::SeqCst);
+    // Slow enough that the pause comes before the end on any computer.
+    server.delay.store(400, Ordering::SeqCst);
     let bench = Bench::new("other", DownloadSettings::default());
     bench.add(1, format!("{base}/a.zip"));
     bench.until_received(1, 1);
