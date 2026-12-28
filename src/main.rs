@@ -45,6 +45,8 @@ mod update;
 mod vault;
 mod video;
 mod video_tools;
+#[cfg(target_os = "windows")]
+mod workers;
 
 use agent::{Action, Destination};
 use downloads::{DownloadEvent, Wish};
@@ -2068,6 +2070,10 @@ fn create_tab(
         let may_be_only_download = opener.is_some() && !filled_by_opener;
         downloads::attach(&webview, id, proxy, next_download_id, may_be_only_download);
         push::attach(&webview, id, incognito, proxy);
+        // The toolbar watches the tabs that share its browser process.
+        if incognito || !container_profiles_supported() {
+            workers::keep_starting(&webview);
+        }
     }
 
     Ok(Tab {
@@ -3052,6 +3058,8 @@ fn main() -> wry::Result<()> {
     );
     #[cfg(target_os = "windows")]
     let notification_pages = push::OpenedPages::watch(&chrome_webview, &proxy);
+    #[cfg(target_os = "windows")]
+    workers::keep_starting(&chrome_webview);
     #[cfg(target_os = "windows")]
     let mut notification_asks: Vec<push::Ask> = Vec::new();
     #[cfg(target_os = "windows")]
