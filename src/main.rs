@@ -92,8 +92,11 @@ const COUNTDOWN: std::time::Duration = std::time::Duration::from_secs(60);
 const DEFAULT_HOME_URL: &str = "https://www.google.com/";
 // Low-end mode alone stores textures in 16 bits, which shows flat dark backgrounds as patches of
 // two colors. Full color costs about 4 MB of GPU memory with one tab and 10 MB with four.
+// A page that needs more JavaScript memory than --max-old-space-size (MB) crashes. Google Drive was
+// measured at up to 256 MB, and without the flag low-end mode allows only 256. From 1024 on, V8 lets
+// garbage pile up much longer before it cleans up.
 #[cfg(target_os = "windows")]
-const WEBVIEW2_ECO_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --enable-low-end-device-mode --disable-rgba-4444-textures --js-flags=--max-old-space-size=192 --renderer-process-limit=3 --disk-cache-size=20971520 --media-cache-size=20971520 --disable-gpu-shader-disk-cache";
+const WEBVIEW2_ECO_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --enable-low-end-device-mode --disable-rgba-4444-textures --js-flags=--max-old-space-size=768 --renderer-process-limit=3 --disk-cache-size=20971520 --media-cache-size=20971520 --disable-gpu-shader-disk-cache";
 /// The arguments of the engine. They have to be the same for every webview of a data folder.
 #[cfg(target_os = "windows")]
 fn webview_args() -> String {

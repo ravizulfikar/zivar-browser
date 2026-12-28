@@ -681,6 +681,11 @@ impl Engine {
         for id in private {
             self.0.drop_job(&mut state, id);
         }
+        // The next Zivar may open right now. A thread that is just ending would hold the lock for a
+        // moment longer, and without the lock that Zivar shows none of these downloads.
+        if let Some(lock) = self.0.lock.as_ref().filter(|_| state.jobs.values().all(|job| job.run.is_none())) {
+            let _ = lock.unlock();
+        }
     }
 }
 
