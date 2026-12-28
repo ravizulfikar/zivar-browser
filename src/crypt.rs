@@ -1,12 +1,10 @@
-//! Encryption for the vault and for what goes to other devices.
+//! Encryption for the vault.
 
 use aes_gcm::{
     Aes256Gcm, Nonce,
     aead::{Aead, KeyInit},
 };
-use hmac::{Hmac, Mac};
 use pbkdf2::{Algorithm, Params, pbkdf2_hmac_with_params};
-use sha2::Sha256;
 
 pub fn random<const N: usize>() -> Result<[u8; N], String> {
     let mut bytes = [0u8; N];
@@ -19,13 +17,6 @@ pub fn slow_key(password: &str, salt: &[u8]) -> [u8; 32] {
     let mut key = [0; 32];
     pbkdf2_hmac_with_params(password.as_bytes(), salt, Algorithm::Pbkdf2Sha256, Params::RECOMMENDED, &mut key);
     key
-}
-
-/// A key for one use, made from a slow one. The slow key cannot be found from it.
-pub fn key_for(slow: &[u8; 32], usage: &str) -> [u8; 32] {
-    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(slow).expect("any length will do");
-    mac.update(usage.as_bytes());
-    mac.finalize().into_bytes().into()
 }
 
 /// The nonce, then the encrypted bytes.

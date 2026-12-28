@@ -29,8 +29,6 @@ mod push;
 mod push_service;
 mod relay;
 mod storage;
-#[allow(dead_code)] // The place where devices leave their files is still to come.
-mod sync;
 mod system;
 #[cfg(target_os = "windows")]
 mod tab_events;
