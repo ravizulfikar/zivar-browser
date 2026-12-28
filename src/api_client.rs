@@ -2,6 +2,7 @@
 //! collections contain, is up to `ui/api_client.js`; here they are only stored.
 
 use crate::api_connect::{self, Stop};
+use crate::sealed;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -168,20 +169,16 @@ impl ApiClient {
 
     fn load(&self) -> Value {
         let path = self.dir.join(STORE_FILE);
-        let Ok(text) = fs::read_to_string(&path) else { return Value::Null };
-        serde_json::from_str(&text).unwrap_or_else(|_| {
+        let Some(text) = sealed::read(&path) else { return Value::Null };
+        serde_json::from_slice(&text).unwrap_or_else(|_| {
             // The next save would replace it, and a person may still be able to repair it.
-            let _ = fs::rename(&path, path.with_extension("damaged.json"));
+            sealed::set_aside(&path);
             Value::Null
         })
     }
 
     fn save(&self, store: &Value) -> std::io::Result<()> {
-        let path = self.dir.join(STORE_FILE);
-        // Writing beside the file first keeps the old data if the computer stops halfway.
-        let unfinished = path.with_extension("json.tmp");
-        fs::write(&unfinished, serde_json::to_string(store)?)?;
-        fs::rename(&unfinished, &path)
+        sealed::write(&self.dir.join(STORE_FILE), &serde_json::to_vec(store)?)
     }
 }
 
@@ -713,8 +710,9 @@ mod tests {
         assert_eq!(client.load(), Value::Null);
         client.save(&json!({ "version": 1 })).unwrap();
         assert_eq!(client.load(), json!({ "version": 1 }));
-        fs::write(client.dir.join(STORE_FILE), "{ rusak").unwrap();
+        sealed::write(&client.dir.join(STORE_FILE), b"{ rusak").unwrap();
         assert_eq!(client.load(), Value::Null);
-        assert_eq!(fs::read_to_string(client.dir.join("api-client.damaged.json")).unwrap(), "{ rusak");
+        let aside = client.dir.join("api-client.damaged.json");
+        assert_eq!(sealed::read(&aside).unwrap(), b"{ rusak");
     }
 }

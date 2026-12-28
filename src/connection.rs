@@ -248,13 +248,13 @@ pub fn start(chosen: &Connection) {
 fn apply(chosen: &Connection, app_dir: &Path, data_dir: &Path) -> Connection {
     let record = app_dir.join("connection.json");
     let earlier: Connection =
-        std::fs::read(&record).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
+        crate::sealed::read(&record).and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
     if !chosen.differs_for_engine(&earlier) && change_dns(data_dir, &chosen.dns, false).is_ok_and(|differs| !differs) {
         return chosen.clone();
     }
     let is_applied = wait_until_free(data_dir, Duration::from_secs(3))
         && change_dns(data_dir, &chosen.dns, true).is_ok()
-        && serde_json::to_vec(chosen).is_ok_and(|text| std::fs::write(&record, text).is_ok());
+        && serde_json::to_vec(chosen).is_ok_and(|text| crate::sealed::write(&record, &text).is_ok());
     if is_applied { chosen.clone() } else { earlier }
 }
 
@@ -704,25 +704,31 @@ pub fn check_dns(dns: &str) -> Result<(), String> {
 #[cfg(target_os = "windows")]
 pub fn protect(text: &str) -> String {
     use base64::{Engine, prelude::BASE64_STANDARD};
-    use windows::Win32::Security::Cryptography::CryptProtectData;
-    with_windows_key(text.as_bytes(), |input, output| unsafe {
-        CryptProtectData(input, None, None, None, None, 0, output)
+    protect_bytes(text.as_bytes()).map(|bytes| BASE64_STANDARD.encode(bytes)).unwrap_or_default()
+}
+
+#[cfg(target_os = "windows")]
+pub fn protect_bytes(bytes: &[u8]) -> Option<Vec<u8>> {
+    use windows::Win32::Security::Cryptography::{CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData};
+    with_windows_key(bytes, |input, output| unsafe {
+        CryptProtectData(input, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, output)
     })
-    .map(|bytes| BASE64_STANDARD.encode(bytes))
-    .unwrap_or_default()
 }
 
 /// Empty when the text comes from another account or computer.
 #[cfg(target_os = "windows")]
 pub fn unprotect(text: &str) -> String {
     use base64::{Engine, prelude::BASE64_STANDARD};
-    use windows::Win32::Security::Cryptography::CryptUnprotectData;
     let bytes = BASE64_STANDARD.decode(text).unwrap_or_default();
-    with_windows_key(&bytes, |input, output| unsafe {
-        CryptUnprotectData(input, None, None, None, None, 0, output)
+    unprotect_bytes(&bytes).and_then(|bytes| String::from_utf8(bytes).ok()).unwrap_or_default()
+}
+
+#[cfg(target_os = "windows")]
+pub fn unprotect_bytes(bytes: &[u8]) -> Option<Vec<u8>> {
+    use windows::Win32::Security::Cryptography::{CRYPTPROTECT_UI_FORBIDDEN, CryptUnprotectData};
+    with_windows_key(bytes, |input, output| unsafe {
+        CryptUnprotectData(input, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, output)
     })
-    .and_then(|bytes| String::from_utf8(bytes).ok())
-    .unwrap_or_default()
 }
 
 #[cfg(target_os = "windows")]

@@ -3821,12 +3821,17 @@
       togglePop(document.getElementById("session-menu"), { anchor: sessionTabBtn });
     }
 
+    // The pictures of websites by host, from the pages that were opened. Nobody else is asked for
+    // them, because that would tell which pages the person visits.
+    let siteIcons = {};
+    window.onSiteIcons = function (icons) {
+      siteIcons = icons;
+    };
+
     function getFaviconUrl(rawUrl) {
       try {
-        const u = new URL(rawUrl);
-        if (u.protocol === "http:" || u.protocol === "https:") {
-          return "https://www.google.com/s2/favicons?domain=" + encodeURIComponent(u.hostname) + "&sz=32";
-        }
+        const png = siteIcons[new URL(rawUrl).hostname];
+        if (png) return "data:image/png;base64," + png;
       } catch (_) {}
       return "";
     }
@@ -3836,7 +3841,7 @@
 
     function setSiteIcon(el, url) {
       const page = ownPage(url);
-      const fav = page || (siteInfo(url).kind === "internal" ? "" : getFaviconUrl(url));
+      const fav = page || (siteInfo(url).kind === "internal" ? "" : getFaviconUrl(url) || "globe");
       if (el.dataset.icon === fav && el.firstChild) return;
       el.dataset.icon = fav;
       el.innerHTML = "";
@@ -3846,6 +3851,10 @@
       }
       if (!fav) {
         el.innerHTML = ZIVAR_ICON;
+        return;
+      }
+      if (fav === "globe") {
+        el.innerHTML = icon(ICONS.globe);
         return;
       }
       const img = document.createElement("img");

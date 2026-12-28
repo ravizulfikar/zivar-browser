@@ -334,6 +334,15 @@ fn chromium_history(profile: &Path, scratch: &Path, limit: usize) -> Result<Vec<
     read().map_err(|e| e.to_string())
 }
 
+fn scratch_dir() -> PathBuf {
+    storage::app_data_dir().join("import-tmp")
+}
+
+/// Deletes the copy of another browser's history if Zivar was stopped while it read it.
+pub fn clean_up() {
+    let _ = fs::remove_dir_all(scratch_dir());
+}
+
 /// Reads one profile of a Chromium browser. Can take a moment, so keep it off the main thread.
 pub fn read_chromium(
     browser: &str,
@@ -352,8 +361,7 @@ pub fn read_chromium(
         found.bookmarks = chromium_bookmarks(&dir);
     }
     if history {
-        let scratch = storage::app_data_dir().join("import-tmp");
-        match chromium_history(&dir, &scratch, storage::MAX_HISTORY) {
+        match chromium_history(&dir, &scratch_dir(), storage::MAX_HISTORY) {
             Ok(entries) => found.history = entries,
             Err(_) => found.history_failed = true,
         }
