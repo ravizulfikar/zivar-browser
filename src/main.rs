@@ -32,6 +32,7 @@ mod storage;
 mod system;
 #[cfg(target_os = "windows")]
 mod tab_events;
+mod translate;
 mod update;
 mod vault;
 mod video;
@@ -103,10 +104,11 @@ const CHROME_STYLES: [(&str, &str); 2] = [
     ("pages.css", include_str!("ui/pages.css")),
     ("api_client.css", include_str!("ui/api_client.css")),
 ];
-const CHROME_SCRIPTS: [(&str, &str); 3] = [
+const CHROME_SCRIPTS: [(&str, &str); 4] = [
     ("pages.js", include_str!("ui/pages.js")),
     ("api_core.js", include_str!("ui/api_core.js")),
     ("api_client.js", include_str!("ui/api_client.js")),
+    ("translate_card.js", include_str!("ui/translate_card.js")),
 ];
 const APP_ICON_RGBA: &[u8] = include_bytes!("../assets/icon_64.rgba");
 
@@ -612,6 +614,14 @@ enum IpcCommand {
     UpdateInstall,
     /// Tells the page about Zivar which additional tools are there, see `video_tools`.
     ListTools,
+    /// `download` says that the person agreed to get the language first.
+    TranslatePage { id: u32, from: String, to: String, download: bool },
+    ShowOriginal { id: u32 },
+    /// The translated lines for a page.
+    Translated { id: u32, token: u32, batch: u32, lines: Vec<String> },
+    /// The downloaded languages, for the page about Zivar.
+    ListLanguages,
+    RemoveLanguages,
     InstallTools,
     RemoveTools,
     Restart,
@@ -957,6 +967,9 @@ impl VideoAsk {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum ContentIpc {
+    PageLanguage { language: String },
+    /// Lines of a page that the person had translated.
+    Translate { token: u32, batch: u32, lines: Vec<String> },
     /// The person wants to download a video of this page.
     Video(video::Asked),
     Fill(fill::PageEvent),
@@ -1040,6 +1053,12 @@ enum UserEvent {
     VideoAsked(u32, video::Asked),
     /// Something about logins or forms on the page with this address.
     Fill { tab: u32, address: String, event: fill::PageEvent },
+    PageLanguage(u32, String),
+    Translate { tab: u32, token: u32, batch: u32, lines: Vec<String> },
+    LanguageProgress { tab: u32, from: String, to: String, percent: u32 },
+    /// `address` is the page for which the person asked for this language.
+    LanguageReady { tab: u32, address: String, from: String, to: String, result: Result<(), String> },
+    LanguagesRemoved(Result<(), String>),
     /// Time to see whether the login in this tab worked.
     LoginSettled(u32),
     /// What the server says about a video that is a plain file.
@@ -1146,6 +1165,10 @@ struct TabInfo {
     /// AI agents may use this tab.
     agent: bool,
     group: Option<u32>,
+    /// Of the page, or empty when it is not clear.
+    language: String,
+    translated_from: Option<String>,
+    translated_to: Option<String>,
 }
 
 #[derive(Default)]
@@ -1234,6 +1257,8 @@ struct BrowserState<'a> {
     viewport_preset: &'a str,
     blocked_count: u64,
     agents: &'a agent::Agents,
+    /// The language into which the person most likely wants to translate.
+    translate_to: &'a str,
     connection_supported: bool,
     /// Another connection was chosen than the one that Zivar started with.
     connection_waits: bool,
@@ -1260,6 +1285,9 @@ struct Tab {
     can_go_forward: bool,
     audible: bool,
     group: Option<u32>,
+    /// Of the page, or empty when it is not clear.
+    language: String,
+    translation: Option<translate::Translation>,
     /// The tab whose page opened this one.
     opener: Option<u32>,
     /// Whether a page ever loaded here. A tab made only to start a download never gets one.
@@ -1382,7 +1410,9 @@ fn chrome_html() -> String {
         let link = format!("<script src=\"{name}\"></script>");
         html = html.replacen(&link, &format!("<script>\n{js}</script>"), 1);
     }
-    lang::page(&html).replacen("const MESSAGES = {};", &format!("const MESSAGES = {};", lang::messages()), 1)
+    lang::page(&html)
+        .replacen("const MESSAGES = {};", &format!("const MESSAGES = {};", lang::messages()), 1)
+        .replacen("const LANGUAGE_SIZES = {};", &format!("const LANGUAGE_SIZES = {};", translate::languages()), 1)
 }
 
 /// Whether a page is there at once, so that nothing has to show that it loads.
@@ -2019,6 +2049,7 @@ fn create_tab(
     init_script.push_str(DEV_INSPECTOR_JS);
     init_script.push_str(PASSKEY_BRIDGE_JS);
     init_script.push_str(fill::PAGE_JS);
+    init_script.push_str(translate::DETECT_JS);
     #[cfg(target_os = "windows")]
     init_script.push_str(push::PAGE_JS);
     #[cfg(not(target_os = "windows"))]
@@ -2061,6 +2092,12 @@ fn create_tab(
                 match msg {
                     ContentIpc::Video(asked) => {
                         let _ = shortcut_proxy.send_event(UserEvent::VideoAsked(id, asked));
+                    }
+                    ContentIpc::PageLanguage { language } => {
+                        let _ = shortcut_proxy.send_event(UserEvent::PageLanguage(id, language));
+                    }
+                    ContentIpc::Translate { token, batch, lines } => {
+                        let _ = shortcut_proxy.send_event(UserEvent::Translate { tab: id, token, batch, lines });
                     }
                     ContentIpc::Fill(event) => {
                         let address = req.uri().to_string();
@@ -2249,6 +2286,8 @@ fn create_tab(
         can_go_forward: false,
         audible: false,
         group: None,
+        language: String::new(),
+        translation: None,
         opener: opener.map(|t| t.id),
         has_page: filled_by_opener,
         error_page: false,
@@ -2501,6 +2540,29 @@ fn notify(title: String, body: String) {
 }
 
 /// Shows a short message in the browser's own interface.
+/// Runs a script in a page without counting as a click by the person, which would let the page
+/// open pop-ups.
+fn run_quietly(webview: &WebView, script: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        let run = serde_json::json!({ "expression": script, "userGesture": false, "silent": true });
+        network::call(&webview.webview(), "", "Runtime.evaluate", &run.to_string(), |_| {});
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = webview.evaluate_script(script);
+}
+
+/// Tells the card about a translation what happens in a tab. `null` when it is over.
+fn show_translate_step(chrome_webview: &WebView, step: serde_json::Value) {
+    let _ = chrome_webview.evaluate_script(&format!("window.onTranslateStep({step});"));
+}
+
+/// Tells the page about Zivar which languages were downloaded.
+fn tell_languages(chrome_webview: &WebView, problem: Option<String>) {
+    let state = serde_json::json!({ "languages": translate::list(), "problem": problem });
+    let _ = chrome_webview.evaluate_script(&format!("window.onLanguages({state});"));
+}
+
 fn toast(chrome_webview: &WebView, message: &str) {
     if let Ok(json) = serde_json::to_string(message) {
         let _ = chrome_webview
@@ -2870,6 +2932,9 @@ fn sync_chrome_ui(
                 audible: t.audible,
                 agent: data.settings.agent_access && t.is_open_to_agents(),
                 group: t.group,
+                language: t.language.clone(),
+                translated_from: t.translation.as_ref().map(|shown| shown.from.clone()),
+                translated_to: t.translation.as_ref().map(|shown| shown.to.clone()),
             })
             .collect(),
         tab_groups: &extra.tab_groups,
@@ -2927,6 +2992,7 @@ fn sync_chrome_ui(
         viewport_preset,
         blocked_count,
         agents: &extra.agents,
+        translate_to: if data.settings.translate_to.is_empty() { translate::usual_target() } else { &data.settings.translate_to },
         connection_supported: connection::SUPPORTED,
         connection_waits: connection::SUPPORTED
             && data.settings.connection.needs_restart(connection::in_use()),
@@ -3034,6 +3100,24 @@ fn main() -> wry::Result<()> {
     let mut chrome_builder = WebViewBuilder::new_with_web_context(&mut normal_ctx)
         .with_html(chrome_html())
         .with_bounds(chrome_r)
+        .with_asynchronous_custom_protocol(translate::SCHEME.into(), |_webview_id, request, responder| {
+            // Reading a model takes a moment, in which the window would stand still.
+            std::thread::spawn(move || {
+                let (status, kind, bytes) = match translate::serve(request.uri().path()) {
+                    Some((kind, bytes)) => (StatusCode::OK, kind, bytes),
+                    None => (StatusCode::NOT_FOUND, "text/plain", Vec::new()),
+                };
+                let answer = Response::builder()
+                    .status(status)
+                    .header("Content-Type", kind)
+                    // The window has no address of its own.
+                    .header("Access-Control-Allow-Origin", "*")
+                    .body(bytes);
+                if let Ok(answer) = answer {
+                    responder.respond(answer);
+                }
+            });
+        })
         .with_ipc_handler(move |req| {
             if let Ok(cmd) = serde_json::from_str::<IpcCommand>(req.body()) {
                 let _ = ipc_proxy.send_event(UserEvent::IpcMessage(cmd));
@@ -3109,6 +3193,9 @@ fn main() -> wry::Result<()> {
         extra_ui.vault_entries = entries;
     }
     let mut logins = fill::Logins::default();
+    // The number of the latest translation of a page, and whether a language is on its way.
+    let mut last_translation = 0u32;
+    let mut language_download = false;
     // The field with the list of logins or details under it.
     let mut fill_field: Option<fill::Field> = None;
     // Closed tabs of the last session still know their groups, so new ones need other ids.
@@ -3419,6 +3506,18 @@ fn main() -> wry::Result<()> {
             };
         }
         // Whether Zivar may help on this page. An AI agent must not get to anything saved.
+        // Has a page translated, or once more with another language.
+        macro_rules! show_translation {
+            ($tab:expr, $translation:expr) => {
+                if let Some(tab) = tabs.get_mut(&$tab) {
+                    last_translation += 1;
+                    let translation = translate::Translation { token: Some(last_translation), ..$translation };
+                    run_quietly(&tab.webview, &translate::page_script(last_translation, &translation.to));
+                    tab.translation = Some(translation);
+                    sync!();
+                }
+            };
+        }
         macro_rules! may_fill {
             ($tab:expr) => {
                 !(data.settings.agent_access && $tab.is_open_to_agents())
@@ -4094,6 +4193,12 @@ fn main() -> wry::Result<()> {
                 }
                 UserEvent::PageLoading(id, loading) => {
                     if loading {
+                        if let Some(tab) = tabs.get_mut(&id) {
+                            tab.language.clear();
+                            if let Some(translation) = &mut tab.translation {
+                                translation.token = None;
+                            }
+                        }
                         logins.leaves(id);
                         if fill_field.as_ref().is_some_and(|field| field.tab == id) {
                             close_fill!();
@@ -4817,6 +4922,49 @@ fn main() -> wry::Result<()> {
                         }
                     }
                 }
+                UserEvent::PageLanguage(id, language) => {
+                    let Some(tab) = tabs.get_mut(&id) else { return };
+                    if is_instant(&tab.url) || tab.sleeping || tab.error_page || tab.crashed {
+                        return;
+                    }
+                    tab.language = language;
+                    // Whoever reads one page of a website in another language reads the next one so too.
+                    match tab.translation.take().filter(|t| t.from == tab.language) {
+                        Some(translation) => show_translation!(id, translation),
+                        None => sync!(),
+                    }
+                }
+                UserEvent::Translate { tab: id, token, batch, lines } => {
+                    let translation = tabs.get(&id).and_then(|tab| tab.translation.as_ref());
+                    if let Some(translation) = translation.filter(|t| t.token == Some(token)) {
+                        let job = serde_json::json!({
+                            "tab": id, "token": token, "batch": batch, "models": translation.models, "lines": lines,
+                        });
+                        let _ = chrome_webview.evaluate_script(&format!("window.onTranslate?.({job});"));
+                    }
+                }
+                UserEvent::LanguageProgress { tab, from, to, percent } => {
+                    show_translate_step(&chrome_webview, serde_json::json!({
+                        "tab": tab, "step": "installing", "from": from, "to": to, "percent": percent,
+                    }));
+                }
+                UserEvent::LanguageReady { tab: id, address, from, to, result } => {
+                    language_download = false;
+                    tell_languages(&chrome_webview, None);
+                    if let Err(message) = result {
+                        show_translate_step(&chrome_webview, serde_json::json!({
+                            "tab": id, "step": "failed", "from": from, "to": to, "message": message, "agreed": true,
+                        }));
+                        return;
+                    }
+                    show_translate_step(&chrome_webview, serde_json::Value::Null);
+                    if tabs.get(&id).is_some_and(|tab| tab.url == address) {
+                        send!(IpcCommand::TranslatePage { id, from, to, download: false });
+                    } else {
+                        toast(&chrome_webview, "The language is ready");
+                    }
+                }
+                UserEvent::LanguagesRemoved(result) => tell_languages(&chrome_webview, result.err()),
                 UserEvent::ToolsRemoved(result) => {
                     tell_tools(&chrome_webview, None, result.err());
                 }
@@ -5610,6 +5758,13 @@ fn main() -> wry::Result<()> {
                 UserEvent::IpcMessage(cmd) => match cmd {
                     IpcCommand::Ready => {
                         sync_window_state(&window, &chrome_webview);
+                        // A new toolbar does not know what the pages asked the one before.
+                        let waiting: Vec<u32> = tabs.values().filter(|t| t.translation.as_ref().is_some_and(|t| t.token.is_some())).map(|t| t.id).collect();
+                        for id in waiting {
+                            if let Some(translation) = tabs.get_mut(&id).and_then(|tab| tab.translation.take()) {
+                                show_translation!(id, translation);
+                            }
+                        }
                         if !data.import_offered {
                             // Asked once, on the first start. It stays available in the settings.
                             match import::offer("chrome", &data) {
@@ -7091,6 +7246,65 @@ fn main() -> wry::Result<()> {
                     IpcCommand::ShowPageTab => {
                         if let Some(id) = page_tab(&tabs, active_tab) {
                             send!(IpcCommand::SwitchTab { id });
+                        }
+                    }
+                    IpcCommand::TranslatePage { id, from, to, download } => {
+                        let Some(tab) = tabs.get(&id).filter(|tab| !is_instant(&tab.url)) else { return };
+                        match translate::way(&from, &to) {
+                            translate::Way::Ready(models) => {
+                                if data.settings.translate_to != to {
+                                    data.settings.translate_to.clone_from(&to);
+                                    storage::save_data(&data);
+                                }
+                                show_translation!(id, translate::Translation { from, to, models, token: None });
+                            }
+                            translate::Way::Unknown => toast(&chrome_webview, "Zivar cannot translate between these languages"),
+                            translate::Way::Missing(_) if language_download => {
+                                toast(&chrome_webview, "Another language is downloading now. Try again when it is over.");
+                            }
+                            translate::Way::Missing(bytes) if !download => {
+                                show_translate_step(&chrome_webview, serde_json::json!({
+                                    "tab": id, "step": "ask", "from": from, "to": to, "bytes": bytes,
+                                }));
+                            }
+                            translate::Way::Missing(_) => {
+                                language_download = true;
+                                let (proxy, address) = (proxy.clone(), tab.url.clone());
+                                let _ = proxy.send_event(UserEvent::LanguageProgress { tab: id, from: from.clone(), to: to.clone(), percent: 0 });
+                                std::thread::spawn(move || {
+                                    let last = std::cell::Cell::new(0);
+                                    let result = translate::install(&from, &to, &|percent| {
+                                        if last.replace(percent) != percent {
+                                            let _ = proxy.send_event(UserEvent::LanguageProgress { tab: id, from: from.clone(), to: to.clone(), percent });
+                                        }
+                                    });
+                                    let _ = proxy.send_event(UserEvent::LanguageReady { tab: id, address, from, to, result });
+                                });
+                            }
+                        }
+                    }
+                    IpcCommand::ShowOriginal { id } => {
+                        if let Some(tab) = tabs.get_mut(&id) {
+                            tab.translation = None;
+                            run_quietly(&tab.webview, translate::STOP_JS);
+                        }
+                        sync!();
+                    }
+                    IpcCommand::Translated { id, token, batch, lines } => {
+                        let shown = |tab: &&Tab| tab.translation.as_ref().is_some_and(|t| t.token == Some(token));
+                        if let Some(tab) = tabs.get(&id).filter(shown) {
+                            run_quietly(&tab.webview, &translate::answer_script(token, batch, &lines));
+                        }
+                    }
+                    IpcCommand::ListLanguages => tell_languages(&chrome_webview, None),
+                    IpcCommand::RemoveLanguages => {
+                        if language_download {
+                            tell_languages(&chrome_webview, Some("Another language is downloading now. Try again when it is over.".into()));
+                        } else {
+                            let proxy = proxy.clone();
+                            std::thread::spawn(move || {
+                                let _ = proxy.send_event(UserEvent::LanguagesRemoved(translate::remove()));
+                            });
                         }
                     }
                     IpcCommand::ListTools => tell_tools(&chrome_webview, None, None),

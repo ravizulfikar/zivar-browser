@@ -1429,10 +1429,13 @@ PANELS.about = {
           h("div.set-text", { role: "status" }, h("div.list-title", { id: "update-title" }), h("div.list-sub", { id: "update-note" })),
           button("", () => sendIpc({ type: updateView().action }), "primary", { id: "update-btn" }),
           h("progress", { id: "update-bar", max: 100, "aria-labelledby": "update-title" }))),
-      h("div", { id: "about-tools" }));
+      h("div", { id: "about-tools" }),
+      h("div", { id: "about-languages" }));
     syncUpdate();
     drawTools();
+    drawLanguages();
     sendIpc({ type: "list_tools" });
+    sendIpc({ type: "list_languages" });
   },
 };
 
@@ -1471,6 +1474,27 @@ function drawTools() {
       : button(tr("Download"), () => { window.onTools({ ...toolsState, percent: 0, problem: null }); sendIpc({ type: "install_tools" }); })),
     isBusy && h("progress", { max: 100, value: percent, "aria-label": tr("Progress") }));
   box.replaceChildren(group(tr("Additional tools"), tr("Optional. They are only for videos that are not a plain file, such as YouTube. Everything else works without them."), ...rows, change));
+}
+
+// The languages that were downloaded for translating pages. Null until the app has told.
+let languagesState = null;
+window.onLanguages = (state) => {
+  languagesState = state;
+  drawLanguages();
+};
+
+function drawLanguages() {
+  const box = document.getElementById("about-languages");
+  if (!box || !languagesState) return;
+  const { languages, problem } = languagesState;
+  const bytes = languages.reduce((sum, language) => sum + language.bytes, 0);
+  const rows = languages.map(({ from, to, bytes }) => item({ title: tr("{0} to {1}", languageName(from), languageName(to)) }, h("span.list-sub", null, formatBytes(bytes))));
+  const change = h("div.set-row.about-update", null,
+    h("div.set-text", { role: "status" },
+      h("div.list-title", null, languages.length ? tr("{0} on this computer", formatBytes(bytes)) : tr("No language is downloaded")),
+      h("div.list-sub", null, say(problem) || (languages.length ? tr("If you remove them, Zivar asks again before it downloads one.") : tr("Zivar asks when you translate a page.")))),
+    languages.length > 0 && sureButton(null, tr("Remove"), tr("Remove the languages"), () => sendIpc({ type: "remove_languages" })));
+  box.replaceChildren(group(tr("Translation"), tr("Pages are translated on this computer with the engine of Firefox. The languages come from Mozilla."), ...rows, change));
 }
 
 // How far the update is. The app reports it; null until the person asks for an update.

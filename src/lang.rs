@@ -42,7 +42,7 @@ pub fn choose(choice: &str) {
     IS_INDONESIAN.store(is_indonesian, Ordering::Relaxed);
 }
 
-fn is_indonesian() -> bool {
+pub fn is_indonesian() -> bool {
     IS_INDONESIAN.load(Ordering::Relaxed)
 }
 
@@ -214,11 +214,12 @@ pub fn messages() -> String {
 mod tests {
     use super::*;
 
-    const SCRIPTS: [(&str, &str); 6] = [
+    const SCRIPTS: [(&str, &str); 7] = [
         ("chrome.html", include_str!("ui/chrome.html")),
         ("pages.js", include_str!("ui/pages.js")),
         ("api_core.js", include_str!("ui/api_core.js")),
         ("api_client.js", include_str!("ui/api_client.js")),
+        ("translate_card.js", include_str!("ui/translate_card.js")),
         ("error.js", include_str!("ui/error.js")),
         ("video.js", include_str!("ui/video.js")),
     ];

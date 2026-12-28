@@ -974,6 +974,14 @@
       border-radius: 50%;
     }
 
+    .star-btn[hidden] {
+      display: none;
+    }
+
+    .offers-translation #url-display {
+      right: 68px;
+    }
+
     .star-btn:hover {
       background: var(--hover);
       color: var(--text);
@@ -2646,6 +2654,7 @@
             <button type="button" class="omnibox-shield" id="omnibox-shield" title="Site information" aria-label="Site information"></button>
             <input id="url-input" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="autocomplete" aria-label="Address and search" placeholder="Search or type a web address" autocomplete="off" spellcheck="false" />
             <div id="url-display" aria-hidden="true"></div>
+            <button type="button" class="star-btn" id="translate-btn" title="Translate this page" aria-label="Translate this page" aria-haspopup="dialog" aria-expanded="false" hidden><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h9M8.5 4v2M11 6c-1 4-3.5 6.500-7 8M6 9c1 2.200 3 4 5.500 5M12 20l4-9.500 4 9.500M13.300 17h5.400"/></svg></button>
             <button type="button" class="star-btn" id="bookmark-btn" title="Bookmark this page" aria-label="Bookmark this page"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 3 14.8 8.8 21 9.6 16.5 14 17.6 20.2 12 17.2 6.4 20.2 7.5 14 3 9.6 9.2 8.8 12 3"/></svg></button>
           </form>
         </div>
@@ -2858,6 +2867,20 @@
         <button class="pill-btn" data-answer="never">Never</button>
         <button class="pill-btn" data-answer="later">Not now</button>
         <button class="pill-btn primary" data-answer="save"></button>
+      </div>
+    </div>
+
+    <div class="pop import-card notify-ask" id="translate-card" role="dialog" aria-labelledby="translate-title">
+      <h2 id="translate-title"></h2>
+      <p id="translate-text" role="status"></p>
+      <div class="video-more">
+        <label>From <select id="translate-from"></select></label>
+        <label>Into <select id="translate-to"></select></label>
+      </div>
+      <progress id="translate-progress" max="100" aria-label="Progress" hidden></progress>
+      <div class="import-actions">
+        <button class="pill-btn" id="translate-original">Show original</button>
+        <button class="pill-btn primary" id="translate-yes"></button>
       </div>
     </div>
 
@@ -3918,6 +3941,7 @@
       [
         [tr("This page"), [
           { id: "reader", name: tr("Reader mode"), note: tr("Only the text of an article"), icon: '<path d="M3 5h6a3 3 0 0 1 3 3v12a2.5 2.5 0 0 0-2.5-2H3zM21 5h-6a3 3 0 0 0-3 3v12a2.5 2.5 0 0 1 2.5-2H21z"/>', run: () => sendIpc({ type: "toggle_reader_mode" }) },
+          { id: "translate", name: tr("Translate"), note: tr("On this computer, in 58 languages"), icon: '<path d="M4 6h9M8.5 4v2M11 6c-1 4-3.5 6.500-7 8M6 9c1 2.200 3 4 5.500 5M12 20l4-9.500 4 9.500M13.300 17h5.400"/>', run: () => window.openTranslate() },
           { id: "dark", name: tr("Dark pages"), note: tr("Dark colors on bright sites"), icon: '<path d="M20 14.5A8.5 8.5 0 1 1 9.5 4 6.8 6.8 0 0 0 20 14.5z"/>', on: () => appState.settings.forceDarkMode, run: () => sendIpc({ type: "toggle_force_dark" }) },
           { id: "qr", name: tr("QR code"), note: tr("Open this page on a phone"), icon: '<rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><path d="M14 14h2v2h-2zM18 18h2v2h-2zM18 14h2M14 20h2"/>', run: () => sendIpc({ type: "generate_qr" }) },
           { id: "shot", name: tr("Screenshot"), note: tr("Saves the window as a picture"), icon: '<path d="M4 8h3.5L9 5.5h6L16.5 8H20v11H4z"/><circle cx="12" cy="13" r="3.2"/>', run: () => sendIpc({ type: "capture_screenshot" }) },
@@ -4991,6 +5015,7 @@
         { label: tr("Toggle Vertical Sidebar"), badge: tr("Layout"), run: () => sendIpc({ type: "toggle_sidebar" }) },
         { label: tr("Toggle Force Dark Mode"), badge: tr("Appearance"), run: () => sendIpc({ type: "toggle_force_dark" }) },
         { label: tr("Toggle Reader Mode"), badge: tr("Reading"), run: () => sendIpc({ type: "toggle_reader_mode" }) },
+        { label: tr("Translate this page"), badge: tr("Reading"), run: () => window.openTranslate() },
         { label: tr("Toggle AdBlocker"), badge: tr("Privacy"), run: () => sendIpc({ type: "toggle_adblock" }) },
         { label: tr("Toggle Web Notifications Permission"), badge: tr("Site"), run: () => sendIpc({ type: "toggle_notifications" }) },
         { label: tr("Toggle Developer Tools (F12)"), badge: "Dev", run: () => sendIpc({ type: "toggle_devtools" }) },
@@ -5523,6 +5548,7 @@
         lastActiveTabId = state.activeTabId;
         renderNotifyAsk();
         renderLoginAsk();
+        syncTranslate();
         if (fillCard && fillCard.tab !== state.activeTabId && fillCard.tab !== state.splitTabId) window.onFill(null);
         document.getElementById("qt-zoom-reset").textContent = Math.round((activeTab.zoom || 1.0) * 100) + "%";
 
@@ -5629,5 +5655,6 @@
   <script src="pages.js"></script>
   <script src="api_core.js"></script>
   <script src="api_client.js"></script>
+  <script src="translate_card.js"></script>
 </body>
 </html>

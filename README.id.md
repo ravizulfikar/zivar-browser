@@ -49,6 +49,7 @@ Semua data berjalan lokal tanpa telemetri — bookmark, sesi container, password
 - **Manajemen Tab**: klik tengah (scroll-click) untuk menutup tab, klik kanan tab (Pin, Mute, Sleep/Hibernasi untuk hemat RAM, Duplicate, Close Others, Pindah Workspace), dan buka ulang tab tertutup (`Ctrl+Shift+T`).
 - **Tools & Produktivitas**: tombol Tools yang menampilkan semua fitur beserta penjelasan singkat, sematkan fitur ke toolbar dengan 1 klik, Command Palette (`Ctrl+K`), Bookmarks Bar (`Ctrl+Shift+B`), Reader Mode, Force Dark Mode, Always-on-Top, QR Code Share offline, Screenshot Window, Page-to-Markdown Clipper, serta generator UUID v4 & NanoID.
 - **Bahasa Indonesia dan Inggris**: menu, halaman Zivar, pesan, dan halaman kesalahan mengikuti bahasa komputermu, atau pilih sendiri di Settings (Pengaturan) > Language. Bahasanya berganti saat itu juga dan tabmu tetap terbuka.
+- **Terjemahan halaman di komputermu sendiri**: klik ikon terjemahan di bilah alamat untuk membaca halaman dalam 58 bahasa, lalu kembali ke aslinya kapan saja. Zivar memakai [mesin terjemahan Firefox](https://github.com/mozilla/translations) (MPL 2.0) dan bertanya dulu sebelum mengunduh sebuah bahasa dari Mozilla, sekitar 14 MB untuk Inggris ke Indonesia. Teks halaman tidak pernah dikirim ke mana pun.
 
 **Multimedia & Audio Experience**
 - **Audio FX Studio Bawaan**: 6 preset DSP 1-klik (`Flat`, `Bass Boost`, `Cinema`, `Vocal`, `Lo-Fi`, `Night`), **Volume Booster 0–300%**, Live EQ 3-Band (`Bass`, `Mid`, `High`), dan limiter anti-clipping.

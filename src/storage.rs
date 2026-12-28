@@ -189,6 +189,9 @@ pub struct AppSettings {
     /// Of Zivar's own texts: "en", "id", or "system" for the one of the computer.
     #[serde(default = "default_language")]
     pub language: String,
+    /// The language into which the person had a page translated last. Empty until then.
+    #[serde(default)]
+    pub translate_to: String,
 }
 
 impl Default for AppSettings {
@@ -220,6 +223,7 @@ impl Default for AppSettings {
             offer_passwords: true,
             fill_passwords: true,
             language: default_language(),
+            translate_to: String::new(),
         }
     }
 }
