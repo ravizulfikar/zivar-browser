@@ -3,6 +3,8 @@
 // strings, so everything is built with createElement.
 (function (theme, search) {
   "use strict";
+  // src/lang.rs has put the text into the language of the person.
+  const tr = (text, ...values) => text.replace(/\{(\d)\}/g, (all, at) => values[at] ?? all);
   const crashed = location.protocol === "http:" && location.hostname === "rustbrowser.crash";
   if (location.protocol !== "chrome-error:" && !crashed) return;
 
@@ -125,33 +127,33 @@
   function httpError(status, host) {
     if (status === 404 || status === 410) return {
       broken: WEBSITE,
-      title: "This page doesn't exist",
-      text: `${host} has no page at this address. It may have been moved or deleted.`,
-      tips: ["Check the address for typing mistakes", `Start from the home page of ${host}`],
+      title: tr("This page doesn't exist"),
+      text: tr("{0} has no page at this address. It may have been moved or deleted.", host),
+      tips: [tr("Check the address for typing mistakes"), tr("Start from the home page of {0}", host)],
     };
     if (status === 401 || status === 403) return {
       broken: WEBSITE,
-      title: "You don't have access to this page",
-      text: `${host} did not allow this page to be opened.`,
-      tips: ["Sign in to the website first, if it has accounts"],
+      title: tr("You don't have access to this page"),
+      text: tr("{0} did not allow this page to be opened.", host),
+      tips: [tr("Sign in to the website first, if it has accounts")],
     };
     if (status === 429) return {
       broken: WEBSITE,
-      title: `${host} wants you to slow down`,
-      text: "It received too many requests from your connection.",
-      tips: ["Wait a few minutes, then try again"],
+      title: tr("{0} wants you to slow down", host),
+      text: tr("It received too many requests from your connection."),
+      tips: [tr("Wait a few minutes, then try again")],
     };
     if (status >= 500) return {
       broken: WEBSITE,
-      title: `${host} isn't working right now`,
-      text: "The website ran into a problem of its own. Your computer and connection are fine.",
-      tips: ["Try again in a few minutes"],
+      title: tr("{0} isn't working right now", host),
+      text: tr("The website ran into a problem of its own. Your computer and connection are fine."),
+      tips: [tr("Try again in a few minutes")],
     };
     return {
       broken: WEBSITE,
-      title: `${host} sent an empty page`,
-      text: "The website answered with an error and nothing to show.",
-      tips: ["Try again in a few minutes"],
+      title: tr("{0} sent an empty page", host),
+      text: tr("The website answered with an error and nothing to show."),
+      tips: [tr("Try again in a few minutes")],
     };
   }
 
@@ -164,9 +166,9 @@
       case "DNS_PROBE_FINISHED_NO_INTERNET":
         return {
           broken: COMPUTER,
-          title: "You're offline",
-          text: "This computer isn't connected to the internet. The page opens by itself once the connection is back.",
-          tips: ["Check the Wi-Fi or the network cable", "Turn off airplane mode", "Restart the modem or router"],
+          title: tr("You're offline"),
+          text: tr("This computer isn't connected to the internet. The page opens by itself once the connection is back."),
+          tips: [tr("Check the Wi-Fi or the network cable"), tr("Turn off airplane mode"), tr("Restart the modem or router")],
           whenOnline: true,
         };
       case "ERR_NAME_NOT_RESOLVED":
@@ -178,9 +180,9 @@
       case "DNS_PROBE_FINISHED_NXDOMAIN":
         return {
           broken: WAY,
-          title: `Can't find ${host}`,
-          text: "No website was found at this address.",
-          tips: ["Check the address for typing mistakes", "Check your internet connection"],
+          title: tr("Can't find {0}", host),
+          text: tr("No website was found at this address."),
+          tips: [tr("Check the address for typing mistakes"), tr("Check your internet connection")],
           searchFor: host,
           whenOnline: true,
         };
@@ -189,30 +191,30 @@
       case "ERR_DNS_TIMED_OUT":
         return {
           broken: COMPUTER,
-          title: "Can't look up website addresses",
-          text: "The DNS server that turns names into addresses isn't answering.",
-          tips: ["Check the DNS server in Zivar, under Settings > Network", "Restart the modem or router", "Check the DNS settings in Windows"],
+          title: tr("Can't look up website addresses"),
+          text: tr("The DNS server that turns names into addresses isn't answering."),
+          tips: [tr("Check the DNS server in Zivar, under Settings > Network"), tr("Restart the modem or router"), tr("Check the DNS settings in Windows")],
           whenOnline: true,
         };
       case "ERR_CONNECTION_REFUSED":
         return isThisComputer(host) ? {
           broken: WEBSITE,
-          title: "Nothing is running at this address",
-          text: `${host} is this computer, and no server on it accepts connections here.`,
-          tips: ["Check that your local server is running", "Check the port number in the address"],
+          title: tr("Nothing is running at this address"),
+          text: tr("{0} is this computer, and no server on it accepts connections here.", host),
+          tips: [tr("Check that your local server is running"), tr("Check the port number in the address")],
         } : {
           broken: WEBSITE,
-          title: `${host} refused to connect`,
-          text: "The website may be down, or something on the way is blocking it.",
-          tips: ["Try again in a few minutes", "Check your firewall, proxy or VPN", "Ask your internet provider whether they block this website"],
+          title: tr("{0} refused to connect", host),
+          text: tr("The website may be down, or something on the way is blocking it."),
+          tips: [tr("Try again in a few minutes"), tr("Check your firewall, proxy or VPN"), tr("Ask your internet provider whether they block this website")],
         };
       case "ERR_CONNECTION_TIMED_OUT":
       case "ERR_TIMED_OUT":
         return {
           broken: WAY,
-          title: `${host} took too long to answer`,
-          text: "The website may be busy or down, or your connection may be slow.",
-          tips: ["Try again in a few minutes", "Check your internet connection", "Check your firewall, proxy or VPN"],
+          title: tr("{0} took too long to answer", host),
+          text: tr("The website may be busy or down, or your connection may be slow."),
+          tips: [tr("Try again in a few minutes"), tr("Check your internet connection"), tr("Check your firewall, proxy or VPN")],
         };
       case "ERR_CONNECTION_RESET":
       case "ERR_CONNECTION_CLOSED":
@@ -226,16 +228,16 @@
       case "ERR_CONTENT_LENGTH_MISMATCH":
         return {
           broken: WAY,
-          title: `The connection to ${host} was cut off`,
-          text: "It ended before the page arrived.",
-          tips: ["Check your internet connection", "Check your firewall, proxy or VPN"],
+          title: tr("The connection to {0} was cut off", host),
+          text: tr("It ended before the page arrived."),
+          tips: [tr("Check your internet connection"), tr("Check your firewall, proxy or VPN")],
         };
       case "ERR_NETWORK_CHANGED":
       case "ERR_NETWORK_IO_SUSPENDED":
         return {
           broken: COMPUTER,
-          title: "Your network changed",
-          text: "The connection switched while the page was loading.",
+          title: tr("Your network changed"),
+          text: tr("The connection switched while the page was loading."),
           tips: [],
           whenOnline: true,
         };
@@ -243,9 +245,9 @@
       case "ERR_NETWORK_ACCESS_DENIED":
         return {
           broken: WAY,
-          title: `Can't reach ${host}`,
-          text: "There is no way to this address from your network.",
-          tips: ["Check your internet connection", "Check your firewall, proxy or VPN"],
+          title: tr("Can't reach {0}", host),
+          text: tr("There is no way to this address from your network."),
+          tips: [tr("Check your internet connection"), tr("Check your firewall, proxy or VPN")],
           whenOnline: true,
         };
       case "ERR_PROXY_CONNECTION_FAILED":
@@ -254,96 +256,96 @@
       case "ERR_MANDATORY_PROXY_CONFIGURATION_FAILED":
         return {
           broken: COMPUTER,
-          title: "The proxy server isn't working",
-          text: "Zivar is set to use a proxy, and it didn't pass the page on.",
-          tips: ["Check the proxy in Zivar, under Settings > Network", "If Zivar uses the proxy of the system, check it in Windows Settings, under Network and internet", "Turn off your VPN and try again"],
+          title: tr("The proxy server isn't working"),
+          text: tr("Zivar is set to use a proxy, and it didn't pass the page on."),
+          tips: [tr("Check the proxy in Zivar, under Settings > Network"), tr("If Zivar uses the proxy of the system, check it in Windows Settings, under Network and internet"), tr("Turn off your VPN and try again")],
         };
       case "ERR_TOO_MANY_REDIRECTS":
         return {
           broken: WEBSITE,
-          title: `${host} keeps sending you around in circles`,
-          text: "The website redirected too many times. Old cookies are often the cause.",
-          tips: ["Click the icon left of the address and choose Clear this site's data"],
+          title: tr("{0} keeps sending you around in circles", host),
+          text: tr("The website redirected too many times. Old cookies are often the cause."),
+          tips: [tr("Click the icon left of the address and choose Clear this site's data")],
         };
       case "ERR_FILE_NOT_FOUND":
         return {
           broken: COMPUTER,
-          title: "This file doesn't exist",
+          title: tr("This file doesn't exist"),
           text: host,
-          tips: ["Check the name and folder for typing mistakes", "Check whether the file was moved, renamed or deleted"],
+          tips: [tr("Check the name and folder for typing mistakes"), tr("Check whether the file was moved, renamed or deleted")],
         };
       case "ERR_ACCESS_DENIED":
         return {
           broken: COMPUTER,
-          title: "This file can't be opened",
-          text: "Windows doesn't allow it, or another program is using the file.",
-          tips: ["Close other programs that use the file", "Check the permissions of the file"],
+          title: tr("This file can't be opened"),
+          text: tr("Windows doesn't allow it, or another program is using the file."),
+          tips: [tr("Close other programs that use the file"), tr("Check the permissions of the file")],
         };
       case "ERR_CACHE_MISS":
         return {
           broken: WAY,
-          title: "This page needs its form sent again",
-          text: "It was made from a form that you filled in. Trying again repeats what you did then, such as a payment or an order.",
+          title: tr("This page needs its form sent again"),
+          text: tr("It was made from a form that you filled in. Trying again repeats what you did then, such as a payment or an order."),
           tips: [],
         };
       case "ERR_UNSAFE_PORT":
         return {
           broken: COMPUTER,
-          title: "This address uses a blocked port",
-          text: "The port number is reserved for something other than websites, so it is blocked for your safety.",
-          tips: ["Check the number after the colon in the address"],
+          title: tr("This address uses a blocked port"),
+          text: tr("The port number is reserved for something other than websites, so it is blocked for your safety."),
+          tips: [tr("Check the number after the colon in the address")],
           noRetry: true,
         };
       case "ERR_BLOCKED_BY_RESPONSE":
       case "ERR_BLOCKED_BY_CSP":
         return {
           broken: WEBSITE,
-          title: framed ? `${host} can't be shown inside another page` : "The website blocked this page",
-          text: `${host} doesn't allow the page to be opened this way.`,
-          tips: ["Open the address in a new tab"],
+          title: framed ? tr("{0} can't be shown inside another page", host) : tr("The website blocked this page"),
+          text: tr("{0} doesn't allow the page to be opened this way.", host),
+          tips: [tr("Open the address in a new tab")],
         };
       case "ERR_BLOCKED_BY_CLIENT":
       case "ERR_BLOCKED_BY_ADMINISTRATOR":
         return {
           broken: COMPUTER,
-          title: "This page was blocked",
-          text: "A setting on this computer stops it from opening.",
+          title: tr("This page was blocked"),
+          text: tr("A setting on this computer stops it from opening."),
           tips: [],
         };
     }
     if (/^ERR_(SSL|CERT|BAD_SSL)/.test(code)) return {
       broken: WAY,
-      title: `Can't connect securely to ${host}`,
-      text: "The website's secure connection is set up wrong or is too old.",
-      tips: ["Try again in a few minutes", "Check the date and time on this computer"],
+      title: tr("Can't connect securely to {0}", host),
+      text: tr("The website's secure connection is set up wrong or is too old."),
+      tips: [tr("Try again in a few minutes"), tr("Check the date and time on this computer")],
     };
     return {
       broken: WAY,
-      title: "This page can't be opened",
-      text: `Something went wrong while loading ${host}.`,
-      tips: ["Check your internet connection"],
+      title: tr("This page can't be opened"),
+      text: tr("Something went wrong while loading {0}.", host),
+      tips: [tr("Check your internet connection")],
     };
   }
 
   function describeCertificate(code, host, data) {
     const reason = {
-      ERR_CERT_DATE_INVALID: "The website's certificate has expired or isn't valid yet. ",
-      ERR_CERT_COMMON_NAME_INVALID: "The website's certificate belongs to a different website. ",
-      ERR_CERT_AUTHORITY_INVALID: "The website's certificate wasn't issued by a trusted organization. ",
-      ERR_CERT_REVOKED: "The website's certificate has been withdrawn. ",
+      ERR_CERT_DATE_INVALID: tr("The website's certificate has expired or isn't valid yet. "),
+      ERR_CERT_COMMON_NAME_INVALID: tr("The website's certificate belongs to a different website. "),
+      ERR_CERT_AUTHORITY_INVALID: tr("The website's certificate wasn't issued by a trusted organization. "),
+      ERR_CERT_REVOKED: tr("The website's certificate has been withdrawn. "),
     }[code] || "";
     const page = {
       broken: WAY,
-      title: `The connection to ${host} isn't private`,
-      text: reason + "Someone could read or change what you send, such as passwords, messages and card numbers.",
+      title: tr("The connection to {0} isn't private", host),
+      text: reason + tr("Someone could read or change what you send, such as passwords, messages and card numbers."),
       tips: [],
       certificate: data,
     };
     if (data.bad_clock) {
       page.broken = COMPUTER;
-      page.title = "The clock on this computer is wrong";
-      page.text = `Secure websites such as ${host} can't be checked until the date and time are right.`;
-      page.tips = ["Set the date and time in Windows Settings, then try again"];
+      page.title = tr("The clock on this computer is wrong");
+      page.text = tr("Secure websites such as {0} can't be checked until the date and time are right.", host);
+      page.tips = [tr("Set the date and time in Windows Settings, then try again")];
     }
     return page;
   }
@@ -379,33 +381,33 @@
     // A new tab can count one page too many until this one has finished loading.
     const canGoBack = () => history.length > 1;
     const back = make("button", { className: "primary" });
-    const label = () => { back.textContent = canGoBack() ? "Go back" : "Go to the new tab page"; };
+    const label = () => { back.textContent = canGoBack() ? tr("Go back") : tr("Go to the new tab page"); };
     label();
     window.addEventListener("load", label);
     back.addEventListener("click", () => {
       if (canGoBack()) history.back();
       else location.href = "http://rustbrowser.newtab/";
     });
-    const more = make("button", { textContent: "Details" });
+    const more = make("button", { textContent: tr("Details") });
     more.setAttribute("aria-expanded", "false");
     more.setAttribute("aria-controls", "details");
 
     const list = make("dl");
-    for (const [name, value] of [["Issued to", data.subject], ["Issued by", data.issuer], ["Expires on", data.expirationDate]]) {
+    for (const [name, value] of [[tr("Issued to"), data.subject], [tr("Issued by"), data.issuer], [tr("Expires on"), data.expirationDate]]) {
       if (value) list.append(make("dt", { textContent: name }), make("dd", { textContent: value }));
     }
     const details = make("section", { id: "details", hidden: true });
     if (data.overridable) {
-      const proceed = make("button", { textContent: `Continue to ${host} anyway` });
+      const proceed = make("button", { textContent: tr("Continue to {0} anyway", host) });
       proceed.addEventListener("click", () => window.certificateErrorPageController.proceed());
       details.append(
-        make("p", { textContent: "Continue only if you know why this happens, for example on your own server or a device in your network." }),
+        make("p", { textContent: tr("Continue only if you know why this happens, for example on your own server or a device in your network.") }),
         list,
         make("div", { className: "actions" }, proceed),
       );
     } else {
       details.append(
-        make("p", { textContent: `${host} only allows secure connections, so it can't be opened until the website fixes this.` }),
+        make("p", { textContent: tr("{0} only allows secure connections, so it can't be opened until the website fixes this.", host) }),
         list,
       );
     }
@@ -417,7 +419,7 @@
   }
 
   function retryButton(className) {
-    const button = make("button", { className, textContent: "Try again" });
+    const button = make("button", { className, textContent: tr("Try again") });
     button.addEventListener("click", retry);
     return button;
   }
@@ -449,7 +451,7 @@
         actions.append(make("a", {
           className: "button",
           href: (ENGINES[document.documentElement.dataset.search] || ENGINES.google) + encodeURIComponent(page.searchFor),
-          textContent: "Search the web for it",
+          textContent: tr("Search the web for it"),
         }));
       }
       if (actions.children.length) main.append(actions);
@@ -499,25 +501,25 @@
       let page, code, host;
       if (crashed) {
         try { host = new URL(crashedUrl).hostname; } catch (_) {}
-        host = host || "This page";
+        host = host || tr("This page");
         code = "";
         page = {
           broken: "all",
-          title: "This page stopped working",
-          text: `${host} crashed or ran out of memory.`,
-          tips: ["If it keeps happening, close tabs that you don't need"],
+          title: tr("This page stopped working"),
+          text: tr("{0} crashed or ran out of memory.", host),
+          tips: [tr("If it keeps happening, close tabs that you don't need")],
         };
       } else {
         const data = typeof loadTimeDataRaw === "undefined" ? null : loadTimeDataRaw;
         // Other warnings, such as a Wi-Fi sign-in page, keep the original page and its buttons.
-        if (!data || !data.errorCode || (data.type && data.type !== "SSL")) throw new Error("unknown page");
+        if (!data || !data.errorCode || (data.type && data.type !== "SSL")) throw new Error(tr("unknown page"));
         code = String(data.errorCode).replace(/^net::/, "");
         if (data.type === "SSL") {
           const name = /<strong>([^<]+)<\/strong>/.exec(data.primaryParagraph || "");
-          host = name ? name[1] : "this website";
+          host = name ? name[1] : tr("this website");
           page = describeCertificate(code, host, data);
         } else {
-          host = data.title || "this website";
+          host = data.title || tr("this website");
           page = describe(code, host);
           // The engine looks into DNS errors and reports what it finds a moment later.
           window.updateForDnsProbe = (found) => {

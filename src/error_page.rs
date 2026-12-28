@@ -13,7 +13,7 @@ pub fn script(attrs: &str) -> String {
         let start = attrs.find(&format!("{name}=\"")).map(|at| at + name.len() + 2);
         start.and_then(|at| attrs[at..].split('"').next()).unwrap_or_default()
     };
-    let code = ERROR_JS.trim_end();
+    let code = crate::lang::script(ERROR_JS.trim_end());
     format!("{code}(\"{}\", \"{}\");\n", value("data-theme"), value("data-search"))
 }
 

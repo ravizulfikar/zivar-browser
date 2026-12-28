@@ -130,7 +130,7 @@ const ApiClient = (() => {
       content,
       problem,
       h("div", { class: "rq-dialog-buttons" },
-        button("Cancel", () => dialog.close()),
+        button(tr("Cancel"), () => dialog.close()),
         h("button", { class: "pill-btn primary", type: "submit" }, actionLabel))));
     dialog.addEventListener("close", () => dialog.remove());
     root.append(dialog);
@@ -141,9 +141,9 @@ const ApiClient = (() => {
   }
 
   function askName(title, name, actionLabel, done) {
-    const input = h("input", { class: "rq-input", value: name, "aria-label": "Name", spellcheck: false });
+    const input = h("input", { class: "rq-input", value: name, "aria-label": tr("Name"), spellcheck: false });
     openDialog(title, input, actionLabel, () => {
-      if (!input.value.trim()) throw new Error("Give it a name first.");
+      if (!input.value.trim()) throw new Error(tr("Give it a name first."));
       done(input.value.trim());
     });
   }
@@ -221,7 +221,7 @@ const ApiClient = (() => {
   }
 
   function tabTitle(tab) {
-    if (tab.kind === "request") return tab.name || C.splitUrl(tab.req.url).base.replace(/^https?:\/\//, "") || "New request";
+    if (tab.kind === "request") return tab.name || C.splitUrl(tab.req.url).base.replace(/^https?:\/\//, "") || tr("New request");
     const thing = subject(tab);
     return thing ? thing.name : "";
   }
@@ -271,7 +271,7 @@ const ApiClient = (() => {
     const work = live.get(tab.id);
     if (work) { stopClock(work); send({ do: "drop", tab: work.number }); live.delete(tab.id); }
     if (wasUnsaved) {
-      offerUndo(`Closed "${tabTitle(tab)}" without saving`, () => {
+      offerUndo(tr("Closed \"{0}\" without saving", tabTitle(tab)), () => {
         store.tabs.splice(at, 0, tab);
         store.tab = tab.id;
       });
@@ -300,7 +300,7 @@ const ApiClient = (() => {
     if (!tab || !root.isConnected) return;
     if (tab.kind !== "request") return saveNow();
     const place = tab.ref && find(tab.ref);
-    if (!place) { askPlace("Save request", tab.name || tabTitle(tab), "Save", (name, items) => {
+    if (!place) { askPlace(tr("Save request"), tab.name || tabTitle(tab), tr("Save"), (name, items) => {
       const item = { id: C.newId(), kind: "request", name, req: C.clone(tab.req) };
       items.push(item);
       tab.ref = item.id;
@@ -315,8 +315,8 @@ const ApiClient = (() => {
     drawSide();
     drawTabs();
     const save = ui.pane.querySelector("[data-save]");
-    save.textContent = "Saved";
-    setTimeout(() => { save.textContent = "Save"; }, 1200);
+    save.textContent = tr("Saved");
+    setTimeout(() => { save.textContent = tr("Save"); }, 1200);
   }
 
   /** Asks for a name, unless it is null, and for the collection or folder to put something in. */
@@ -331,8 +331,8 @@ const ApiClient = (() => {
     const current = currentTab();
     const nearby = current.ref && find(current.ref);
     let chosen = nearby && places.some(([p]) => p === nearby.collection) ? nearby.collection : places.length ? places[0][0] : null;
-    const input = name === null ? null : h("input", { class: "rq-input", value: name, "aria-label": "Name", spellcheck: false });
-    const fresh = h("input", { class: "rq-input", placeholder: "Name of the new collection", "aria-label": "Name of the new collection", spellcheck: false });
+    const input = name === null ? null : h("input", { class: "rq-input", value: name, "aria-label": tr("Name"), spellcheck: false });
+    const fresh = h("input", { class: "rq-input", placeholder: tr("Name of the new collection"), "aria-label": tr("Name of the new collection"), spellcheck: false });
     const list = h("div", { class: "rq-places" });
     const drawPlaces = () => {
       list.replaceChildren(...places.map(([item, depth]) => h("button", {
@@ -342,14 +342,14 @@ const ApiClient = (() => {
       h("button", {
         type: "button", "aria-pressed": String(chosen === null),
         onclick: () => { chosen = null; drawPlaces(); fresh.focus(); },
-      }, glyph("add"), h("span", {}, "New collection")));
+      }, glyph("add"), h("span", {}, tr("New collection"))));
       fresh.hidden = chosen !== null;
     };
     drawPlaces();
-    openDialog(title, h("div", { class: "rq-dialog-body" }, input, h("div", { class: "rq-label" }, "Where"), list, fresh), actionLabel, () => {
-      if (input && !input.value.trim()) throw new Error("Give the request a name first.");
+    openDialog(title, h("div", { class: "rq-dialog-body" }, input, h("div", { class: "rq-label" }, tr("Where")), list, fresh), actionLabel, () => {
+      if (input && !input.value.trim()) throw new Error(tr("Give the request a name first."));
       if (!chosen) {
-        chosen = newCollection(fresh.value.trim() || "My collection");
+        chosen = newCollection(fresh.value.trim() || tr("My collection"));
         store.collections.push(chosen);
       }
       chosen.open = true;
@@ -379,7 +379,8 @@ const ApiClient = (() => {
     if (!tab.req.url.trim()) { focusUrl(); return; }
     const missing = C.missingVariables(tab.req.url, vars);
     if (missing.length) {
-      return fail(`${missing.map((name) => `{{${name}}}`).join(" and ")} ${missing.length > 1 ? "have" : "has"} no value. Choose an environment that has ${missing.length > 1 ? "them" : "it"}, or add ${missing.length > 1 ? "them" : "it"} to one.`);
+      const names = missing.map((name) => `{{${name}}}`).join(", ");
+      return fail(missing.length > 1 ? tr("These have no value: {0}. Choose an environment that has them, or add them to one.", names) : tr("{0} has no value. Choose an environment that has it, or add it to one.", names));
     }
     let request;
     try { request = C.build(tab.req, vars, auth); } catch (err) { return fail(err.message); }
@@ -434,7 +435,7 @@ const ApiClient = (() => {
       if (!store) { useStore(message.store); drawAll(); }
     } else if (message.type === "response") gotAnswer(message);
     else if (message.type === "notice") toast(message.text);
-    else if (message.type === "save_failed") toast("Could not save your collections: " + message.error);
+    else if (message.type === "save_failed") toast(tr("Could not save your collections: ") + say(message.error));
     else if (message.type === "file" && onFilePicked) {
       onFilePicked(message.path);
       onFilePicked = null;
@@ -476,17 +477,17 @@ const ApiClient = (() => {
         drawUndo();
         drawAll();
       },
-    }, "Undo"));
+    }, tr("Undo")));
   }
 
   function drawSide() {
     const add = {
-      collections: ["New collection", () => askName("New collection", "My collection", "Create", (name) => {
+      collections: [tr("New collection"), () => askName(tr("New collection"), tr("My collection"), tr("Create"), (name) => {
         store.collections.push(newCollection(name));
         changed();
         drawSide();
       })],
-      environments: ["New environment", () => askName("New environment", "Local", "Create", (name) => {
+      environments: [tr("New environment"), () => askName(tr("New environment"), tr("Local"), tr("Create"), (name) => {
         const env = { id: C.newId(), name, vars: [] };
         store.environments.push(env);
         if (!environment()) store.environment = env.id;
@@ -497,27 +498,27 @@ const ApiClient = (() => {
     const isFirst = !ui.sideHead;
     if (isFirst || ui.sideHead.dataset.section !== section) {
       const head = h("div", { class: "rq-side-head", "data-section": section },
-        choices("rq-switch", [["collections", "Collections"], ["environments", "Environments"], ["history", "History"]], section, (id) => {
+        choices("rq-switch", [["collections", tr("Collections")], ["environments", tr("Environments")], ["history", tr("History")]], section, (id) => {
           section = id;
           sideFilter = "";
           drawSide();
         }),
         h("div", { class: "rq-side-tools" },
           h("input", {
-            class: "rq-input", type: "search", placeholder: "Filter", "aria-label": "Filter " + section, spellcheck: false,
+            class: "rq-input", type: "search", placeholder: tr("Filter"), "aria-label": tr("Filter ") + section, spellcheck: false,
             oninput: (e) => { sideFilter = e.target.value; drawSide(); },
           }),
           add ? iconButton("add", add[0], add[1]) : null,
           section === "history"
-            ? button("Clear", () => {
+            ? button(tr("Clear"), () => {
               const old = store.history;
               if (!old.length) return;
               store.history = [];
               changed();
               drawSide();
-              offerUndo("Cleared the history", () => { store.history = old; });
+              offerUndo(tr("Cleared the history"), () => { store.history = old; });
             })
-            : iconButton("import", "Import a cURL command, collection or environment", askImport)));
+            : iconButton("import", tr("Import a cURL command, collection or environment"), askImport)));
       if (isFirst) ui.side.prepend(head);
       else ui.sideHead.replaceWith(head);
       ui.sideHead = head;
@@ -539,13 +540,13 @@ const ApiClient = (() => {
     return h("div", { class: "rq-row" + (active ? " active" : ""), style: `--depth:${depth}` },
       h("button", { type: "button", class: "rq-row-main", title: title || label, onclick, "aria-expanded": expanded === undefined ? null : String(expanded) },
         lead, h("span", { class: "rq-row-label" }, label)),
-      menu ? iconButton("more", "More actions for " + label, (e) => openMenu(e.currentTarget, menu())) : null);
+      menu ? iconButton("more", tr("More actions for ") + label, (e) => openMenu(e.currentTarget, menu())) : null);
   }
 
   function drawCollections(list, q) {
     if (!store.collections.length) {
-      list.append(empty("Collections keep the requests you use again. Save a request here, or bring in a collection you already have.",
-        button("Import", askImport)));
+      list.append(empty(tr("Collections keep the requests you use again. Save a request here, or bring in a collection you already have."),
+        button(tr("Import"), askImport)));
       return;
     }
     const tab = currentTab();
@@ -570,10 +571,10 @@ const ApiClient = (() => {
       if (!isOpen) return;
       const all = shown || (q && item.name.toLowerCase().includes(q));
       for (const inner of item.items) draw(inner, depth + 1, all);
-      if (!item.items.length) list.append(h("div", { class: "rq-row-empty", style: `--depth:${depth + 1}` }, "Empty"));
+      if (!item.items.length) list.append(h("div", { class: "rq-row-empty", style: `--depth:${depth + 1}` }, tr("Empty")));
     };
     for (const c of store.collections) draw(c, 0, false);
-    if (!list.children.length) list.append(empty("Nothing has this in its name or address."));
+    if (!list.children.length) list.append(empty(tr("Nothing has this in its name or address.")));
   }
 
   function remove(id, name) {
@@ -583,7 +584,7 @@ const ApiClient = (() => {
     const tabs = store.tabs;
     const tab = store.tab;
     forgetMissing();
-    offerUndo(`Deleted "${name}"`, () => { items.splice(at, 0, gone); store.tabs = [...new Set([...tabs, ...store.tabs])]; store.tab = tab; });
+    offerUndo(tr("Deleted \"{0}\"", name), () => { items.splice(at, 0, gone); store.tabs = [...new Set([...tabs, ...store.tabs])]; store.tab = tab; });
     changed();
     drawAll();
   }
@@ -593,7 +594,7 @@ const ApiClient = (() => {
     const copy = C.clone(item);
     const renew = (x) => { x.id = C.newId(); (x.items || []).forEach(renew); };
     renew(copy);
-    copy.name += " copy";
+    copy.name += tr(" copy");
     const { items } = find(item.id);
     items.splice(items.indexOf(item) + 1, 0, copy);
     changed();
@@ -601,7 +602,7 @@ const ApiClient = (() => {
   }
 
   function rename(item) {
-    askName("Rename", item.name, "Rename", (name) => {
+    askName(tr("Rename"), item.name, tr("Rename"), (name) => {
       for (const t of store.tabs) if (t.kind === "request" && t.ref === item.id && t.name === item.name) t.name = name;
       item.name = name;
       changed();
@@ -610,7 +611,7 @@ const ApiClient = (() => {
   }
 
   function move(item) {
-    askPlace("Move " + item.name, null, "Move", (_, target) => {
+    askPlace(tr("Move ") + item.name, null, tr("Move"), (_, target) => {
       const { items } = find(item.id);
       items.splice(items.indexOf(item), 1);
       target.push(item);
@@ -620,69 +621,69 @@ const ApiClient = (() => {
   }
 
   const requestMenu = (item) => [
-    { label: "Rename", run: () => rename(item) },
-    { label: "Duplicate", run: () => duplicate(item) },
-    { label: "Move to", run: () => move(item) },
-    { label: "Copy as cURL", run: () => copyCode("curl", item.req, context({ ref: item.id })) },
+    { label: tr("Rename"), run: () => rename(item) },
+    { label: tr("Duplicate"), run: () => duplicate(item) },
+    { label: tr("Move to"), run: () => move(item) },
+    { label: tr("Copy as cURL"), run: () => copyCode("curl", item.req, context({ ref: item.id })) },
     "-",
-    { label: "Delete", danger: true, run: () => remove(item.id, item.name) },
+    { label: tr("Delete"), danger: true, run: () => remove(item.id, item.name) },
   ];
 
   const groupMenu = (item) => [
-    { label: "Add request", run: () => {
-      const request = { id: C.newId(), kind: "request", name: "New request", req: C.newRequest() };
+    { label: tr("Add request"), run: () => {
+      const request = { id: C.newId(), kind: "request", name: tr("New request"), req: C.newRequest() };
       item.items.push(request);
       item.open = true;
       openRequest(request);
       focusUrl();
     } },
-    { label: "Add folder", run: () => askName("New folder", "New folder", "Create", (name) => {
+    { label: tr("Add folder"), run: () => askName(tr("New folder"), tr("New folder"), tr("Create"), (name) => {
       item.items.push({ id: C.newId(), kind: "folder", name, open: true, items: [] });
       item.open = true;
       changed();
       drawSide();
     }) },
-    item.kind === "collection" && { label: "Authorization and variables", run: () => openTab({ id: C.newId(), kind: "collection", ref: item.id }) },
+    item.kind === "collection" && { label: tr("Authorization and variables"), run: () => openTab({ id: C.newId(), kind: "collection", ref: item.id }) },
     "-",
-    { label: "Rename", run: () => rename(item) },
-    { label: "Duplicate", run: () => duplicate(item) },
+    { label: tr("Rename"), run: () => rename(item) },
+    { label: tr("Duplicate"), run: () => duplicate(item) },
     item.kind === "folder"
-      ? { label: "Move to", run: () => move(item) }
-      : { label: "Export without secrets", run: () => send({ do: "export", name: item.name + ".collection.json", text: C.exportCollection(C.withoutSecrets(item)) }) },
-    item.kind === "collection" && { label: "Export with secrets", run: () => send({ do: "export", name: item.name + ".collection.json", text: C.exportCollection(item) }) },
+      ? { label: tr("Move to"), run: () => move(item) }
+      : { label: tr("Export without secrets"), run: () => send({ do: "export", name: item.name + ".collection.json", text: C.exportCollection(C.withoutSecrets(item)) }) },
+    item.kind === "collection" && { label: tr("Export with secrets"), run: () => send({ do: "export", name: item.name + ".collection.json", text: C.exportCollection(item) }) },
     "-",
-    { label: "Delete", danger: true, run: () => remove(item.id, item.name) },
+    { label: tr("Delete"), danger: true, run: () => remove(item.id, item.name) },
   ];
 
   function drawEnvironments(list, q) {
     if (!store.environments.length) {
-      list.append(empty("An environment holds values such as {{baseUrl}} or {{token}}. Switch it to send the same request to another server."));
+      list.append(empty(tr("An environment holds values such as {{baseUrl}} or {{token}}. Switch it to send the same request to another server.")));
       return;
     }
     const tab = currentTab();
     for (const env of store.environments.filter((e) => e.name.toLowerCase().includes(q))) {
       const isUsed = env.id === store.environment;
       list.append(sideRow({
-        lead: h("span", { class: "rq-dot" + (isUsed ? " on" : ""), title: isUsed ? "In use" : "" }), label: env.name, active: tab.ref === env.id,
+        lead: h("span", { class: "rq-dot" + (isUsed ? " on" : ""), title: isUsed ? tr("In use") : "" }), label: env.name, active: tab.ref === env.id,
         onclick: () => openTab({ id: C.newId(), kind: "environment", ref: env.id }),
         menu: () => [
-          { label: isUsed ? "Stop using" : "Use", run: () => { store.environment = isUsed ? "" : env.id; changed(); drawAll(); } },
-          { label: "Rename", run: () => rename(env) },
-          { label: "Duplicate", run: () => {
-            store.environments.splice(store.environments.indexOf(env) + 1, 0, { ...C.clone(env), id: C.newId(), name: env.name + " copy" });
+          { label: isUsed ? tr("Stop using") : tr("Use"), run: () => { store.environment = isUsed ? "" : env.id; changed(); drawAll(); } },
+          { label: tr("Rename"), run: () => rename(env) },
+          { label: tr("Duplicate"), run: () => {
+            store.environments.splice(store.environments.indexOf(env) + 1, 0, { ...C.clone(env), id: C.newId(), name: env.name + tr(" copy") });
             changed();
             drawAll();
           } },
-          { label: "Export without secrets", run: () => send({ do: "export", name: env.name + ".environment.json", text: C.exportEnvironment(C.withoutSecrets(env)) }) },
-          { label: "Export with secrets", run: () => send({ do: "export", name: env.name + ".environment.json", text: C.exportEnvironment(env) }) },
+          { label: tr("Export without secrets"), run: () => send({ do: "export", name: env.name + ".environment.json", text: C.exportEnvironment(C.withoutSecrets(env)) }) },
+          { label: tr("Export with secrets"), run: () => send({ do: "export", name: env.name + ".environment.json", text: C.exportEnvironment(env) }) },
           "-",
-          { label: "Delete", danger: true, run: () => {
+          { label: tr("Delete"), danger: true, run: () => {
             const at = store.environments.indexOf(env);
             const used = store.environment;
             store.environments.splice(at, 1);
             if (isUsed) store.environment = "";
             forgetMissing();
-            offerUndo(`Deleted "${env.name}"`, () => { store.environments.splice(at, 0, env); store.environment = used; });
+            offerUndo(tr("Deleted \"{0}\"", env.name), () => { store.environments.splice(at, 0, env); store.environment = used; });
             changed();
             drawAll();
           } },
@@ -693,7 +694,7 @@ const ApiClient = (() => {
 
   function drawHistory(list, q) {
     if (!store.history.length) {
-      list.append(empty("Requests you send are listed here, so you can send them again."));
+      list.append(empty(tr("Requests you send are listed here, so you can send them again.")));
       return;
     }
     let day = "";
@@ -701,30 +702,30 @@ const ApiClient = (() => {
       if (q && !(entry.name + " " + entry.req.url).toLowerCase().includes(q)) continue;
       const when = new Date(entry.at);
       const today = new Date().toDateString() === when.toDateString();
-      const label = today ? "Today" : when.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" });
+      const label = today ? tr("Today") : when.toLocaleDateString(LOCALE, { weekday: "long", day: "numeric", month: "long" });
       if (label !== day) { day = label; list.append(h("div", { class: "rq-day" }, label)); }
       const address = entry.req.url.replace(/^https?:\/\//, "");
       list.append(sideRow({
         lead: method(entry.req.method), label: address,
-        title: `${entry.req.url}\n${when.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}, ${entry.status || "no answer"}, ${duration(entry.ms)}`,
+        title: `${entry.req.url}\n${when.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}, ${entry.status || tr("no answer")}, ${duration(entry.ms)}`,
         onclick: () => openTab(blankTab({ name: entry.name, req: C.clone(entry.req) })),
       }));
     }
-    if (!list.children.length) list.append(empty("Nothing in the history has this in its address."));
+    if (!list.children.length) list.append(empty(tr("Nothing in the history has this in its address.")));
   }
 
   function askImport() {
     const text = h("textarea", {
-      class: "rq-input rq-code-input", rows: 9, spellcheck: false, "aria-label": "Text to import",
-      placeholder: "Paste a cURL command, or the JSON of a collection or environment",
+      class: "rq-input rq-code-input", rows: 9, spellcheck: false, "aria-label": tr("Text to import"),
+      placeholder: tr("Paste a cURL command, or the JSON of a collection or environment"),
     });
     const file = h("input", {
       type: "file", accept: ".json,.txt,.sh,application/json", hidden: true,
       onchange: async () => { if (file.files[0]) text.value = await file.files[0].text(); },
     });
-    openDialog("Import", h("div", { class: "rq-dialog-body" }, text, h("div", {}, button("Choose a file", () => file.click()), file),
-      h("p", { class: "rq-hint" }, "Collections exported from Postman (version 2.0 and 2.1) work. Their scripts are left out, and files have to be chosen again.")), "Import", () => {
-      if (!text.value.trim()) throw new Error("Paste something or choose a file first.");
+    openDialog(tr("Import"), h("div", { class: "rq-dialog-body" }, text, h("div", {}, button(tr("Choose a file"), () => file.click()), file),
+      h("p", { class: "rq-hint" }, tr("Collections exported from Postman (version 2.0 and 2.1) work. Their scripts are left out, and files have to be chosen again."))), tr("Import"), () => {
+      if (!text.value.trim()) throw new Error(tr("Paste something or choose a file first."));
       const found = C.parseImport(text.value);
       if (found.kind === "request") { openTab(blankTab({ req: found.req })); return; }
       if (found.kind === "collection") { store.collections.push(found.collection); section = "collections"; }
@@ -735,7 +736,7 @@ const ApiClient = (() => {
       }
       changed();
       drawAll();
-      toast("Imported " + (found.collection || found.environment).name);
+      toast(tr("Imported ") + (found.collection || found.environment).name);
     });
   }
 
@@ -751,20 +752,20 @@ const ApiClient = (() => {
         onauxclick: (e) => { if (e.button === 1) closeTab(tab); },
       },
       h("button", {
-        type: "button", role: "tab", "aria-selected": String(isActive), title: tabTitle(tab) + (isUnsaved(tab) ? " (not saved)" : ""),
+        type: "button", role: "tab", "aria-selected": String(isActive), title: tabTitle(tab) + (isUnsaved(tab) ? tr(" (not saved)") : ""),
         onclick: () => { if (store.tab === tab.id) return; store.tab = tab.id; changed(); drawAll(); },
       }, lead, h("span", { class: "rq-tab-name" }, tabTitle(tab))),
-      h("button", { type: "button", class: "rq-tab-close", title: "Close", "aria-label": "Close " + tabTitle(tab), onclick: () => closeTab(tab) }, glyph("close", 12)));
-    }), iconButton("add", "New request", newTab));
+      h("button", { type: "button", class: "rq-tab-close", title: tr("Close"), "aria-label": tr("Close ") + tabTitle(tab), onclick: () => closeTab(tab) }, glyph("close", 12)));
+    }), iconButton("add", tr("New request"), newTab));
     const env = environment();
     const bar = h("div", { class: "rq-bar" },
-      iconButton("side", showsSide() ? "Hide collections" : "Show collections", toggleSide),
+      iconButton("side", showsSide() ? tr("Hide collections") : tr("Show collections"), toggleSide),
       strip,
       h("select", {
-        class: "rq-env", "aria-label": "Environment", title: "Environment", value: env ? env.id : "",
+        class: "rq-env", "aria-label": tr("Environment"), title: tr("Environment"), value: env ? env.id : "",
         onchange: (e) => { store.environment = e.target.value; changed(); drawAll(); },
-      }, h("option", { value: "" }, "No environment"), store.environments.map((e) => h("option", { value: e.id }, e.name))),
-      env ? iconButton("edit", "Edit " + env.name, () => openTab({ id: C.newId(), kind: "environment", ref: env.id })) : null);
+      }, h("option", { value: "" }, tr("No environment")), store.environments.map((e) => h("option", { value: e.id }, e.name))),
+      env ? iconButton("edit", tr("Edit ") + env.name, () => openTab({ id: C.newId(), kind: "environment", ref: env.id })) : null);
     const left = ui.bar.querySelector(".rq-tabs");
     const scrolled = left ? left.scrollLeft : 0;
     ui.bar.replaceWith(bar);
@@ -790,7 +791,7 @@ const ApiClient = (() => {
     const missing = C.missingVariables(input.value, vars);
     input.classList.toggle("has-variable", names.length > 0 && !missing.length);
     input.classList.toggle("no-value", missing.length > 0);
-    input.title = missing.length ? "No value for " + missing.join(", ") : names.length ? C.fill(input.value, vars) : "";
+    input.title = missing.length ? tr("No value for ") + missing.join(", ") : names.length ? C.fill(input.value, vars) : "";
   }
 
   /** The text of a field with its variables marked, to lie behind the field itself. */
@@ -831,12 +832,12 @@ const ApiClient = (() => {
       else value = field("value", names[1], true);
       const el = h("div", { class: "rq-tr" + (isNew ? " new" : "") + (r.on ? "" : " off") },
         fixed ? null : h("input", {
-          type: "checkbox", checked: r.on, "aria-label": "Use this row",
+          type: "checkbox", checked: r.on, "aria-label": tr("Use this row"),
           onchange: (e) => { r.on = e.target.checked; el.classList.toggle("off", !r.on); onchange(); },
         }),
         field("key", names[0]),
         files ? h("div", { class: "rq-with-kind" }, value, h("select", {
-          "aria-label": "Kind of value", value: r.file ? "file" : "text",
+          "aria-label": tr("Kind of value"), value: r.file ? "file" : "text",
           onchange: (e) => {
             r.file = e.target.value === "file";
             r.value = "";
@@ -845,9 +846,9 @@ const ApiClient = (() => {
             el.replaceWith(fresh);
             onchange();
           },
-        }, h("option", { value: "text" }, "Text"), h("option", { value: "file" }, "File"))) : value,
+        }, h("option", { value: "text" }, tr("Text")), h("option", { value: "file" }, tr("File")))) : value,
         field("note", names[2]),
-        fixed ? null : iconButton("close", "Remove", () => { rows.splice(rows.indexOf(r), 1); el.remove(); onchange(); }, { class: "rq-icon rq-remove" }));
+        fixed ? null : iconButton("close", tr("Remove"), () => { rows.splice(rows.indexOf(r), 1); el.remove(); onchange(); }, { class: "rq-icon rq-remove" }));
       body.append(el);
       return el;
     };
@@ -858,10 +859,10 @@ const ApiClient = (() => {
 
   function fileField(path, onpick) {
     const input = h("input", {
-      value: path, placeholder: CAN_PICK_FILES ? "No file chosen" : "Path of the file", "aria-label": "File", title: path, spellcheck: false,
+      value: path, placeholder: CAN_PICK_FILES ? tr("No file chosen") : tr("Path of the file"), "aria-label": tr("File"), title: path, spellcheck: false,
       oninput: () => onpick(input.value),
     });
-    return [CAN_PICK_FILES ? button("Choose", () => {
+    return [CAN_PICK_FILES ? button(tr("Choose"), () => {
       onFilePicked = (picked) => { input.value = picked; input.title = picked; onpick(picked); };
       send({ do: "pick_file", target: "body" });
     }) : null, input];
@@ -875,11 +876,11 @@ const ApiClient = (() => {
       holder.replaceChildren(
         h("div", { class: "rq-pane-tools" }, options.lead || h("span"), h("button", {
           type: "button", class: "rq-link", onclick: () => { tab.asText = isText ? "" : key; draw(); },
-        }, isText ? "Edit as table" : "Edit as text")),
+        }, isText ? tr("Edit as table") : tr("Edit as text"))),
         isText
           ? h("textarea", {
-            class: "rq-input rq-code-input", rows: 9, spellcheck: false, "aria-label": "One per line, name: value",
-            placeholder: "One per line, such as\nAccept: application/json\n// Lines like this one are switched off: yes",
+            class: "rq-input rq-code-input", rows: 9, spellcheck: false, "aria-label": tr("One per line, name: value"),
+            placeholder: tr("One per line, such as\nAccept: application/json\n// Lines like this one are switched off: yes"),
             value: C.toLines(rows()),
             oninput: (e) => {
               const old = rows();
@@ -933,14 +934,14 @@ const ApiClient = (() => {
     const req = tab.req;
 
     const name = h("input", {
-      class: "rq-name", value: tab.name, placeholder: "New request", "aria-label": "Name of the request", spellcheck: false,
+      class: "rq-name", value: tab.name, placeholder: tr("New request"), "aria-label": tr("Name of the request"), spellcheck: false,
       oninput: () => { tab.name = name.value; requestChanged(tab); },
     });
     const path = place ? [place.collection, ...place.folders].map((x) => x.name + " /") : [];
 
     const back = h("div", { "aria-hidden": "true" }, h("span"));
     const url = h("input", {
-      value: req.url, placeholder: "Enter an address, or paste a cURL command", "aria-label": "Address", spellcheck: false,
+      value: req.url, placeholder: tr("Enter an address, or paste a cURL command"), "aria-label": tr("Address"), spellcheck: false,
       oninput: () => {
         req.url = url.value;
         C.readParams(req);
@@ -967,11 +968,11 @@ const ApiClient = (() => {
 
     const methods = C.METHODS.includes(req.method) ? C.METHODS : [...C.METHODS, req.method];
     const pick = h("select", {
-      class: "rq-pick-method", "aria-label": "Method", "data-method": req.method, value: req.method,
+      class: "rq-pick-method", "aria-label": tr("Method"), "data-method": req.method, value: req.method,
       onchange: () => {
         if (pick.value === "") {
           pick.value = req.method;
-          return askName("Other method", "", "Use", (text) => {
+          return askName(tr("Other method"), "", tr("Use"), (text) => {
             req.method = text.toUpperCase().replace(/[^A-Z\d_-]/g, "");
             requestChanged(tab);
             drawTabs();
@@ -983,14 +984,14 @@ const ApiClient = (() => {
         requestChanged(tab);
         drawTabs();
       },
-    }, methods.map((m) => h("option", { value: m }, m)), h("option", { value: "" }, "Other"));
+    }, methods.map((m) => h("option", { value: m }, m)), h("option", { value: "" }, tr("Other")));
 
     ui.sendSlot = h("div", { class: "rq-send" });
-    ui.request = h("section", { class: "rq-request", "aria-label": "Request" });
-    ui.answer = h("section", { class: "rq-answer", "aria-label": "Response" });
+    ui.request = h("section", { class: "rq-request", "aria-label": tr("Request") });
+    ui.answer = h("section", { class: "rq-answer", "aria-label": tr("Response") });
     const pane = h("div", { class: "rq-pane" },
       h("div", { class: "rq-title" }, path.length ? h("span", { class: "rq-path" }, path.join(" ")) : null, name,
-        button("Save", saveTab, { title: "Save (Ctrl+S)", "data-save": "" })),
+        button(tr("Save"), saveTab, { title: tr("Save (Ctrl+S)"), "data-save": "" })),
       h("div", { class: "rq-address" }, pick, h("div", { class: "rq-url" }, back, url), ui.sendSlot),
       h("div", { class: "rq-split" }, ui.request, splitter(), ui.answer));
     ui.pane.replaceWith(pane);
@@ -1001,7 +1002,7 @@ const ApiClient = (() => {
 
   function splitter() {
     const bar = h("div", {
-      class: "rq-splitter", role: "separator", tabindex: "0", "aria-label": "Size of the response",
+      class: "rq-splitter", role: "separator", tabindex: "0", "aria-label": tr("Size of the response"),
       onkeydown: (e) => {
         const step = { ArrowUp: -4, ArrowLeft: -4, ArrowDown: 4, ArrowRight: 4 }[e.key];
         if (step) { e.preventDefault(); resize(store.layout.size + step); }
@@ -1031,11 +1032,11 @@ const ApiClient = (() => {
     const drawRequestTabs = () => {
       const fresh = choices("rq-subtabs", [
         ["params", "Params", count(req.params) || count(req.path)],
-        ["auth", "Authorization"],
-        ["headers", "Headers", count(req.headers)],
+        ["auth", tr("Authorization")],
+        ["headers", tr("Headers"), count(req.headers)],
         ["body", "Body", req.body.mode !== "none" ? "•" : ""],
-        ["settings", "Settings"],
-        ["code", "Code"],
+        ["settings", tr("Settings")],
+        ["code", tr("Code")],
       ], shows, (id) => { tab.pane = id; changed(); drawRequestPane(tab); });
       if (tabs) tabs.replaceWith(fresh);
       tabs = fresh;
@@ -1046,17 +1047,17 @@ const ApiClient = (() => {
     if (shows === "params") {
       const paramsChanged = () => { C.writeParams(req); ui.showUrl(); onchange(); };
       content = [
-        req.path.length ? [h("div", { class: "rq-label" }, "In the path"),
-          table(req.path, { names: ["Name", "Value", "Description"], vars, onchange, fixed: true })] : null,
+        req.path.length ? [h("div", { class: "rq-label" }, tr("In the path")),
+          table(req.path, { names: [tr("Name"), tr("Value"), tr("Description")], vars, onchange, fixed: true })] : null,
         editableTable(tab, "params", () => req.params, (rows) => { req.params = rows; }, {
-          names: ["Name", "Value", "Description"], vars, onchange: paramsChanged,
-          lead: h("div", { class: "rq-label" }, "After the ? in the address"),
+          names: [tr("Name"), tr("Value"), tr("Description")], vars, onchange: paramsChanged,
+          lead: h("div", { class: "rq-label" }, tr("After the ? in the address")),
         }),
       ].flat();
     } else if (shows === "headers") {
       content = [editableTable(tab, "headers", () => req.headers, (rows) => { req.headers = rows; }, {
-        names: ["Name", "Value", "Description"], vars, onchange,
-        lead: h("span", { class: "rq-hint" }, "Host, User-Agent, Accept and the length of the body are added for you."),
+        names: [tr("Name"), tr("Value"), tr("Description")], vars, onchange,
+        lead: h("span", { class: "rq-hint" }, tr("Host, User-Agent, Accept and the length of the body are added for you.")),
       })];
     } else if (shows === "auth") {
       content = [authFields(req.auth, vars, (next) => { req.auth = next; onchange(); drawRequestPane(tab); }, onchange,
@@ -1069,7 +1070,7 @@ const ApiClient = (() => {
 
   const field = (label, control, note) => h("label", { class: "rq-field" }, h("span", {}, label), h("div", {}, control, note ? h("p", { class: "rq-hint" }, note) : null));
 
-  const AUTH_NAMES = { inherit: "Same as collection", none: "None", bearer: "Bearer token", basic: "Basic", apikey: "API key" };
+  const AUTH_NAMES = { inherit: tr("Same as collection"), none: tr("None"), bearer: "Bearer token", basic: "Basic", apikey: "API key" };
 
   function authFields(auth, vars, replace, onchange, parent) {
     const text = (name, label, type = "text") => {
@@ -1081,21 +1082,21 @@ const ApiClient = (() => {
       return field(label, input);
     };
     const kinds = Object.keys(AUTH_NAMES).filter((kind) => kind !== "inherit" || parent);
-    const rows = [field("Type", h("select", {
+    const rows = [field(tr("Type"), h("select", {
       class: "rq-input", value: auth.type, onchange: (e) => replace({ ...auth, type: e.target.value, place: auth.place || "header" }),
     }, kinds.map((kind) => h("option", { value: kind }, AUTH_NAMES[kind]))))];
     if (auth.type === "inherit") {
       const inherited = parent.auth && parent.auth.type !== "none";
       rows.push(h("p", { class: "rq-hint rq-field-note" }, !parent.name
-        ? "This request is not in a collection yet, so nothing is added."
-        : inherited ? `${AUTH_NAMES[parent.auth.type]}, from ${parent.name}.`
-        : `${parent.name} has no authorization. Set it for the whole collection with "Authorization and variables" in its menu.`));
+        ? tr("This request is not in a collection yet, so nothing is added.")
+        : inherited ? tr("{0}, from {1}.", AUTH_NAMES[parent.auth.type], parent.name)
+        : tr("{0} has no authorization. Set it for the whole collection with \"Authorization and variables\" in its menu.", parent.name)));
     } else if (auth.type === "bearer") rows.push(text("token", "Token"));
-    else if (auth.type === "basic") rows.push(text("user", "Username"), text("password", "Password", "password"));
+    else if (auth.type === "basic") rows.push(text("user", tr("Username")), text("password", tr("Password"), "password"));
     else if (auth.type === "apikey") {
-      rows.push(text("key", "Name"), text("value", "Value"), field("Add to", h("select", {
+      rows.push(text("key", tr("Name")), text("value", tr("Value")), field(tr("Add to"), h("select", {
         class: "rq-input", value: auth.place || "header", onchange: (e) => { auth.place = e.target.value; onchange(); },
-      }, h("option", { value: "header" }, "Headers"), h("option", { value: "query" }, "Address"))));
+      }, h("option", { value: "header" }, tr("Headers")), h("option", { value: "query" }, tr("Address")))));
     }
     return h("div", { class: "rq-fields" }, rows);
   }
@@ -1104,10 +1105,10 @@ const ApiClient = (() => {
     const body = tab.req.body;
     const redraw = () => { onchange(); drawRequestPane(tab); };
     const modes = choices("rq-switch", [
-      ["none", "None"], ["raw", "Raw"], ["form", "Form data"], ["fields", "URL encoded"], ["graphql", "GraphQL"], ["file", "File"],
+      ["none", tr("None")], ["raw", "Raw"], ["form", "Form data"], ["fields", "URL encoded"], ["graphql", "GraphQL"], ["file", tr("File")],
     ], body.mode, (id) => { body.mode = id; redraw(); });
     const tools = h("div", { class: "rq-pane-tools" }, modes);
-    const names = ["Name", "Value", "Description"];
+    const names = [tr("Name"), tr("Value"), tr("Description")];
     if (body.mode === "raw") {
       const editor = codeEditor(body.raw, body.lang, vars, "Body", (text) => { body.raw = text; onchange(); },
         body.lang === "json" ? '{\n  "name": "value"\n}' : "");
@@ -1116,12 +1117,12 @@ const ApiClient = (() => {
           type: "button", class: "rq-link",
           onclick: () => {
             const text = C.formatJson(body.raw);
-            if (text === null) toast("This is not valid JSON yet");
+            if (text === null) toast(tr("This is not valid JSON yet"));
             else editor.set(text);
           },
-        }, "Format") : null,
-        h("select", { "aria-label": "Kind of text", value: body.lang, onchange: (e) => { body.lang = e.target.value; redraw(); } },
-          Object.entries({ json: "JSON", text: "Text", xml: "XML", html: "HTML", javascript: "JavaScript" }).map(([id, label]) => h("option", { value: id }, label)))));
+        }, tr("Format")) : null,
+        h("select", { "aria-label": tr("Kind of text"), value: body.lang, onchange: (e) => { body.lang = e.target.value; redraw(); } },
+          Object.entries({ json: "JSON", text: tr("Text"), xml: "XML", html: "HTML", javascript: "JavaScript" }).map(([id, label]) => h("option", { value: id }, label)))));
       return [tools, editor];
     }
     if (body.mode === "form") return [tools, table(body.form, { names, vars, onchange, files: true })];
@@ -1129,10 +1130,10 @@ const ApiClient = (() => {
     if (body.mode === "graphql") {
       return [tools, h("div", { class: "rq-columns" },
         h("div", {}, h("div", { class: "rq-label" }, "Query"), codeEditor(body.query, "text", vars, "Query", (text) => { body.query = text; onchange(); })),
-        h("div", {}, h("div", { class: "rq-label" }, "Variables"), codeEditor(body.variables, "json", vars, "Variables", (text) => { body.variables = text; onchange(); })))];
+        h("div", {}, h("div", { class: "rq-label" }, tr("Variables")), codeEditor(body.variables, "json", vars, tr("Variables"), (text) => { body.variables = text; onchange(); })))];
     }
     if (body.mode === "file") return [tools, h("div", { class: "rq-file rq-file-body" }, fileField(body.file, (path) => { body.file = path; onchange(); }))];
-    return [tools, h("p", { class: "rq-hint" }, "This request has no body.")];
+    return [tools, h("p", { class: "rq-hint" }, tr("This request has no body."))];
   }
 
   function settingsPane(settings, onchange) {
@@ -1144,13 +1145,13 @@ const ApiClient = (() => {
       return el;
     };
     return h("div", { class: "rq-fields" },
-      field("Time limit", h("div", { class: "rq-unit" }, h("input", {
+      field(tr("Time limit"), h("div", { class: "rq-unit" }, h("input", {
         class: "rq-input", type: "number", min: "0", value: settings.timeout,
         oninput: (e) => { settings.timeout = Number(e.target.value) || 0; onchange(); },
-      }), "seconds"), "0 waits as long as it takes."),
-      field("Follow redirects", toggle("redirects", "Follow redirects")),
-      field("Check certificates", toggle("verify", "Check certificates"), "Turn this off only for a server of your own with a certificate that this computer does not trust."),
-      field("Cookies", button("Clear cookies", () => send({ do: "clear_cookies" })), "Cookies from responses are sent back until you close Zivar. They are separate from those of your tabs."));
+      }), tr("seconds")), tr("0 waits as long as it takes.")),
+      field(tr("Follow redirects"), toggle("redirects", tr("Follow redirects"))),
+      field(tr("Check certificates"), toggle("verify", tr("Check certificates")), tr("Turn this off only for a server of your own with a certificate that this computer does not trust.")),
+      field("Cookies", button(tr("Clear cookies"), () => send({ do: "clear_cookies" })), tr("Cookies from responses are sent back until you close Zivar. They are separate from those of your tabs.")));
   }
 
   function codeFor(lang, req, { vars, auth }) {
@@ -1158,7 +1159,7 @@ const ApiClient = (() => {
   }
 
   function copyCode(lang, req, where) {
-    try { copyText(codeFor(lang, req, where), "Copied"); } catch (err) { toast(err.message); }
+    try { copyText(codeFor(lang, req, where), tr("Copied")); } catch (err) { toast(err.message); }
   }
 
   function codePane(tab) {
@@ -1167,10 +1168,10 @@ const ApiClient = (() => {
     try { text = codeFor(lang, tab.req, context(tab)); } catch (err) { text = err.message; }
     return h("div", { class: "rq-editable" },
       h("div", { class: "rq-pane-tools" }, h("select", {
-        "aria-label": "Language", value: lang,
+        "aria-label": tr("Language"), value: lang,
         onchange: (e) => { store.layout.code = e.target.value; changed(); drawRequestPane(tab); },
       }, Object.entries(C.CODE).map(([id, [label]]) => h("option", { value: id }, label))),
-      h("div", { class: "rq-tools" }, iconButton("copy", "Copy", () => copyText(text)))),
+      h("div", { class: "rq-tools" }, iconButton("copy", tr("Copy"), () => copyText(text)))),
       h("pre", { class: "rq-sample", tabindex: "0" }, text));
   }
 
@@ -1184,20 +1185,20 @@ const ApiClient = (() => {
 
   function thingTitle(thing, hint) {
     const name = h("input", {
-      class: "rq-name", value: thing.name, "aria-label": "Name", spellcheck: false,
+      class: "rq-name", value: thing.name, "aria-label": tr("Name"), spellcheck: false,
       onchange: () => { thing.name = name.value.trim() || thing.name; name.value = thing.name; changed(); drawSide(); drawTabs(); },
     });
     return [h("div", { class: "rq-title" }, name), h("p", { class: "rq-hint" }, hint)];
   }
 
-  const VARIABLE_NAMES = ["Variable", "Value", "Description"];
+  const VARIABLE_NAMES = [tr("Variable"), tr("Value"), tr("Description")];
 
   function environmentPane(tab) {
     const env = subject(tab);
     const isUsed = env.id === store.environment;
     return [
-      ...thingTitle(env, "Write {{name}} in an address, header or body to use a value from here. Changes are saved as you type."),
-      h("div", {}, button(isUsed ? "In use" : "Use this environment", () => { store.environment = env.id; changed(); drawAll(); }, { class: "pill-btn" + (isUsed ? "" : " primary"), disabled: isUsed })),
+      ...thingTitle(env, tr("Write {{name}} in an address, header or body to use a value from here. Changes are saved as you type.")),
+      h("div", {}, button(isUsed ? tr("In use") : tr("Use this environment"), () => { store.environment = env.id; changed(); drawAll(); }, { class: "pill-btn" + (isUsed ? "" : " primary"), disabled: isUsed })),
       table(env.vars, { names: VARIABLE_NAMES, vars: C.variableMap(env.vars), onchange: changed }),
     ];
   }
@@ -1207,11 +1208,11 @@ const ApiClient = (() => {
     const env = environment();
     const vars = C.variableMap(collection.vars, env && env.vars);
     return [
-      ...thingTitle(collection, "Applies to every request in this collection. Changes are saved as you type."),
-      h("div", { class: "rq-heading" }, "Authorization"),
+      ...thingTitle(collection, tr("Applies to every request in this collection. Changes are saved as you type.")),
+      h("div", { class: "rq-heading" }, tr("Authorization")),
       authFields(collection.auth, vars, (next) => { collection.auth = next; changed(); drawPane(); }, changed, null),
-      h("div", { class: "rq-heading" }, "Variables"),
-      h("p", { class: "rq-hint" }, "The environment in use wins when it has a variable with the same name."),
+      h("div", { class: "rq-heading" }, tr("Variables")),
+      h("p", { class: "rq-hint" }, tr("The environment in use wins when it has a variable with the same name.")),
       table(collection.vars, { names: VARIABLE_NAMES, vars, onchange: changed }),
     ];
   }
@@ -1228,13 +1229,13 @@ const ApiClient = (() => {
     const w = live.get(tab.id) || { state: "idle" };
     const isSending = w.state === "sending";
     ui.sendSlot.replaceChildren(isSending
-      ? button("Cancel", () => cancelRequest(tab))
-      : button("Send", sendRequest, { class: "pill-btn primary", title: "Send (Ctrl+Enter)" }));
+      ? button(tr("Cancel"), () => cancelRequest(tab))
+      : button(tr("Send"), sendRequest, { class: "pill-btn primary", title: tr("Send (Ctrl+Enter)") }));
     ui.answer.classList.toggle("sending", isSending);
     if (CAN_FIND) { CSS.highlights.delete("rq-found"); CSS.highlights.delete("rq-found-now"); }
 
     const a = w.answer;
-    const placement = iconButton(store.layout.beside ? "below" : "beside", store.layout.beside ? "Put the response below" : "Put the response beside the request", () => {
+    const placement = iconButton(store.layout.beside ? "below" : "beside", store.layout.beside ? tr("Put the response below") : tr("Put the response beside the request"), () => {
       store.layout.beside = !store.layout.beside;
       changed();
       drawAll();
@@ -1242,10 +1243,10 @@ const ApiClient = (() => {
     placement.classList.add("rq-placement");
     if (isSending || !a || a.error) {
       ui.answer.replaceChildren(
-        h("div", { class: "rq-answer-bar" }, h("span", { class: "rq-heading" }, "Response"), h("div", { class: "rq-tools" }, placement)),
-        isSending ? h("div", { class: "rq-wait" }, "Waiting for the response ", h("span", { "data-clock": "" }, duration(performance.now() - w.startedAt)))
-        : a ? h("div", { class: "rq-failed", role: "alert" }, h("strong", {}, "No response"), h("p", {}, a.error))
-        : h("div", { class: "rq-wait" }, "Send the request to see the response here. ", h("kbd", {}, "Ctrl"), " ", h("kbd", {}, "Enter")));
+        h("div", { class: "rq-answer-bar" }, h("span", { class: "rq-heading" }, tr("Response")), h("div", { class: "rq-tools" }, placement)),
+        isSending ? h("div", { class: "rq-wait" }, tr("Waiting for the response "), h("span", { "data-clock": "" }, duration(performance.now() - w.startedAt)))
+        : a ? h("div", { class: "rq-failed", role: "alert" }, h("strong", {}, tr("No response")), h("p", {}, say(a.error)))
+        : h("div", { class: "rq-wait" }, tr("Send the request to see the response here. "), h("kbd", {}, "Ctrl"), " ", h("kbd", {}, "Enter")));
       return;
     }
 
@@ -1254,16 +1255,16 @@ const ApiClient = (() => {
     const type = (a.headers.find(([k]) => k === "content-type") || [])[1] || "";
     const size = formatBytes(a.size);
     const bar = h("div", { class: "rq-answer-bar" },
-      choices("rq-subtabs", [["body", "Body"], ["headers", "Headers", a.headers.length], cookies.length && ["cookies", "Cookies", cookies.length]], w.view, (id) => { w.view = id; drawAnswer(); }),
+      choices("rq-subtabs", [["body", "Body"], ["headers", tr("Headers"), a.headers.length], cookies.length && ["cookies", "Cookies", cookies.length]], w.view, (id) => { w.view = id; drawAnswer(); }),
       h("div", { class: "rq-status" },
-        h("span", { class: "rq-status-code " + kind }, `${a.status} ${a.statusText}`),
-        h("span", { title: `${duration(a.waitMs)} until the first byte, ${duration(a.totalMs - a.waitMs)} for the body` }, duration(a.totalMs)),
+        h("span", { class: "rq-status-code " + kind }, tr("{0} {1}", a.status, a.statusText)),
+        h("span", { title: tr("{0} until the first byte, {1} for the body", duration(a.waitMs), duration(a.totalMs - a.waitMs)) }, duration(a.totalMs)),
         h("span", {}, size),
         placement));
     const notes = [
-      a.brokeOff ? "The connection broke off, so this response is not complete: " + a.brokeOff : "",
-      a.cutOff ? "Zivar stopped reading after " + size + "." : "",
-      a.shownPart ? "Only the first 2 MB is shown. Save it as a file to get all of it." : "",
+      a.brokeOff ? tr("The connection broke off, so this response is not complete: ") + a.brokeOff : "",
+      a.cutOff ? tr("Zivar stopped reading after ") + size + "." : "",
+      a.shownPart ? tr("Only the first 2 MB is shown. Save it as a file to get all of it.") : "",
     ].filter(Boolean).map((text) => h("div", { class: "rq-note" }, text));
     ui.answer.replaceChildren(bar, ...notes, ...(w.view === "headers" && a.headers.length ? pairs(a.headers)
       : w.view === "cookies" && cookies.length ? pairs(cookies.map((c) => [c.name, c.value, c.details]))
@@ -1273,7 +1274,7 @@ const ApiClient = (() => {
   function pairs(rows) {
     return [h("div", { class: "rq-pairs" }, rows.map(([name, value, details]) =>
       h("div", {}, h("span", {}, name), h("span", {}, value, details ? h("small", {}, details) : null)))),
-    h("div", { class: "rq-pairs-foot" }, button("Copy all", () => copyText(rows.map(([k, v]) => k + ": " + v).join("\n"))))];
+    h("div", { class: "rq-pairs-foot" }, button(tr("Copy all"), () => copyText(rows.map(([k, v]) => k + ": " + v).join("\n"))))];
   }
 
   function fileNameFor(a, type) {
@@ -1289,13 +1290,13 @@ const ApiClient = (() => {
 
   function answerBody(tab, w, a, type) {
     const { body } = a;
-    const save = button("Save as file", () => send({ do: "save_body", tab: w.number, name: fileNameFor(a, type) }));
+    const save = button(tr("Save as file"), () => send({ do: "save_body", tab: w.number, name: fileNameFor(a, type) }));
     if (body.kind === "image") {
       return [h("div", { class: "rq-pane-tools" }, h("span", { class: "rq-hint" }, body.mime), save),
-        h("div", { class: "rq-picture" }, h("img", { src: `data:${body.mime};base64,${body.data}`, alt: "The picture in the response" }))];
+        h("div", { class: "rq-picture" }, h("img", { src: `data:${body.mime};base64,${body.data}`, alt: tr("The picture in the response") }))];
     }
-    if (body.kind === "binary") return [h("div", { class: "rq-wait" }, `This response is a file${type ? " of type " + type.split(";")[0] : ""}, not text. `, save)];
-    if (!body.text) return [h("div", { class: "rq-wait" }, "The response has no body.")];
+    if (body.kind === "binary") return [h("div", { class: "rq-wait" }, tr("This response is a file{0}, not text. ", type ? tr(" of type ") + type.split(";")[0] : ""), save)];
+    if (!body.text) return [h("div", { class: "rq-wait" }, tr("The response has no body."))];
 
     const text = body.text;
     const isHtml = /html/i.test(type) || /^\s*<!doctype html/i.test(text);
@@ -1311,21 +1312,21 @@ const ApiClient = (() => {
     const shown = () => (lines && shape === "pretty" && isJson ? lines.map((line) => line.map(([, part]) => part).join("")).join("\n") : text);
     const view = shape === "preview"
       // An empty sandbox: the page cannot run scripts, send forms or reach the app.
-      ? h("iframe", { class: "rq-preview", sandbox: "", srcdoc: text, title: "Preview of the response" })
+      ? h("iframe", { class: "rq-preview", sandbox: "", srcdoc: text, title: tr("Preview of the response") })
       : lines.length > MAX_LINES
         ? plainView(shown())
         : lineView(lines, shape === "pretty" && isJson, text.length < MAX_COLORED);
     const finder = shape === "preview" || !CAN_FIND ? null : findBox(view, w);
     const tools = h("div", { class: "rq-pane-tools" },
-      choices("rq-switch", [["pretty", "Pretty"], ["raw", "Raw"], isHtml && ["preview", "Preview"]], shape, (id) => { w.shape = id; drawAnswer(); }),
+      choices("rq-switch", [["pretty", tr("Pretty")], ["raw", "Raw"], isHtml && ["preview", tr("Preview")]], shape, (id) => { w.shape = id; drawAnswer(); }),
       h("div", { class: "rq-tools" }, finder,
-        shape === "preview" ? null : iconButton("wrap", "Wrap long lines", (e) => {
+        shape === "preview" ? null : iconButton("wrap", tr("Wrap long lines"), (e) => {
           store.layout.wrap = !store.layout.wrap;
           e.currentTarget.setAttribute("aria-pressed", String(store.layout.wrap));
           view.classList.toggle("wrap", store.layout.wrap);
           changed();
         }, { "aria-pressed": String(store.layout.wrap) }),
-        iconButton("copy", "Copy the response", () => copyText(shown())), save));
+        iconButton("copy", tr("Copy the response"), () => copyText(shown())), save));
     return [tools, view];
   }
 
@@ -1345,7 +1346,7 @@ const ApiClient = (() => {
       const el = h("div", { "data-n": i + 1 }, code);
       const last = line.length ? line[line.length - 1][1] : "";
       if (canFold && (last === "{" || last === "[")) {
-        const fold = h("button", { type: "button", class: "rq-fold open", tabindex: "-1", title: "Fold", "aria-label": "Fold", onclick: () => setFold(el, !el.classList.contains("folded")) }, glyph("open", 12));
+        const fold = h("button", { type: "button", class: "rq-fold open", tabindex: "-1", title: tr("Fold"), "aria-label": tr("Fold"), onclick: () => setFold(el, !el.classList.contains("folded")) }, glyph("open", 12));
         el.prepend(fold);
       }
       holder.append(el);
@@ -1379,7 +1380,7 @@ const ApiClient = (() => {
     const show = (scroll) => {
       CSS.highlights.set("rq-found", new Highlight(...found));
       CSS.highlights.set("rq-found-now", new Highlight(...(found[at] ? [found[at]] : [])));
-      count.textContent = !w.find ? "" : found.length ? `${at + 1} of ${found.length}${found.length === 1000 ? "+" : ""}` : "None";
+      count.textContent = !w.find ? "" : found.length ? tr("{0} of {1}{2}", at + 1, found.length, found.length === 1000 ? "+" : "") : tr("None");
       if (!scroll || !found[at]) return;
       const box = found[at].getBoundingClientRect();
       const frame = view.getBoundingClientRect();
@@ -1414,7 +1415,7 @@ const ApiClient = (() => {
       show(scroll);
     };
     const input = h("input", {
-      class: "rq-input", type: "search", placeholder: "Find in response", "aria-label": "Find in response", value: w.find, spellcheck: false,
+      class: "rq-input", type: "search", placeholder: tr("Find in response"), "aria-label": tr("Find in response"), value: w.find, spellcheck: false,
       oninput: () => { w.find = input.value; look(true); },
       onkeydown: (e) => {
         if (e.key !== "Enter" || e.ctrlKey || !found.length) return;
@@ -1450,7 +1451,7 @@ const ApiClient = (() => {
 
   function create() {
     ui = {
-      side: h("aside", { class: "rq-side", "aria-label": "Collections, environments and history" }),
+      side: h("aside", { class: "rq-side", "aria-label": tr("Collections, environments and history") }),
       bar: h("div", { class: "rq-bar" }),
       pane: h("div", { class: "rq-pane" }),
       undo: h("div", { class: "rq-undo", role: "status", hidden: true }),

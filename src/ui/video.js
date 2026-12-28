@@ -170,10 +170,10 @@
     };
     const get = make("button", bar);
     addIcon(get, "M12 4v11M7 11l5 5 5-5M5 20h14");
-    make("span", get, "Download video");
+    make("span", get, tr("Download video"));
     const close = make("button", bar);
     close.className = "close";
-    close.title = "Hide for this video";
+    close.title = tr("Hide for this video");
     close.setAttribute("aria-label", close.title);
     addIcon(close, "M4 4l16 16M20 4 4 20");
     // The player must not take a click on this as one on the video.

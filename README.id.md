@@ -48,6 +48,7 @@ Semua data berjalan lokal tanpa telemetri — bookmark, riwayat, sesi container,
 - **Grup Tab**: beri beberapa tab satu nama dan satu dari 8 warna yang mengisi seluruh tab, ciutkan atau buka grup dengan satu klik, dan seret tab masuk atau keluar grup, dan buka tab di dalamnya lewat tombol + milik grup. Klik kanan tab > Add to new group.
 - **Manajemen Tab**: klik tengah (scroll-click) untuk menutup tab, klik kanan tab (Pin, Mute, Sleep/Hibernasi untuk hemat RAM, Duplicate, Close Others, Pindah Workspace), dan buka ulang tab tertutup (`Ctrl+Shift+T`).
 - **Tools & Produktivitas**: tombol Tools yang menampilkan semua fitur beserta penjelasan singkat, sematkan fitur ke toolbar dengan 1 klik, Command Palette (`Ctrl+K`), Bookmarks Bar (`Ctrl+Shift+B`), Reader Mode, Force Dark Mode, Always-on-Top, QR Code Share offline, Screenshot Window, Page-to-Markdown Clipper, serta generator UUID v4 & NanoID.
+- **Bahasa Indonesia dan Inggris**: menu, halaman Zivar, pesan, dan halaman kesalahan mengikuti bahasa komputermu, atau pilih sendiri di Settings (Pengaturan) > Language. Bahasanya berganti saat itu juga dan tabmu tetap terbuka.
 
 **Multimedia & Audio Experience**
 - **Audio FX Studio Bawaan**: 6 preset DSP 1-klik (`Flat`, `Bass Boost`, `Cinema`, `Vocal`, `Lo-Fi`, `Night`), **Volume Booster 0–300%**, Live EQ 3-Band (`Bass`, `Mid`, `High`), dan limiter anti-clipping.
@@ -64,7 +65,8 @@ Semua data berjalan lokal tanpa telemetri — bookmark, riwayat, sesi container,
 
 **Privasi & Keamanan**
 - **AdShield**: pemblokir iklan domain & kosmetik bawaan lengkap dengan penghitung.
-- **Password Vault Lokal & Passkey**: penyimpanan kredensial terenkripsi AES-256-GCM (`vault.enc`) dengan autofill 1-klik, plus dukungan Passkey WebAuthn / FIDO2 (Native OS Windows Hello / Touch ID atau Software Authenticator ES256 lokal).
+- **Password Vault Lokal & Passkey**: penyimpanan kredensial terenkripsi AES-256-GCM (`vault.enc`), dengan kunci yang dibuat dari kata sandi utamamu lewat 600.000 putaran PBKDF2, yang menawarkan menyimpan login setelah kamu masuk dan mengisinya pada kunjungan berikutnya. Daftar login digambar di luar halaman, sehingga situs web tidak pernah melihatnya. Plus dukungan Passkey WebAuthn / FIDO2 (Native OS Windows Hello / Touch ID atau Software Authenticator ES256 lokal).
+- **Isi Formulir**: nama, alamat, telepon, dan data lain terisi setelah kamu memilihnya di bawah kolom. Situs web hanya mendapat data yang diminta formulirnya. Formulir Indonesia juga didukung, termasuk kelurahan, kecamatan, dan daftar kota yang baru dimuat belakangan. Datanya disimpan terenkripsi untuk akun Windows-mu, jadi untuk sementara hanya ada di Windows.
 - **Import Data Browser**: saat pertama dibuka, Zivar menawarkan impor bookmark & riwayat dari Google Chrome, lengkap dengan pilihan profil. Edge, Brave, dan Firefox ada di Settings. Password dipindahkan lewat file hasil ekspor Chrome (panel Passwords).
 - **Web push dan notifikasi**: menerima web push di Windows, juga dari layanan seperti OneSignal, dan bertanya dulu sebelum sebuah situs boleh mengirim. Pesan masuk selama Zivar berjalan. Server push-nya milik Mozilla; Pengaturan → Privasi bisa menggantinya.
 - **DNS dan proxy sendiri**: Zivar bisa memakai server DNS sendiri (Cloudflare, Google, Quad9, AdGuard, atau server mana pun yang mendukung DNS over HTTPS) dan proxy sendiri (HTTP dengan login opsional, atau SOCKS5) tanpa mengikuti Windows, termasuk untuk API client dan pembaruan. Atur di Settings > Network; berlaku setelah browser dibuka ulang. Bawaannya “Same as system”. Hanya di Windows.

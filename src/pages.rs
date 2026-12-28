@@ -3,12 +3,13 @@
 //! session work as on any website.
 
 /// The pages with the names of their tabs. `PANELS` in pages.js draws them.
-const PAGES: [(&str, &str); 12] = [
+const PAGES: [(&str, &str); 13] = [
     ("settings", "Settings"),
     ("bookmarks", "Bookmarks"),
     ("history", "History"),
     ("downloads", "Downloads"),
     ("passwords", "Passwords"),
+    ("forms", "Form details"),
     ("workspaces", "Workspaces"),
     ("containers", "Containers"),
     ("agents", "AI agents"),

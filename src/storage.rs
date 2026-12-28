@@ -130,6 +130,10 @@ fn default_toolbar_tools() -> Vec<String> {
     vec!["network".to_string()]
 }
 
+fn default_language() -> String {
+    "system".to_string()
+}
+
 fn default_startup() -> String {
     "home".to_string()
 }
@@ -189,6 +193,15 @@ pub struct AppSettings {
     /// The DNS server and the proxy. They count after a restart, see `connection::in_use`.
     #[serde(default)]
     pub connection: crate::connection::Connection,
+    /// Asks to save a login after the person signed in.
+    #[serde(default = "default_true")]
+    pub offer_passwords: bool,
+    /// Fills in a login as soon as its page opens. Otherwise it waits for a click on the field.
+    #[serde(default = "default_true")]
+    pub fill_passwords: bool,
+    /// Of Zivar's own texts: "en", "id", or "system" for the one of the computer.
+    #[serde(default = "default_language")]
+    pub language: String,
 }
 
 impl Default for AppSettings {
@@ -217,6 +230,9 @@ impl Default for AppSettings {
             agent_access: false,
             toolbar_tools: default_toolbar_tools(),
             connection: Default::default(),
+            offer_passwords: true,
+            fill_passwords: true,
+            language: default_language(),
         }
     }
 }
@@ -327,6 +343,12 @@ pub struct PersistedData {
     /// Whether the question about importing from Chrome was answered.
     #[serde(default)]
     pub import_offered: bool,
+    /// Details that Zivar fills in on forms. Encrypted in the file.
+    #[serde(default, with = "crate::fill::stored")]
+    pub profiles: Vec<crate::fill::Profile>,
+    /// Hosts whose logins are not to be saved.
+    #[serde(default)]
+    pub never_save: Vec<String>,
 }
 
 impl Default for PersistedData {
@@ -344,6 +366,8 @@ impl Default for PersistedData {
             mock_rules: Vec::new(),
             passkeys: Vec::new(),
             import_offered: false,
+            profiles: Vec::new(),
+            never_save: Vec::new(),
         }
     }
 }
@@ -694,6 +718,23 @@ mod tests {
         assert!(!data.settings.agent_access);
         assert_eq!(data.settings.toolbar_tools, ["network"]);
         assert!(data.session.is_empty() && data.downloads.is_empty());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn form_details_are_never_readable_in_the_file() {
+        let details = r#"{"profiles":[{"id":1,"values":{"name":"Budi Santoso"}}]}"#;
+        // This is how builds before 1.1 wrote them.
+        let data: PersistedData = serde_json::from_str(details).unwrap();
+        assert_eq!(data.profiles[0].values["name"], "Budi Santoso");
+        let saved = serde_json::to_string(&data).unwrap();
+        assert!(!saved.contains("Budi"));
+        let again: PersistedData = serde_json::from_str(&saved).unwrap();
+        assert_eq!(again.profiles, data.profiles);
+        // Another account cannot read them. Everything else still loads.
+        let foreign = r#"{"profiles":"AAAA","neverSave":["a.id"]}"#;
+        let data: PersistedData = serde_json::from_str(foreign).unwrap();
+        assert!(data.profiles.is_empty() && data.never_save == ["a.id"]);
     }
 
     #[test]

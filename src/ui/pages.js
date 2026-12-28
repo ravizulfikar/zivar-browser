@@ -100,7 +100,7 @@ function sureButton(paths, label, sure, onYes) {
   const box = h("span.sure");
   const rest = () => box.replaceChildren(paths ? iconButton(paths, label, ask) : button(label, ask));
   const ask = () => {
-    const cancel = button("Cancel", rest);
+    const cancel = button(tr("Cancel"), rest);
     box.replaceChildren(cancel, button(sure, onYes, "danger"));
     cancel.focus();
   };
@@ -128,6 +128,7 @@ const PAGE_ICONS = {
   copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5.5A1.5 1.5 0 0 0 14.5 4h-9A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16H8"/>',
   folder: '<path d="M3 7.5A1.5 1.5 0 0 1 4.5 6H9l2 2.5h8.5A1.5 1.5 0 0 1 21 10v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18z"/>',
   file: '<path d="M6 3h8l5 5v13H6zM14 3v5h5"/>',
+  person: '<circle cx="12" cy="8" r="4"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/>',
   key: '<circle cx="8" cy="15" r="4"/><path d="m11 12 8.5-8.5M16 7l3 3"/>',
   check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
@@ -140,7 +141,8 @@ const PAGE_ICONS = {
   link: '<path d="M10 14a4 4 0 0 0 5.7 0l3.1-3.1a4 4 0 0 0-5.7-5.7L12 6.3M14 10a4 4 0 0 0-5.7 0l-3.1 3.1a4 4 0 0 0 5.7 5.7l1.1-1.1"/>',
 };
 
-const plural = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
+// "3 tabs". Indonesian words stay the same for any number.
+const plural = (n, one) => `${n.toLocaleString(LOCALE)} ${one}${n === 1 || LOCALE === "id" ? "" : /ch$/.test(one) ? "es" : "s"}`;
 
 function hostOf(url) {
   try { return new URL(url).host.replace(/^www\./, ""); } catch (_) { return ""; }
@@ -165,64 +167,67 @@ const PANELS = {};
 
 // ---- Settings ----
 PANELS.settings = {
-  title: "Settings",
+  title: tr("Settings"),
   icon: PAGE_ICONS.settings,
-  search: "Search settings",
+  search: tr("Search settings"),
   uses: (s) => [s.settings, s.connectionWaits],
   live(s) {
     const note = document.getElementById("set-blocked");
-    if (note) note.textContent = s.blockedCount ? `Stops them before they load, which also saves memory. ${s.blockedCount.toLocaleString()} blocked since Zivar started.` : "Stops them before they load, which also saves memory";
+    if (note) note.textContent = s.blockedCount ? tr("Stops them before they load, which also saves memory. {0} blocked since Zivar started.", s.blockedCount.toLocaleString(LOCALE)) : tr("Stops them before they load, which also saves memory");
   },
   render(body) {
     const s = appState.settings;
     const send = (type) => () => sendIpc({ type });
 
-    const home = field("https://www.google.com/", { value: s.homeUrl || "", "aria-label": "Home page", onEnter: () => saveHome() });
+    const home = field("https://www.google.com/", { value: s.homeUrl || "", "aria-label": tr("Home page"), onEnter: () => saveHome() });
     const saveHome = () => sendIpc({ type: "set_home_url", url: home.value.trim() });
-    const pushServer = field("wss://push.services.mozilla.com/", { value: s.pushServer || "", "aria-label": "Push server", onEnter: () => savePushServer() });
+    const pushServer = field("wss://push.services.mozilla.com/", { value: s.pushServer || "", "aria-label": tr("Push server"), onEnter: () => savePushServer() });
     const savePushServer = () => sendIpc({ type: "set_push_server", url: pushServer.value.trim() });
-    const agent = field("Default", { value: s.userAgent || "", "aria-label": "User agent", onEnter: () => saveAgent() });
+    const agent = field(tr("Default"), { value: s.userAgent || "", "aria-label": tr("User agent"), onEnter: () => saveAgent() });
     const saveAgent = () => sendIpc({ type: "set_user_agent", userAgent: agent.value.trim() });
 
-    const adblock = row("Block ads and trackers", " ", toggle("Block ads and trackers", s.adblockEnabled, send("toggle_adblock")));
+    const adblock = row(tr("Block ads and trackers"), " ", toggle(tr("Block ads and trackers"), s.adblockEnabled, send("toggle_adblock")));
     adblock.querySelector(".list-sub").id = "set-blocked";
 
-    const sites = h("div.set-row.stack", { id: "notif-sites", hidden: true }, rowText("Websites that asked", null));
+    const sites = h("div.set-row.stack", { id: "notif-sites", hidden: true }, rowText(tr("Websites that asked"), null));
 
     const importButtons = [["chrome", "Chrome"], ["edge", "Edge"], ["brave", "Brave"], ["firefox", "Firefox"]].map(([browser, name]) =>
       button(name, () => sendIpc({ type: browser === "firefox" ? "import_browser_data" : "offer_import", browser })));
 
+    const language = choice(tr("Language"), [["system", tr("Same as system")], ["en", "English"], ["id", "Bahasa Indonesia"]], s.language, (picked) => sendIpc({ type: "set_language", language: picked }));
+
     body.append(
-      group("Appearance", null,
-        row("Theme", "Colors of the browser window",
-          segmented("Theme", [["dark", "Dark"], ["light", "Light"], ["midnight", "Midnight"], ["rose", "Rose"]], s.theme, (theme) => sendIpc({ type: "set_theme", theme }))),
-        row("Dark websites", "Gives bright websites dark colors", toggle("Dark websites", s.forceDarkMode, send("toggle_force_dark"))),
-        row("Vertical tabs", "Shows tabs in a column at the left", toggle("Vertical tabs", s.sidebarMode, send("toggle_sidebar"))),
-        row("Bookmarks bar", "Shows bookmarks under the address bar (Ctrl+Shift+B)", toggle("Bookmarks bar", s.showBookmarksBar, send("toggle_bookmarks_bar")))),
-      group("Search and start", null,
-        row("Search engine", "Shortcuts also work: !yt, !gh, !w and !g before your search",
-          choice("Search engine", [["duckduckgo", "DuckDuckGo"], ["google", "Google"], ["brave", "Brave Search"], ["bing", "Bing"]], s.searchEngine || "duckduckgo", (engine) => sendIpc({ type: "set_search_engine", engine }))),
-        row("On startup", "Restored tabs load only when you open them",
-          choice("On startup", [["home", "Open the home page"], ["restore", "Continue where you left off"]], s.startup, (mode) => sendIpc({ type: "set_startup", mode }))),
-        row("Home page", "Leave empty for Google", home, button("Save", saveHome))),
-      group("Privacy", null,
+      group(tr("Appearance"), null,
+        row(tr("Language"), tr("For Zivar's own menus and pages. Your tabs stay open."), language),
+        row(tr("Theme"), tr("Colors of the browser window"),
+          segmented(tr("Theme"), [["dark", tr("Dark")], ["light", tr("Light")], ["midnight", tr("Midnight")], ["rose", tr("Rose")]], s.theme, (theme) => sendIpc({ type: "set_theme", theme }))),
+        row(tr("Dark websites"), tr("Gives bright websites dark colors"), toggle(tr("Dark websites"), s.forceDarkMode, send("toggle_force_dark"))),
+        row(tr("Vertical tabs"), tr("Shows tabs in a column at the left"), toggle(tr("Vertical tabs"), s.sidebarMode, send("toggle_sidebar"))),
+        row(tr("Bookmarks bar"), tr("Shows bookmarks under the address bar (Ctrl+Shift+B)"), toggle(tr("Bookmarks bar"), s.showBookmarksBar, send("toggle_bookmarks_bar")))),
+      group(tr("Search and start"), null,
+        row(tr("Search engine"), tr("Shortcuts also work: !yt, !gh, !w and !g before your search"),
+          choice(tr("Search engine"), [["duckduckgo", "DuckDuckGo"], ["google", "Google"], ["brave", "Brave Search"], ["bing", "Bing"]], s.searchEngine || "duckduckgo", (engine) => sendIpc({ type: "set_search_engine", engine }))),
+        row(tr("On startup"), tr("Restored tabs load only when you open them"),
+          choice(tr("On startup"), [["home", tr("Open the home page")], ["restore", tr("Continue where you left off")]], s.startup, (mode) => sendIpc({ type: "set_startup", mode }))),
+        row(tr("Home page"), tr("Leave empty for Google"), home, button(tr("Save"), saveHome))),
+      group(tr("Privacy"), null,
         adblock,
-        row("Block pop-ups", "Blocks windows that open without a click", toggle("Block pop-ups", s.blockPopups, send("toggle_popup_blocker"))),
-        row("Notifications", "Websites ask first. Their messages arrive while Zivar is running.", toggle("Notifications", s.notificationsEnabled !== false, send("toggle_notifications"))),
+        row(tr("Block pop-ups"), tr("Blocks windows that open without a click"), toggle(tr("Block pop-ups"), s.blockPopups, send("toggle_popup_blocker"))),
+        row(tr("Notifications"), tr("Websites ask first. Their messages arrive while Zivar is running."), toggle(tr("Notifications"), s.notificationsEnabled !== false, send("toggle_notifications"))),
         sites,
-        row("Push server", "Brings messages from websites. Leave empty for Mozilla's server. Must start with wss:// and is used after a restart.", pushServer, button("Save", savePushServer)),
-        row("Clear browsing data", `Removes history, cookies and cache, and signs you out of websites in the workspace “${appState.activeWorkspace}”. Other workspaces and containers stay signed in.`,
-          sureButton(null, "Clear data", "Clear and sign out", send("clear_browsing_data")))),
+        row(tr("Push server"), tr("Brings messages from websites. Leave empty for Mozilla's server. Must start with wss:// and is used after a restart."), pushServer, button(tr("Save"), savePushServer)),
+        row(tr("Clear browsing data"), tr("Removes history, cookies and cache, and signs you out of websites in the workspace “{0}”. Other workspaces and containers stay signed in.", appState.activeWorkspace),
+          sureButton(null, tr("Clear data"), tr("Clear and sign out"), send("clear_browsing_data")))),
       connectionSettings(),
       downloadSettings(),
       downloadTimes(),
-      group("Performance", null,
-        row("Save memory", "Pauses hidden tabs and puts idle ones to sleep after 3 minutes", toggle("Save memory", s.ecoRamMode !== false, send("toggle_eco_ram_mode")))),
-      group("Import", null,
-        row("Bookmarks and history", "Copies them from another browser on this computer", ...importButtons),
-        row("Passwords", "Reads the file that Chrome makes when you export passwords", button("Open Passwords", () => openPanel("passwords")))),
-      group("Advanced", null,
-        row("User agent", "The name that new tabs give to websites. Leave empty for the default.", agent, button("Save", saveAgent))),
+      group(tr("Performance"), null,
+        row(tr("Save memory"), tr("Pauses hidden tabs and puts idle ones to sleep after 3 minutes"), toggle(tr("Save memory"), s.ecoRamMode !== false, send("toggle_eco_ram_mode")))),
+      group(tr("Import"), null,
+        row(tr("Bookmarks and history"), tr("Copies them from another browser on this computer"), ...importButtons),
+        row(tr("Passwords"), tr("Reads the file that Chrome makes when you export passwords"), button(tr("Open Passwords"), () => openPanel("passwords")))),
+      group(tr("Advanced"), null,
+        row(tr("User agent"), tr("The name that new tabs give to websites. Leave empty for the default."), agent, button(tr("Save"), saveAgent))),
     );
     PANELS.settings.live(appState);
     notifySites.forEach((list, jar) => window.onNotificationSites(jar, list));
@@ -239,29 +244,29 @@ function downloadSettings() {
   const d = s.downloads;
   const pick = (label, name, values, text = String) => choice(label, [...new Set([...values, d[name]])].sort((a, b) => a - b).map((n) => [n, text(n)]), d[name], (value) => saveDownloadSettings({ [name]: Number(value) }));
   const flip = (label, name) => toggle(label, d[name], () => saveDownloadSettings({ [name]: !d[name] }));
-  const types = textBox("File types", { keep: "download-types", value: d.types.join(" "), rows: 3 });
-  const sites = field("example.com, files.example.org", { keep: "download-sites", value: d.skippedSites.join(", "), "aria-label": "Websites to leave out", onEnter: () => saveSites() });
+  const types = textBox(tr("File types"), { keep: "download-types", value: d.types.join(" "), rows: 3 });
+  const sites = field("example.com, files.example.org", { keep: "download-sites", value: d.skippedSites.join(", "), "aria-label": tr("Websites to leave out"), onEnter: () => saveSites() });
   const saveSites = () => { forgetTyped("download-sites"); saveDownloadSettings({ skippedSites: [sites.value] }); };
   const saveTypes = () => { forgetTyped("download-types"); saveDownloadSettings({ types: [types.value] }); };
   const takesOver = appState.downloadCapture;
-  return group("Downloads", null,
-    row("Download folder", s.downloadDir || "Your system's Downloads folder",
-      s.downloadDir && button("Reset", () => sendIpc({ type: "reset_download_dir" })),
-      button("Change", () => sendIpc({ type: "pick_download_dir" }))),
-    row("Sort into folders", "Puts videos, music, images, documents, archives and programs into folders of their own", flip("Sort into folders", "kindFolders")),
-    row("Connections for each file", "More can be faster. Some websites allow only a few.", pick("Connections for each file", "connections", [1, 2, 4, 6, 8, 12, 16])),
-    row("Files at the same time", "The others wait in the queue", pick("Files at the same time", "atOnce", [1, 2, 3, 4, 5, 6, 8, 10])),
-    row("Speed limit", "For all downloads together", pick("Speed limit", "speedLimit", SPEED_LIMITS, (kb) => kb ? formatBytes(kb * 1024).replace(".0 ", " ") + "/s" : "No limit")),
-    row("Tell me when a download is over", "Shows a notification while Zivar is in the background", flip("Tell me when a download is over", "notify")),
-    row("Download button on videos", "Shows a button on the videos of a page. Tabs that you open from now on follow this.", flip("Download button on videos", "videoButton")),
-    takesOver && row("Fast downloads from websites", "Takes over the file types below, so they use several connections and can be paused", flip("Fast downloads from websites", "capture")),
-    takesOver && d.capture && row("Ask before each download", "Shows the name, the size and the website first", flip("Ask before each download", "ask")),
-    takesOver && d.capture && stack("File types", "Other files download in the usual way. A star stands for the rest of a name, as in R0*.", types, line(button("Save", saveTypes))),
-    takesOver && d.capture && row("Websites to leave out", "Their files always download in the usual way", sites, button("Save", saveSites)));
+  return group(tr("Downloads"), null,
+    row(tr("Download folder"), s.downloadDir || tr("Your system's Downloads folder"),
+      s.downloadDir && button(tr("Reset"), () => sendIpc({ type: "reset_download_dir" })),
+      button(tr("Change"), () => sendIpc({ type: "pick_download_dir" }))),
+    row(tr("Sort into folders"), tr("Puts videos, music, images, documents, archives and programs into folders of their own"), flip(tr("Sort into folders"), "kindFolders")),
+    row(tr("Connections for each file"), tr("More can be faster. Some websites allow only a few."), pick(tr("Connections for each file"), "connections", [1, 2, 4, 6, 8, 12, 16])),
+    row(tr("Files at the same time"), tr("The others wait in the queue"), pick(tr("Files at the same time"), "atOnce", [1, 2, 3, 4, 5, 6, 8, 10])),
+    row(tr("Speed limit"), tr("For all downloads together"), pick(tr("Speed limit"), "speedLimit", SPEED_LIMITS, (kb) => kb ? formatBytes(kb * 1024).replace(".0 ", " ") + "/s" : tr("No limit"))),
+    row(tr("Tell me when a download is over"), tr("Shows a notification while Zivar is in the background"), flip(tr("Tell me when a download is over"), "notify")),
+    row(tr("Download button on videos"), tr("Shows a button on the videos of a page. Tabs that you open from now on follow this."), flip(tr("Download button on videos"), "videoButton")),
+    takesOver && row(tr("Fast downloads from websites"), tr("Takes over the file types below, so they use several connections and can be paused"), flip(tr("Fast downloads from websites"), "capture")),
+    takesOver && d.capture && row(tr("Ask before each download"), tr("Shows the name, the size and the website first"), flip(tr("Ask before each download"), "ask")),
+    takesOver && d.capture && stack(tr("File types"), tr("Other files download in the usual way. A star stands for the rest of a name, as in R0*."), types, line(button(tr("Save"), saveTypes))),
+    takesOver && d.capture && row(tr("Websites to leave out"), tr("Their files always download in the usual way"), sites, button(tr("Save"), saveSites)));
 }
 
-const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const NETWORK_KINDS = { wifi: "Wi-Fi", mobile: "Mobile network", ethernet: "Cable", other: "Another kind" };
+const DAYS = [tr("Sun"), tr("Mon"), tr("Tue"), tr("Wed"), tr("Thu"), tr("Fri"), tr("Sat")];
+const NETWORK_KINDS = { wifi: "Wi-Fi", mobile: tr("Mobile network"), ethernet: tr("Cable"), other: tr("Another kind") };
 // The networks of this computer, once Zivar has looked.
 let networkList = null;
 
@@ -281,7 +286,7 @@ function downloadTimes() {
     box.onkeydown = (e) => { if (e.key === "Enter") box.blur(); };
     return box;
   };
-  const days = h("div.day-picks", { role: "group", "aria-label": "Days" }, DAYS.map((name, day) => {
+  const days = h("div.day-picks", { role: "group", "aria-label": tr("Days") }, DAYS.map((name, day) => {
     const isOn = d.schedule.days.includes(day);
     return h("button.pill-btn", { "aria-pressed": String(isOn), disabled: isOn && d.schedule.days.length === 1, onclick: () => saveSchedule({ days: isOn ? d.schedule.days.filter((other) => other !== day) : [...d.schedule.days, day] }) }, name);
   }));
@@ -289,20 +294,20 @@ function downloadTimes() {
   // These need what only Windows offers so far.
   const onWindows = appState.downloadCapture;
   if (appState.networksSupported && d.allNetworks && !networkList) sendIpc({ type: "list_networks" });
-  return group("When and how downloads run", null,
-    row("Schedule", "Downloads run only at the times that you choose. The others wait in the queue.", toggle("Schedule", d.schedule.on, () => saveSchedule({ on: !d.schedule.on }))),
+  return group(tr("When and how downloads run"), null,
+    row(tr("Schedule"), tr("Downloads run only at the times that you choose. The others wait in the queue."), toggle(tr("Schedule"), d.schedule.on, () => saveSchedule({ on: !d.schedule.on }))),
     d.schedule.on && stack(null, null,
-      line("From", time("from", "From"), "to", time("to", "To"), h("span.list-sub", null, isNextDay ? "on the next day" : "")),
+      line(tr("From"), time("from", tr("From")), tr("to"), time("to", tr("To")), h("span.list-sub", null, isNextDay ? tr("on the next day") : "")),
       days),
-    onWindows && row("Go on after the window is closed", "Zivar then stays beside the clock until all downloads are over", flip("Go on after the window is closed", "keepGoing")),
-    onWindows && row("Offer to download copied links", "Asks when you copy a link to a file of the types above or to a YouTube video, in any program", flip("Offer to download copied links", "clipboard")),
-    appState.networksSupported && row("Use all networks", "Gets one file through several networks at once, such as cable and Wi-Fi. It helps when each has its own internet, and goes around a VPN.", flip("Use all networks", "allNetworks")),
+    onWindows && row(tr("Go on after the window is closed"), tr("Zivar then stays beside the clock until all downloads are over"), flip(tr("Go on after the window is closed"), "keepGoing")),
+    onWindows && row(tr("Offer to download copied links"), tr("Asks when you copy a link to a file of the types above or to a YouTube video, in any program"), flip(tr("Offer to download copied links"), "clipboard")),
+    appState.networksSupported && row(tr("Use all networks"), tr("Gets one file through several networks at once, such as cable and Wi-Fi. It helps when each has its own internet, and goes around a VPN."), flip(tr("Use all networks"), "allNetworks")),
     appState.networksSupported && d.allNetworks && networkPicks(d));
 }
 
 function networkPicks(d) {
-  if (!networkList) return stack(null, null, h("p.set-note", null, "Looking for networks…"));
-  if (!networkList.length) return stack(null, null, h("p.set-note", null, "This computer has no network now."));
+  if (!networkList) return stack(null, null, h("p.set-note", null, tr("Looking for networks…")));
+  if (!networkList.length) return stack(null, null, h("p.set-note", null, tr("This computer has no network now.")));
   const isUsed = (network) => d.networks.length ? d.networks.includes(network.name) : !network.isVirtual;
   const used = networkList.filter(isUsed);
   const boxes = networkList.map((network) => {
@@ -311,9 +316,9 @@ function networkPicks(d) {
       const names = networkList.filter((other) => other === network ? box.checked : isUsed(other)).map((other) => other.name);
       saveDownloadSettings({ networks: names });
     };
-    return h("label.check-row", null, box, h("span", null, network.name), h("span", null, network.isVirtual ? "Made by a program" : NETWORK_KINDS[network.kind]));
+    return h("label.check-row", null, box, h("span", null, network.name), h("span", null, network.isVirtual ? tr("Made by a program") : NETWORK_KINDS[network.kind]));
   });
-  return stack(null, null, h("div.check-list", null, ...boxes), used.length < 2 && h("p.set-note", null, "With one network, downloads run as usual."));
+  return stack(null, null, h("div.check-list", null, ...boxes), used.length < 2 && h("p.set-note", null, tr("With one network, downloads run as usual.")));
 }
 
 // The DNS services that Zivar offers, by the addresses that src/connection.rs knows them by.
@@ -329,7 +334,7 @@ const connectionDraft = { ownDns: false, ownProxy: false };
 
 function connectionSettings() {
   if (!appState.connectionSupported) {
-    return group("Network", null, row("DNS and proxy", "Zivar uses those of your system. Choosing others works only on Windows for now."));
+    return group(tr("Network"), null, row(tr("DNS and proxy"), tr("Zivar uses those of your system. Choosing others works only on Windows for now.")));
   }
   const { dns, proxy, proxyServer } = appState.settings.connection;
   const draft = connectionDraft;
@@ -337,23 +342,23 @@ function connectionSettings() {
 
   const isListed = !dns || DNS_SERVICES.some(([server]) => server === dns);
   const ownDns = draft.ownDns || !isListed;
-  const server = field("1.1.1.1 or https://dns.example.com/dns-query", { id: "dns-server", keep: "dns-server", value: isListed ? "" : dns, "aria-label": "DNS server", onEnter: () => saveDns() });
-  const saveServer = button("Save", () => saveDns(), "primary", { id: "dns-save" });
+  const server = field(tr("1.1.1.1 or https://dns.example.com/dns-query"), { id: "dns-server", keep: "dns-server", value: isListed ? "" : dns, "aria-label": tr("DNS server"), onEnter: () => saveDns() });
+  const saveServer = button(tr("Save"), () => saveDns(), "primary", { id: "dns-save" });
   const saveDns = () => {
     if (!server.value.trim()) return server.focus();
     // Zivar first asks the server something, which can take a few seconds.
     saveServer.disabled = true;
-    saveServer.textContent = "Checking…";
+    saveServer.textContent = tr("Checking…");
     showConnectionProblem("dns", "");
     sendIpc({ type: "set_dns", server: server.value });
   };
 
   const ownProxy = draft.ownProxy || proxy === "server";
-  const kind = choice("Kind of proxy", [["http", "HTTP"], ["socks5", "SOCKS5"]], proxyServer.kind, () => syncKind());
-  const address = field("proxy.example.com:8080", { id: "proxy-address", keep: "proxy-address", value: proxyServer.address, "aria-label": "Address and port of the proxy", onEnter: () => saveProxy() });
-  const username = field("Username, if it needs one", { keep: "proxy-username", value: proxyServer.username, onEnter: () => saveProxy() });
-  const password = field(proxyServer.password ? "Password (saved)" : "Password", { type: "password", "aria-label": "Password for the proxy", onEnter: () => saveProxy() });
-  const bypass = field("Websites without the proxy, such as *.example.com or 192.168.0.0/16", { keep: "proxy-bypass", value: proxyServer.bypass.replaceAll(";", ", "), "aria-label": "Websites without the proxy", onEnter: () => saveProxy() });
+  const kind = choice(tr("Kind of proxy"), [["http", "HTTP"], ["socks5", "SOCKS5"]], proxyServer.kind, () => syncKind());
+  const address = field("proxy.example.com:8080", { id: "proxy-address", keep: "proxy-address", value: proxyServer.address, "aria-label": tr("Address and port of the proxy"), onEnter: () => saveProxy() });
+  const username = field(tr("Username, if it needs one"), { keep: "proxy-username", value: proxyServer.username, onEnter: () => saveProxy() });
+  const password = field(proxyServer.password ? tr("Password (saved)") : tr("Password"), { type: "password", "aria-label": tr("Password for the proxy"), onEnter: () => saveProxy() });
+  const bypass = field(tr("Websites without the proxy, such as *.example.com or 192.168.0.0/16"), { keep: "proxy-bypass", value: proxyServer.bypass.replaceAll(";", ", "), "aria-label": tr("Websites without the proxy"), onEnter: () => saveProxy() });
   const login = line(username, password);
   kind.dataset.keep = "proxy-kind";
   kind.addEventListener("input", () => syncKind());
@@ -370,38 +375,38 @@ function connectionSettings() {
     });
   };
 
-  return group("Network", "Only for Zivar. Other programs on this computer keep their own.",
+  return group(tr("Network"), tr("Only for Zivar. Other programs on this computer keep their own."),
     ...[
       appState.connectionWaits && h("div.set-row.set-waits", { role: "status" },
-        rowText("Restart Zivar to use the new network settings", "Your tabs open again, except incognito tabs."),
-        h("div.set-controls", null, button("Restart browser", () => sendIpc({ type: "restart" }), "primary"))),
-      row("DNS server", dns
-        ? "Finds the addresses of websites. Lookups are encrypted and never go to the DNS server of Windows."
-        : "Finds the addresses of websites. Zivar now asks the DNS server of Windows.",
-        choice("DNS server", [["", "Same as system"], ...DNS_SERVICES, ["own", "Another server"]], ownDns ? "own" : dns, (picked) => {
+        rowText(tr("Restart Zivar to use the new network settings"), tr("Your tabs open again, except incognito tabs.")),
+        h("div.set-controls", null, button(tr("Restart browser"), () => sendIpc({ type: "restart" }), "primary"))),
+      row(tr("DNS server"), dns
+        ? tr("Finds the addresses of websites. Lookups are encrypted and never go to the DNS server of Windows.")
+        : tr("Finds the addresses of websites. Zivar now asks the DNS server of Windows."),
+        choice(tr("DNS server"), [["", tr("Same as system")], ...DNS_SERVICES, ["own", tr("Another server")]], ownDns ? "own" : dns, (picked) => {
           draft.ownDns = picked === "own";
           if (draft.ownDns) focusNext = "dns-server";
           else sendIpc({ type: "set_dns", server: picked });
           renderDrawer();
         })),
-      ownDns && stack("Your DNS server", "It has to support DNS over HTTPS. Zivar tries it before it saves.",
+      ownDns && stack(tr("Your DNS server"), tr("It has to support DNS over HTTPS. Zivar tries it before it saves."),
         line(server, saveServer),
         problem("dns")),
-      row("Proxy", {
-        system: "Passes your connections on. Zivar now uses the proxy of Windows, if there is one.",
-        direct: "Zivar connects directly, also when Windows has a proxy.",
-        server: "All websites go through your proxy, which also finds their addresses. Voice and video calls can still connect directly.",
+      row(tr("Proxy"), {
+        system: tr("Passes your connections on. Zivar now uses the proxy of Windows, if there is one."),
+        direct: tr("Zivar connects directly, also when Windows has a proxy."),
+        server: tr("All websites go through your proxy, which also finds their addresses. Voice and video calls can still connect directly."),
       }[proxy],
-        choice("Proxy", [["system", "Same as system"], ["direct", "No proxy"], ["server", "Own proxy"]], ownProxy ? "server" : proxy, (mode) => {
+        choice(tr("Proxy"), [["system", tr("Same as system")], ["direct", tr("No proxy")], ["server", tr("Own proxy")]], ownProxy ? "server" : proxy, (mode) => {
           draft.ownProxy = mode === "server";
           if (draft.ownProxy && !proxyServer.address) focusNext = "proxy-address";
           sendIpc({ type: "set_proxy_mode", mode });
           renderDrawer();
         })),
-      ownProxy && stack("Your proxy", null,
+      ownProxy && stack(tr("Your proxy"), null,
         line(kind, address),
         login,
-        line(bypass, button("Save", saveProxy, "primary")),
+        line(bypass, button(tr("Save"), saveProxy, "primary")),
         problem("proxy")),
     ].filter(Boolean));
 }
@@ -417,9 +422,9 @@ window.onConnectionSaved = function (part, error) {
     const save = document.getElementById(part + "-save");
     if (save) {
       save.disabled = false;
-      save.textContent = "Save";
+      save.textContent = tr("Save");
     }
-    showConnectionProblem(part, error);
+    showConnectionProblem(part, say(error));
     return;
   }
   // The settings now have the values, in the form that Zivar gave them.
@@ -441,10 +446,10 @@ window.onNotificationSites = function (jar, sites) {
   const place = owner ? (workspaces.length > 1 ? owner.name : "") : jar;
   for (const site of sites) {
     const name = siteName(site.origin);
-    const pick = choice(`Notifications from ${name}`, [["allow", "Allowed"], ["block", "Blocked"], ["ask", "Ask again"]], site.allowed ? "allow" : "block", (value) => {
+    const pick = choice(tr("Notifications from {0}", name), [["allow", tr("Allowed")], ["block", tr("Blocked")], ["ask", tr("Ask again")]], site.allowed ? "allow" : "block", (value) => {
       sendIpc({ type: "set_notification_site", origin: site.origin, container: jar || null, allowed: value === "ask" ? null : value === "allow" });
     });
-    const el = line(h("span.grow", null, name, place && h("span.list-sub", null, ` in ${place}`)), pick);
+    const el = line(h("span.grow", null, name, place && h("span.list-sub", null, tr(" in {0}", place))), pick);
     el.dataset.jar = jar || "";
     list.append(el);
   }
@@ -459,56 +464,56 @@ function openRow(url) {
 const matches = (query, ...texts) => texts.join(" ").toLowerCase().includes(query);
 
 PANELS.bookmarks = {
-  title: "Bookmarks",
+  title: tr("Bookmarks"),
   icon: ICONS.star,
-  search: "Search bookmarks",
+  search: tr("Search bookmarks"),
   count: (s) => s.bookmarks.length,
   uses: (s) => s.bookmarks,
   render(body, query) {
     const found = appState.bookmarks.filter((b) => matches(query, b.title, b.url));
     if (!found.length) {
-      body.append(query ? empty("No bookmark matches", "Try another word, or part of the address.") : empty("No bookmarks yet", "Select the star in the address bar to keep a page here."));
+      body.append(query ? empty(tr("No bookmark matches"), tr("Try another word, or part of the address.")) : empty(tr("No bookmarks yet"), tr("Select the star in the address bar to keep a page here.")));
       return;
     }
     body.append(group(null, null, ...found.map((b) =>
       item({ lead: siteIcon(b.url), title: b.title || b.url, sub: b.url, hint: b.url, ...openRow(b.url) },
-        iconButton(PAGE_ICONS.remove, "Remove bookmark", () => sendIpc({ type: "remove_bookmark", url: b.url }))))));
+        iconButton(PAGE_ICONS.remove, tr("Remove bookmark"), () => sendIpc({ type: "remove_bookmark", url: b.url }))))));
   },
 };
 
 // ---- History ----
 PANELS.history = {
-  title: "History",
+  title: tr("History"),
   icon: ICONS.clock,
-  search: "Search history",
+  search: tr("Search history"),
   uses(s) {
     const newest = s.history[0];
     return [s.history.length, newest && [newest.url, newest.timestamp, newest.title]];
   },
-  actions: () => appState.history.length ? [sureButton(null, "Clear history", "Clear all", () => sendIpc({ type: "clear_history" }))] : [],
+  actions: () => appState.history.length ? [sureButton(null, tr("Clear history"), tr("Clear all"), () => sendIpc({ type: "clear_history" }))] : [],
   render(body, query) {
     const found = appState.history.filter((entry) => matches(query, entry.title, entry.url));
     if (!found.length) {
-      body.append(query ? empty("No page matches", "Try another word, or part of the address.") : empty("No history yet", "Pages that you visit appear here. Incognito tabs never do."));
+      body.append(query ? empty(tr("No page matches"), tr("Try another word, or part of the address.")) : empty(tr("No history yet"), tr("Pages that you visit appear here. Incognito tabs never do.")));
       return;
     }
     const days = new Map();
     for (const entry of found.slice(0, 200)) {
       const when = new Date(entry.timestamp * 1000);
-      const day = when.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+      const day = when.toLocaleDateString(LOCALE, { weekday: "long", day: "numeric", month: "long", year: "numeric" });
       if (!days.has(day)) days.set(day, []);
       days.get(day).push(item({
         lead: h("span.lead-pair", null, h("time", null, when.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })), siteIcon(entry.url)),
         title: entry.title || entry.url, sub: entry.url, hint: entry.url, ...openRow(entry.url),
-      }, iconButton(PAGE_ICONS.remove, "Remove from history", () => sendIpc({ type: "delete_history_entry", url: entry.url, timestamp: entry.timestamp }))));
+      }, iconButton(PAGE_ICONS.remove, tr("Remove from history"), () => sendIpc({ type: "delete_history_entry", url: entry.url, timestamp: entry.timestamp }))));
     }
     for (const [day, rows] of days) body.append(group(day, null, ...rows));
-    if (found.length > 200) body.append(h("p.set-note", null, "Only the newest 200 are listed. Search to find older ones."));
+    if (found.length > 200) body.append(h("p.set-note", null, tr("Only the newest 200 are listed. Search to find older ones.")));
   },
 };
 
 // ---- Downloads ----
-const KIND_NAMES = { video: "Videos", audio: "Music", image: "Images", document: "Documents", archive: "Archives", program: "Programs", other: "Other" };
+const KIND_NAMES = { video: tr("Videos"), audio: tr("Music"), image: tr("Images"), document: tr("Documents"), archive: tr("Archives"), program: tr("Programs"), other: tr("Other") };
 const KIND_ICONS = {
   video: '<rect x="3.5" y="5.5" width="17" height="13" rx="2"/><path d="m10.5 9.5 4 2.5-4 2.5z"/>',
   audio: '<path d="M9 17.5V6l10-2v11.5"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/>',
@@ -527,24 +532,24 @@ const downloadsView = {
   open: null,
 };
 
-const AFTER_DOWNLOADS = [["nothing", "Do nothing"], ["quit", "Close Zivar"], ["sleep", "Sleep"], ["shut_down", "Shut down the computer"]];
+const AFTER_DOWNLOADS = [["nothing", tr("Do nothing")], ["quit", tr("Close Zivar")], ["sleep", tr("Sleep")], ["shut_down", tr("Shut down the computer")]];
 const isBusyDownload = (d) => d.state === "active" && !d.needsConfirm || d.state === "queued";
 
 PANELS.downloads = {
-  title: "Downloads",
+  title: tr("Downloads"),
   icon: PAGE_ICONS.downloads,
-  search: "Search downloads",
-  sections: [["all", "All"], ["unfinished", "Unfinished"], ["done", "Finished"], ...Object.entries(KIND_NAMES)],
+  search: tr("Search downloads"),
+  sections: [["all", tr("All")], ["unfinished", tr("Unfinished")], ["done", tr("Finished")], ...Object.entries(KIND_NAMES)],
   count: (s) => s.downloads.filter((d) => d.state === "active" || d.state === "queued").length,
   uses: (s) => [s.downloads.map(({ received, ...rest }) => rest), s.downloadQueue, s.downloadsWait, s.afterDownloads, s.settings.downloads.schedule],
   live: (s) => s.downloads.forEach((d) => showDownloadProgress(d)),
   actions() {
     const own = appState.downloads.filter((d) => d.own);
     return [
-      own.some((d) => d.state === "active" || d.state === "queued") && button("Pause all", () => sendIpc({ type: "pause_downloads" })),
-      own.some((d) => d.state === "paused") && button("Resume all", () => sendIpc({ type: "resume_downloads" })),
-      appState.downloads.some((d) => !isUnfinished(d) && d.state !== "asking") && button("Clear list", () => sendIpc({ type: "clear_downloads" }), "", { title: "Finished files stay on your computer" }),
-      button("Get files from a website", () => {
+      own.some((d) => d.state === "active" || d.state === "queued") && button(tr("Pause all"), () => sendIpc({ type: "pause_downloads" })),
+      own.some((d) => d.state === "paused") && button(tr("Resume all"), () => sendIpc({ type: "resume_downloads" })),
+      appState.downloads.some((d) => !isUnfinished(d) && d.state !== "asking") && button(tr("Clear list"), () => sendIpc({ type: "clear_downloads" }), "", { title: tr("Finished files stay on your computer") }),
+      button(tr("Get files from a website"), () => {
         grabView.isOpen = !grabView.isOpen;
         if (grabView.isOpen) {
           const site = appState.tabs.find((t) => t.id === appState.pageTabId);
@@ -553,7 +558,7 @@ PANELS.downloads = {
         }
         renderDrawer();
       }, "", { "aria-expanded": String(grabView.isOpen) }),
-      button("Add links", () => {
+      button(tr("Add links"), () => {
         downloadsView.isAdding = !downloadsView.isAdding;
         if (downloadsView.isAdding) focusNext = "download-links";
         renderDrawer();
@@ -565,18 +570,18 @@ PANELS.downloads = {
     if (grabView.isOpen) body.append(grabForm());
     const { afterDownloads, downloads, downloadsWait } = appState;
     if (afterDownloads !== "nothing" || downloads.some(isBusyDownload)) {
-      body.append(group(null, null, row("When all downloads are over", "Only this time. You get a minute to stop it.",
-        choice("When all downloads are over", AFTER_DOWNLOADS, afterDownloads, (action) => sendIpc({ type: "set_after_downloads", action })))));
+      body.append(group(null, null, row(tr("When all downloads are over"), tr("Only this time. You get a minute to stop it."),
+        choice(tr("When all downloads are over"), AFTER_DOWNLOADS, afterDownloads, (action) => sendIpc({ type: "set_after_downloads", action })))));
     }
     const listed = appState.downloads.filter((d) => d.state !== "asking");
     if (!listed.length) {
-      body.append(empty("No downloads yet", "Files that you download appear here. With Add links you can also paste addresses."));
+      body.append(empty(tr("No downloads yet"), tr("Files that you download appear here. With Add links you can also paste addresses.")));
       return;
     }
     const isShown = (d) => section === "all" || (section === "unfinished" ? isUnfinished(d) : section === "done" ? d.state === "done" : d.kind === section);
     const found = listed.filter((d) => isShown(d) && matches(query, d.filename + " " + d.url));
     if (!found.length) {
-      body.append(empty(query ? "No downloads found" : "Nothing here", query ? "Try another word." : "No download in the list belongs here."));
+      body.append(empty(query ? tr("No downloads found") : tr("Nothing here"), query ? tr("Try another word.") : tr("No download in the list belongs here.")));
       return;
     }
     // The queue shows who is next, so its order counts more than when they were added.
@@ -585,10 +590,10 @@ PANELS.downloads = {
     const others = found.filter((d) => turn(d) < 0);
     if (waiting.length) {
       const running = others.filter((d) => d.state === "active");
-      if (running.length) body.append(group("Now", null, ...running.map(downloadRow)));
-      body.append(group("Waiting", downloadsWait ? `By your schedule, downloads start at ${appState.settings.downloads.schedule.from}.` : null, ...waiting.map(downloadRow)));
+      if (running.length) body.append(group(tr("Now"), null, ...running.map(downloadRow)));
+      body.append(group(tr("Waiting"), downloadsWait ? tr("By your schedule, downloads start at {0}.", appState.settings.downloads.schedule.from) : null, ...waiting.map(downloadRow)));
       const rest = others.filter((d) => d.state !== "active");
-      if (rest.length) body.append(group("Earlier", null, ...rest.map(downloadRow)));
+      if (rest.length) body.append(group(tr("Earlier"), null, ...rest.map(downloadRow)));
     } else {
       body.append(group(null, null, ...others.map(downloadRow)));
     }
@@ -596,18 +601,18 @@ PANELS.downloads = {
 };
 
 function addDownloadsForm() {
-  const links = textBox("https://example.com/file.zip", { id: "download-links", keep: "download-links", rows: 4, "aria-label": "Links" });
+  const links = textBox("https://example.com/file.zip", { id: "download-links", keep: "download-links", rows: 4, "aria-label": tr("Links") });
   const problem = h("p.set-note.set-error", { id: "download-links-problem", role: "alert" });
   const add = (now) => () => {
     problem.textContent = "";
     sendIpc({ type: "add_downloads", links: links.value, now });
   };
   links.onkeydown = (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); add(true)(); } };
-  return group("Add links", null, stack(null, null,
+  return group(tr("Add links"), null, stack(null, null,
     links,
-    h("p.set-note", null, "One link on each line. For numbered files, write the numbers like this: https://example.com/photo-[001-120].jpg"),
+    h("p.set-note", null, tr("One link on each line. For numbered files, write the numbers like this: https://example.com/photo-[001-120].jpg")),
     problem,
-    line(button("Download", add(true), "primary"), button("Add for later", add(false)), button("Cancel", () => { downloadsView.isAdding = false; renderDrawer(); }))));
+    line(button(tr("Download"), add(true), "primary"), button(tr("Add for later"), add(false)), button(tr("Cancel"), () => { downloadsView.isAdding = false; renderDrawer(); }))));
 }
 
 // Zivar read the links. `problem` is empty when all of them are fine.
@@ -621,7 +626,7 @@ window.onDownloadsAdded = function (problem) {
     return;
   }
   const el = document.getElementById("download-links-problem");
-  if (el) el.textContent = problem;
+  if (el) el.textContent = say(problem);
 };
 
 // ---- Files from a website ----
@@ -643,8 +648,8 @@ const grabView = {
 
 function grabForm() {
   const v = grabView;
-  const address = field("https://example.com/files", { id: "grab-address", "aria-label": "Address of the website", keep: "grab-address", value: v.address, oninput: (e) => { v.address = e.target.value; }, onEnter: () => search() });
-  const types = field("All kinds of files, or for example: video, pdf, zip", { "aria-label": "Which files", keep: "grab-types", value: v.types, oninput: (e) => { v.types = e.target.value; }, onEnter: () => search() });
+  const address = field("https://example.com/files", { id: "grab-address", "aria-label": tr("Address of the website"), keep: "grab-address", value: v.address, oninput: (e) => { v.address = e.target.value; }, onEnter: () => search() });
+  const types = field(tr("All kinds of files, or for example: video, pdf, zip"), { "aria-label": tr("Which files"), keep: "grab-types", value: v.types, oninput: (e) => { v.types = e.target.value; }, onEnter: () => search() });
   const search = () => {
     if (!address.value.trim()) return address.focus();
     Object.assign(v, { address: address.value, types: types.value, isRunning: true, pages: 0, left: 0, problem: "", links: [], picked: new Set(), kind: "all" });
@@ -658,18 +663,18 @@ function grabForm() {
   };
   const results = h("div.grab-results", { id: "grab-results" });
   drawGrabResults(results);
-  return group("Get files from a website", "Zivar reads the pages of a website and lists the files that they link to.", stack(null, null,
-    line(address, choice("How far to look", [[0, "Only this page"], [1, "1 click further"], [2, "2 clicks further"], [3, "3 clicks further"]], v.depth, (depth) => { v.depth = depth; })),
-    line(types, v.isRunning ? button("Stop", () => sendIpc({ type: "stop_grab" })) : button("Search", search, "primary"), button("Close", close)),
+  return group(tr("Get files from a website"), tr("Zivar reads the pages of a website and lists the files that they link to."), stack(null, null,
+    line(address, choice(tr("How far to look"), [[0, tr("Only this page")], [1, tr("1 click further")], [2, tr("2 clicks further")], [3, tr("3 clicks further")]], v.depth, (depth) => { v.depth = depth; })),
+    line(types, v.isRunning ? button(tr("Stop"), () => sendIpc({ type: "stop_grab" })) : button(tr("Search"), search, "primary"), button(tr("Close"), close)),
     results));
 }
 
 function drawGrabResults(box) {
   const v = grabView;
   const scrolled = box.querySelector(".check-list")?.scrollTop || 0;
-  const status = v.problem || (v.isRunning
-    ? `Reading page ${v.pages + 1}${v.left > 1 ? ` of at least ${v.pages + v.left}` : ""}. ${plural(v.links.length, "file")} so far.`
-    : v.pages ? v.links.length ? `${plural(v.links.length, "file")} on ${plural(v.pages, "page")}.` : `No files on ${plural(v.pages, "page")}. Files that a page only loads with a script cannot be found.` : "");
+  const status = say(v.problem) || (v.isRunning
+    ? tr("Reading page {0}{1}. {2} so far.", v.pages + 1, v.left > 1 ? tr(" of at least {0}", v.pages + v.left) : "", plural(v.links.length, tr("file")))
+    : v.pages ? v.links.length ? tr("{0} on {1}.", plural(v.links.length, tr("file")), plural(v.pages, tr("page"))) : tr("No files on {0}. Files that a page only loads with a script cannot be found.", plural(v.pages, tr("page"))) : "");
   const parts = [status && h("p.set-note" + (v.problem ? ".set-error" : ""), { role: "status" }, status)];
   if (v.links.length) {
     const kinds = [...new Set(v.links.map((link) => link.kind))];
@@ -685,14 +690,14 @@ function drawGrabResults(box) {
       redraw();
     };
     parts.push(
-      line(h("label.check-row", null, all, h("span", null, "Select all")), h("span.grow"),
-        kinds.length > 1 && choice("Kind", [["all", "All kinds"], ...kinds.map((kind) => [kind, KIND_NAMES[kind]])], v.kind, (kind) => { v.kind = kind; redraw(); })),
+      line(h("label.check-row", null, all, h("span", null, tr("Select all"))), h("span.grow"),
+        kinds.length > 1 && choice(tr("Kind"), [["all", tr("All kinds")], ...kinds.map((kind) => [kind, KIND_NAMES[kind]])], v.kind, (kind) => { v.kind = kind; redraw(); })),
       h("div.check-list", null, ...shown.map(([link, at]) => {
         const tick = h("input", { type: "checkbox", checked: v.picked.has(at) });
         tick.onchange = () => { tick.checked ? v.picked.add(at) : v.picked.delete(at); redraw(); };
         return h("label.check-row", { title: link.address }, tick, h("span", null, link.name), h("span", null, link.size ? formatBytes(link.size) : hostOf(link.address)));
       })),
-      line(button(picked.length ? `Download ${plural(picked.length, "file")}` : "Download", add(true), "primary", { disabled: !picked.length }), button("Add for later", add(false), "", { disabled: !picked.length })));
+      line(button(picked.length ? tr("Download {0}", plural(picked.length, tr("file"))) : tr("Download"), add(true), "primary", { disabled: !picked.length }), button(tr("Add for later"), add(false), "", { disabled: !picked.length })));
   }
   const focused = [...box.querySelectorAll("input, button, select")].indexOf(document.activeElement);
   box.replaceChildren(...parts.filter(Boolean));
@@ -733,24 +738,24 @@ function downloadRow(d) {
   const isOpen = downloadsView.open === d.id;
   const showDetails = () => { downloadsView.open = isOpen ? null : d.id; renderDrawer(); };
   const canStart = /^https?:/.test(d.url);
-  const cancel = iconButton(PAGE_ICONS.stop, "Cancel", act("cancel_download"));
-  const remove = iconButton(PAGE_ICONS.remove, "Remove from the list", act("remove_download"));
-  const controls = d.needsConfirm ? [button("Discard", act("cancel_download")), button("Keep", act("keep_download"))]
-    : d.state === "active" ? [d.own && iconButton(PAGE_ICONS.pause, "Pause", act("pause_download")), cancel]
+  const cancel = iconButton(PAGE_ICONS.stop, tr("Cancel"), act("cancel_download"));
+  const remove = iconButton(PAGE_ICONS.remove, tr("Remove from the list"), act("remove_download"));
+  const controls = d.needsConfirm ? [button(tr("Discard"), act("cancel_download")), button(tr("Keep"), act("keep_download"))]
+    : d.state === "active" ? [d.own && iconButton(PAGE_ICONS.pause, tr("Pause"), act("pause_download")), cancel]
     : d.state === "queued" ? [
-      appState.downloadsWait && button("Start now", act("start_download")),
-      iconButton(PAGE_ICONS.up, "Move up", act("move_download", { places: -1 })),
-      iconButton(PAGE_ICONS.down, "Move down", act("move_download", { places: 1 })),
-      iconButton(PAGE_ICONS.pause, "Pause", act("pause_download")), cancel]
-    : d.state === "paused" ? [iconButton(PAGE_ICONS.play, "Resume", act("resume_download")), cancel]
-    : done ? [iconButton(PAGE_ICONS.folder, "Show in folder", act("show_download")), remove]
-    : [canStart && iconButton(PAGE_ICONS.retry, d.own ? "Try again" : "Download again", act("resume_download")), remove];
-  const details = iconButton(isOpen ? PAGE_ICONS.up : PAGE_ICONS.down, isOpen ? "Hide details" : "Details", showDetails);
+      appState.downloadsWait && button(tr("Start now"), act("start_download")),
+      iconButton(PAGE_ICONS.up, tr("Move up"), act("move_download", { places: -1 })),
+      iconButton(PAGE_ICONS.down, tr("Move down"), act("move_download", { places: 1 })),
+      iconButton(PAGE_ICONS.pause, tr("Pause"), act("pause_download")), cancel]
+    : d.state === "paused" ? [iconButton(PAGE_ICONS.play, tr("Resume"), act("resume_download")), cancel]
+    : done ? [iconButton(PAGE_ICONS.folder, tr("Show in folder"), act("show_download")), remove]
+    : [canStart && iconButton(PAGE_ICONS.retry, d.own ? tr("Try again") : tr("Download again"), act("resume_download")), remove];
+  const details = iconButton(isOpen ? PAGE_ICONS.up : PAGE_ICONS.down, isOpen ? tr("Hide details") : tr("Details"), showDetails);
   details.setAttribute("aria-expanded", String(isOpen));
   if (d.state === "queued") details.firstChild.innerHTML = icon(ICONS.info, 16);
   const el = item({ lead: h("span.lead", null, iconEl(KIND_ICONS[d.kind] || PAGE_ICONS.file)), title: d.filename, sub: " ", hint: d.path || d.url, onOpen: done ? act("open_download") : showDetails }, ...controls.filter(Boolean), details);
   el.dataset.download = d.id;
-  el.querySelector(".set-text").append(h("progress", { "aria-label": "Progress of " + d.filename }));
+  el.querySelector(".set-text").append(h("progress", { "aria-label": tr("Progress of ") + d.filename }));
   updateDownloadRow(el, d);
   return isOpen ? h("div.download-open", null, el, downloadDetails(d, act)) : el;
 }
@@ -758,17 +763,17 @@ function downloadRow(d) {
 function downloadDetails(d, act) {
   const fact = (name, value, ...more) => value && h("div.download-fact", null, h("dt", null, name), h("dd", null, value, ...more));
   const facts = h("dl.download-facts", null,
-    fact("Address", d.url, " ", iconButton(PAGE_ICONS.copy, "Copy the address", () => copyText(d.url, "Address copied"))),
-    fact("Website", hostOf(d.page) || hostOf(d.url)),
-    fact("Saved as", d.path),
-    fact("Kind", KIND_NAMES[d.kind]),
-    fact("Size", d.total ? formatBytes(d.total) : isUnfinished(d) && "Not known yet"),
-    fact("Networks", d.state === "active" && (downloadPace.get(d.id)?.networks || []).join(", ")),
-    fact("Added", d.added ? new Date(d.added * 1000).toLocaleString() : ""),
-    d.own && d.total ? fact("After a pause", d.resumable ? "Goes on where it stopped" : "Starts over, because the website sends this file only as a whole") : null);
+    fact(tr("Address"), d.url, " ", iconButton(PAGE_ICONS.copy, tr("Copy the address"), () => copyText(d.url, tr("Address copied")))),
+    fact(tr("Website"), hostOf(d.page) || hostOf(d.url)),
+    fact(tr("Saved as"), d.path),
+    fact(tr("Kind"), KIND_NAMES[d.kind]),
+    fact(tr("Size"), d.total ? formatBytes(d.total) : isUnfinished(d) && tr("Not known yet")),
+    fact(tr("Networks"), d.state === "active" && (downloadPace.get(d.id)?.networks || []).join(", ")),
+    fact(tr("Added"), d.added ? new Date(d.added * 1000).toLocaleString(LOCALE) : ""),
+    d.own && d.total ? fact(tr("After a pause"), d.resumable ? tr("Goes on where it stopped") : tr("Starts over, because the website sends this file only as a whole")) : null);
   const parts = [facts];
   if (d.own && !d.video && (d.state === "failed" || d.state === "paused")) {
-    const link = field("https://", { keep: "download-link-" + d.id, "aria-label": "New link", onEnter: () => change() });
+    const link = field("https://", { keep: "download-link-" + d.id, "aria-label": tr("New link"), onEnter: () => change() });
     const change = () => {
       if (!link.value.trim()) return link.focus();
       const url = link.value;
@@ -776,14 +781,14 @@ function downloadDetails(d, act) {
       link.value = "";
       sendIpc({ type: "change_download_link", id: d.id, url });
     };
-    parts.push(rowText("The link no longer works?", d.awaitsLink
-      ? "Open the website and click its download link now. Zivar goes on with this download when the file has the same size."
-      : "Zivar can go on with a new link to the same file. Paste it here, or click it on the website."),
-      line(link, button("Use this link", change),
-        appState.downloadCapture && d.total > 0 && button(d.awaitsLink ? "Stop waiting" : "Wait for a click", act("await_download_link", { awaits: !d.awaitsLink }))));
+    parts.push(rowText(tr("The link no longer works?"), d.awaitsLink
+      ? tr("Open the website and click its download link now. Zivar goes on with this download when the file has the same size.")
+      : tr("Zivar can go on with a new link to the same file. Paste it here, or click it on the website.")),
+      line(link, button(tr("Use this link"), change),
+        appState.downloadCapture && d.total > 0 && button(d.awaitsLink ? tr("Stop waiting") : tr("Wait for a click"), act("await_download_link", { awaits: !d.awaitsLink }))));
   }
   if (d.state === "done") {
-    const expected = field("Paste the checksum from the website", { keep: "download-sum-" + d.id, oninput: () => compare() });
+    const expected = field(tr("Paste the checksum from the website"), { keep: "download-sum-" + d.id, oninput: () => compare() });
     const verdict = h("p.set-note", { role: "status" });
     const LENGTHS = { MD5: 32, "SHA-1": 40, "SHA-256": 64 };
     const compare = () => {
@@ -791,11 +796,11 @@ function downloadDetails(d, act) {
       const [method, sum] = d.sum || [];
       const isWrong = !!sum && wanted.length === LENGTHS[method] && wanted !== sum;
       verdict.classList.toggle("set-error", isWrong);
-      verdict.textContent = !sum ? "" : wanted === sum ? `The file is right. Its ${method} matches.`
-        : isWrong ? `This is not the file that the website describes. Its ${method} is ${sum}` : `${method}: ${sum}`;
+      verdict.textContent = !sum ? "" : wanted === sum ? tr("The file is right. Its {0} matches.", method)
+        : isWrong ? tr("This is not the file that the website describes. Its {0} is {1}", method, sum) : `${method}: ${sum}`;
     };
-    parts.push(rowText("Check the file", "Compares it with the MD5, SHA-1 or SHA-256 that a website shows"),
-      line(expected, button("Check", () => sendIpc({ type: "check_download", id: d.id, like: expected.value.trim() }))), verdict);
+    parts.push(rowText(tr("Check the file"), tr("Compares it with the MD5, SHA-1 or SHA-256 that a website shows")),
+      line(expected, button(tr("Check"), () => sendIpc({ type: "check_download", id: d.id, like: expected.value.trim() }))), verdict);
     compare();
   }
   return h("div.download-details", null, ...parts);
@@ -803,46 +808,61 @@ function downloadDetails(d, act) {
 
 // ---- Passwords ----
 PANELS.passwords = {
-  title: "Passwords",
-  sub: "Encrypted on this computer with your master password",
+  title: tr("Passwords"),
+  sub: tr("Encrypted on this computer with your master password"),
   icon: ICONS.lock,
   count: (s) => s.vaultUnlocked ? s.vaultEntries.length : 0,
-  uses: (s) => [s.vaultUnlocked, s.vaultExists, s.vaultEntries, s.passkeys, s.settings.virtualPasskeyEnabled, s.pageTabId],
-  actions: () => appState.vaultUnlocked ? [button("Lock", () => sendIpc({ type: "lock_vault" }))] : [],
+  uses: (s) => [s.vaultUnlocked, s.vaultExists, s.vaultEntries, s.vaultStaysOpen, s.neverSave, s.settings.offerPasswords, s.settings.fillPasswords, s.passkeys, s.settings.virtualPasskeyEnabled, s.pageTabId],
+  actions: () => appState.vaultUnlocked ? [button(tr("Lock"), () => sendIpc({ type: "lock_vault" }))] : [],
   render(body) {
     const unlocked = appState.vaultUnlocked;
-    body.append(unlocked ? savedPasswords() : lockedVault(), passkeyList(), group("Import from Chrome", null,
-      row("Passwords from Chrome", "In Chrome, open chrome://password-manager/settings, choose Export passwords and download the file. Then choose it here. The file is not encrypted, so delete it afterwards.",
-        button("Choose file", choosePasswordFile, "", { disabled: !unlocked, title: unlocked ? undefined : "Open the vault first" }))));
+    body.append(unlocked ? savedPasswords() : lockedVault(), passwordSettings(), passkeyList(), group(tr("Import from Chrome"), null,
+      row(tr("Passwords from Chrome"), tr("In Chrome, open chrome://password-manager/settings, choose Export passwords and download the file. Then choose it here. The file is not encrypted, so delete it afterwards."),
+        button(tr("Choose file"), choosePasswordFile, "", { disabled: !unlocked, title: unlocked ? undefined : tr("Open the vault first") }))));
   },
 };
 
 function lockedVault() {
   const exists = appState.vaultExists;
-  const master = field("Master password", { type: "password", id: "vault-master", onEnter: () => unlock() });
+  const master = field(tr("Master password"), { type: "password", id: "vault-master", onEnter: () => unlock() });
   const unlock = () => { if (master.value) sendIpc({ type: "unlock_vault", master: master.value }); };
-  return group("Saved passwords", null, row(
-    exists ? "Locked" : "Choose a master password",
-    exists ? "Enter your master password to see and use your passwords" : "It protects everything you save here. Nobody can recover it, so choose one you will remember.",
-    master, button(exists ? "Unlock" : "Create vault", unlock, "primary")));
+  return group(tr("Saved passwords"), null, row(
+    exists ? tr("Locked") : tr("Choose a master password"),
+    exists ? tr("Enter your master password to see and use your passwords") : tr("It protects everything you save here. Nobody can recover it, so choose one you will remember."),
+    master, button(exists ? tr("Unlock") : tr("Create vault"), unlock, "primary")));
+}
+
+function passwordSettings() {
+  const { settings: s, neverSave, vaultUnlocked, vaultStaysOpen, vaultCanStayOpen } = appState;
+  const change = (offer, fill) => sendIpc({ type: "set_password_settings", offer, fill });
+  const { offerPasswords: offers, fillPasswords: fills } = s;
+  return group(tr("On websites"), null,
+    row(tr("Offer to save passwords"), tr("Asks after you sign in to a website. Never in private tabs."), toggle(tr("Offer to save passwords"), offers, () => change(!offers, fills))),
+    row(tr("Fill in by itself"), tr("Fills in your login when its page opens, if you have one login there and the connection is encrypted. Otherwise, click the field to pick one."), toggle(tr("Fill in by itself"), fills, () => change(offers, !fills))),
+    vaultCanStayOpen && row(tr("Keep passwords unlocked on this computer"), vaultUnlocked || vaultStaysOpen
+      ? tr("Zivar then opens them without your master password. Everybody who uses your Windows account can see them. “Lock” turns this off.")
+      : tr("Unlock your passwords first"),
+      toggle(tr("Keep passwords unlocked on this computer"), vaultStaysOpen, () => vaultUnlocked || vaultStaysOpen ? sendIpc({ type: "set_vault_stay", stay: !vaultStaysOpen }) : window.onToast(tr("Unlock your passwords first")))),
+    ...neverSave.map((host) => item({ lead: siteIcon("https://" + host), title: host, sub: tr("Zivar does not offer to save passwords here") },
+      button(tr("Ask again"), () => sendIpc({ type: "allow_saving", host })))));
 }
 
 // Windows keeps a history of what is copied, so Zivar itself copies passwords there.
 function copyPassword(entry) {
   if (appState.downloadCapture) sendIpc({ type: "copy_password", id: entry.id });
-  else copyText(entry.password, "Password copied");
+  else copyText(entry.password, tr("Password copied"));
 }
 
 function savedPasswords() {
   const site = appState.tabs.find((t) => t.id === appState.pageTabId);
   const host = site ? hostOf(site.url) : "";
-  const domain = field("Website", { keep: "domain", value: host });
-  const user = field("Username or email", { keep: "user" });
-  const pass = field("Password", { type: "password", onEnter: () => save() });
+  const domain = field(tr("Website"), { keep: "domain", value: host });
+  const user = field(tr("Username or email"), { keep: "user" });
+  const pass = field(tr("Password"), { type: "password", onEnter: () => save() });
   const save = () => {
     const entry = { domain: domain.value.trim(), username: user.value.trim(), password: pass.value };
     if (!entry.domain || !entry.username || !entry.password) {
-      window.onToast("Fill in the website, username and password");
+      window.onToast(tr("Fill in the website, username and password"));
       return;
     }
     domain.value = user.value = pass.value = "";
@@ -850,22 +870,79 @@ function savedPasswords() {
   };
   const rows = appState.vaultEntries.map((entry) => item(
     { lead: siteIcon("https://" + entry.domain.replace(/^https?:\/\//, "")), title: entry.domain, sub: entry.username },
-    button("Fill in", () => sendIpc({ type: "autofill_vault", id: entry.id }), "", { disabled: !host, title: host ? "Fills it in on " + host : "Open the website in a tab first" }),
-    iconButton(PAGE_ICONS.copy, "Copy password", () => copyPassword(entry)),
-    sureButton(PAGE_ICONS.remove, "Delete password", "Delete", () => sendIpc({ type: "delete_vault_entry", id: entry.id }))));
-  return group("Saved passwords", null,
-    ...(rows.length ? rows : [empty("No passwords yet", "Add one below, or import them from Chrome.")]),
-    stack("Add a password", null, line(domain, user, pass, button("Save", save, "primary"))));
+    button(tr("Fill in"), () => sendIpc({ type: "autofill_vault", id: entry.id }), "", { disabled: !host, title: host ? tr("Fills it in on ") + host : tr("Open the website in a tab first") }),
+    iconButton(PAGE_ICONS.copy, tr("Copy password"), () => copyPassword(entry)),
+    sureButton(PAGE_ICONS.remove, tr("Delete password"), tr("Delete"), () => sendIpc({ type: "delete_vault_entry", id: entry.id }))));
+  return group(tr("Saved passwords"), null,
+    ...(rows.length ? rows : [empty(tr("No passwords yet"), tr("Add one below, or import them from Chrome."))]),
+    stack(tr("Add a password"), null, line(domain, user, pass, button(tr("Save"), save, "primary"))));
 }
+
+// ---- Details for forms ----
+// The kinds that src/fill.rs knows, in the order in which people fill them in.
+const PROFILE_FIELDS = [
+  ["name", tr("Full name")], ["email", tr("Email")], ["phone", tr("Phone")], ["company", tr("Company")], ["street", tr("Street and number")],
+  ["village", tr("Village (kelurahan)")], ["district", tr("District (kecamatan)")], ["city", tr("City or regency")], ["province", tr("Province or state")],
+  ["postal", tr("Postal code")], ["country", tr("Country")],
+];
+let editedProfile = null;
+
+// Two lines that tell a profile from others: `[title, sub]`. `kinds` leaves out what a form has no field for.
+function profileLines(profile, kinds = PROFILE_FIELDS.map(([kind]) => kind)) {
+  const values = profile.values;
+  const shown = PROFILE_FIELDS.map(([kind]) => kind).filter((kind) => values[kind] && kinds.includes(kind));
+  const title = values.name || values.company || values[shown[0]] || "";
+  return [title, shown.map((kind) => values[kind]).filter((value) => value !== title).join(", ")];
+}
+
+PANELS.forms = {
+  title: tr("Form details"),
+  sub: tr("Your name, address and other details, to fill in forms with one click"),
+  icon: PAGE_ICONS.person,
+  count: (s) => s.profiles.length,
+  uses: (s) => [s.profiles],
+  render(body) {
+    const { profiles } = appState;
+    // Without the key of the system they could only be kept unencrypted.
+    if (!appState.vaultCanStayOpen) {
+      body.append(empty(tr("Form details work only on Windows for now"), tr("Zivar keeps them only where the system can encrypt them.")));
+      return;
+    }
+    const edited = profiles.find((p) => p.id === editedProfile);
+    const rows = profiles.map((profile) => {
+      const [title, sub] = profileLines(profile);
+      return item({ lead: h("span.lead", null, iconEl(PAGE_ICONS.person)), title, sub },
+        iconButton(PAGE_ICONS.edit, tr("Change"), () => { editedProfile = profile.id; forgetTyped("profile-"); focusNext = "profile-name"; renderDrawer(); }),
+        sureButton(PAGE_ICONS.remove, tr("Delete details"), tr("Delete"), () => sendIpc({ type: "save_profile", profile: { id: profile.id, values: {} } })));
+    });
+    const inputs = PROFILE_FIELDS.map(([kind, label]) => [kind, field(label, { id: "profile-" + kind, keep: "profile-" + kind, value: edited ? edited.values[kind] || "" : "", onEnter: () => save() })]);
+    const done = () => { editedProfile = null; forgetTyped("profile-"); };
+    const save = () => {
+      const values = Object.fromEntries(inputs.map(([kind, input]) => [kind, input.value.trim()]));
+      if (!Object.values(values).some(Boolean)) return inputs[0][1].focus();
+      const id = edited ? edited.id : 0;
+      done();
+      for (const [, input] of inputs) input.value = "";
+      sendIpc({ type: "save_profile", profile: { id, values } });
+    };
+    body.append(
+      group(tr("Saved details"), tr("Click a field of a form, such as the name or the address, and pick one of these. A website gets only what its form asks for, and only after you pick."),
+        ...(rows.length ? rows : [empty(tr("No details yet"), tr("Add yours below."))])),
+      group(edited ? tr("Change details") : tr("Add details"), null, stack(null, null,
+        h("div.profile-fields", null, inputs.map(([, input]) => input)),
+        line(button(tr("Save"), save, "primary"), edited && button(tr("Cancel"), () => { done(); renderDrawer(); })))),
+      group(null, null, row(tr("Where they are kept"), tr("Only on this computer, encrypted for your Windows account. Do not put passwords, PINs or card numbers here."))));
+  },
+};
 
 function passkeyList() {
   const local = !!appState.settings.virtualPasskeyEnabled;
-  return group("Passkeys", null,
-    row("Keep passkeys in Zivar", local ? "Zivar makes and stores new passkeys on this computer" : "Your system handles them, for example with Windows Hello or a security key",
-      toggle("Keep passkeys in Zivar", local, () => sendIpc({ type: "toggle_virtual_passkey" }))),
+  return group(tr("Passkeys"), null,
+    row(tr("Keep passkeys in Zivar"), local ? tr("Zivar makes and stores new passkeys on this computer") : tr("Your system handles them, for example with Windows Hello or a security key"),
+      toggle(tr("Keep passkeys in Zivar"), local, () => sendIpc({ type: "toggle_virtual_passkey" }))),
     ...appState.passkeys.map((key) => item(
-      { lead: h("span.lead", null, iconEl(PAGE_ICONS.key)), title: key.rpId, sub: `${key.userName}, used ${plural(key.signCount, "time")}` },
-      sureButton(PAGE_ICONS.remove, "Delete passkey", "Delete", () => sendIpc({ type: "delete_passkey", id: key.id })))));
+      { lead: h("span.lead", null, iconEl(PAGE_ICONS.key)), title: key.rpId, sub: tr("{0}, used {1}", key.userName, plural(key.signCount, tr("time"))) },
+      sureButton(PAGE_ICONS.remove, tr("Delete passkey"), tr("Delete"), () => sendIpc({ type: "delete_passkey", id: key.id })))));
 }
 
 function choosePasswordFile() {
@@ -873,7 +950,7 @@ function choosePasswordFile() {
   input.addEventListener("change", async () => {
     const file = input.files[0];
     if (!file) return;
-    if (file.size > 5000000) window.onToast("That file is too large to be a password export");
+    if (file.size > 5000000) window.onToast(tr("That file is too large to be a password export"));
     else sendIpc({ type: "import_passwords", csv: await file.text() });
   });
   input.click();
@@ -891,13 +968,13 @@ function workspaceBadge(workspace) {
 const tabsIn = (name) => appState.tabs.filter((t) => t.workspace === name).length;
 
 PANELS.workspaces = {
-  title: "Workspaces",
-  sub: "Each workspace has its own tabs and its own sign-ins, so you can use one website with a different account in each",
+  title: tr("Workspaces"),
+  sub: tr("Each workspace has its own tabs and its own sign-ins, so you can use one website with a different account in each"),
   icon: PAGE_ICONS.workspaces,
   divider: true,
   uses: (s) => [s.workspaces, s.activeWorkspace, s.tabs.map((t) => t.workspace)],
   render(body) {
-    const add = field("Name, such as Work or a client", { keep: "name", id: "ws-name", "aria-label": "Name of the new workspace", maxlength: "40", onEnter: () => create() });
+    const add = field(tr("Name, such as Work or a client"), { keep: "name", id: "ws-name", "aria-label": tr("Name of the new workspace"), maxlength: "40", onEnter: () => create() });
     const create = () => {
       const name = add.value.trim();
       if (!name) return add.focus();
@@ -906,12 +983,12 @@ PANELS.workspaces = {
     };
     body.append(
       group(null, null, ...appState.workspaces.map(workspaceRow)),
-      group("New workspace", null, stack(null, null, line(add, button("Create", create, "primary")))),
-      group("What is separate and what is shared", null,
-        row("Separate in each workspace", "Tabs, tab groups, sign-ins, cookies and the other data of websites"),
-        row("Shared by all workspaces", "Bookmarks, history, saved passwords, downloads and settings"),
-        row("Containers", "A tab in a container uses the sign-ins of that container in every workspace"),
-        row("Moving a tab", "A tab that you move to another workspace loads again with the sign-ins of that workspace")),
+      group(tr("New workspace"), null, stack(null, null, line(add, button(tr("Create"), create, "primary")))),
+      group(tr("What is separate and what is shared"), null,
+        row(tr("Separate in each workspace"), tr("Tabs, tab groups, sign-ins, cookies and the other data of websites")),
+        row(tr("Shared by all workspaces"), tr("Bookmarks, history, saved passwords, downloads and settings")),
+        row(tr("Containers"), tr("A tab in a container uses the sign-ins of that container in every workspace")),
+        row(tr("Moving a tab"), tr("A tab that you move to another workspace loads again with the sign-ins of that workspace"))),
     );
   },
 };
@@ -920,19 +997,19 @@ function workspaceRow(workspace) {
   if (editedWorkspace === workspace.name) return workspaceForm(workspace);
   const active = workspace.name === appState.activeWorkspace;
   const tabs = tabsIn(workspace.name);
-  const state = [plural(tabs, "tab"), !workspace.jar && "main workspace"].filter(Boolean).join(", ");
+  const state = [plural(tabs, tr("tab")), !workspace.jar && tr("main workspace")].filter(Boolean).join(", ");
   return item({ lead: workspaceBadge(workspace), title: workspace.name, sub: state },
-    active ? h("span.set-state", null, iconEl(PAGE_ICONS.check, 16), "In use") : button("Switch", () => sendIpc({ type: "switch_workspace", name: workspace.name })),
-    iconButton(PAGE_ICONS.edit, "Change name and color", () => { editedWorkspace = workspace.name; renderDrawer(); }),
+    active ? h("span.set-state", null, iconEl(PAGE_ICONS.check, 16), tr("In use")) : button(tr("Switch"), () => sendIpc({ type: "switch_workspace", name: workspace.name })),
+    iconButton(PAGE_ICONS.edit, tr("Change name and color"), () => { editedWorkspace = workspace.name; renderDrawer(); }),
     // The main workspace uses the browser's own profile, which has to stay.
-    workspace.jar && sureButton(PAGE_ICONS.remove, "Delete workspace", tabs ? `Close ${plural(tabs, "tab")} and delete` : "Delete", () => sendIpc({ type: "delete_workspace", name: workspace.name })));
+    workspace.jar && sureButton(PAGE_ICONS.remove, tr("Delete workspace"), tabs ? tr("Close {0} and delete", plural(tabs, tr("tab"))) : tr("Delete"), () => sendIpc({ type: "delete_workspace", name: workspace.name })));
 }
 
 function workspaceForm(workspace) {
   let color = workspace.color;
-  const name = field("Name", { value: workspace.name, maxlength: "40", onEnter: () => save() });
-  const swatches = h("div.swatches", { role: "radiogroup", "aria-label": "Color" }, WORKSPACE_COLORS.map((c) =>
-    h("button.swatch", { role: "radio", "aria-checked": String(c === color), "aria-label": "Color " + c, style: `--ws: ${c}`, onclick: (e) => {
+  const name = field(tr("Name"), { value: workspace.name, maxlength: "40", onEnter: () => save() });
+  const swatches = h("div.swatches", { role: "radiogroup", "aria-label": tr("Color") }, WORKSPACE_COLORS.map((c) =>
+    h("button.swatch", { role: "radio", "aria-checked": String(c === color), "aria-label": tr("Color ") + c, style: `--ws: ${c}`, onclick: (e) => {
       color = c;
       swatches.querySelectorAll(".swatch").forEach((s) => s.setAttribute("aria-checked", String(s === e.currentTarget)));
     } })));
@@ -944,95 +1021,95 @@ function workspaceForm(workspace) {
     close();
   };
   setTimeout(() => name.focus());
-  return h("div.set-row.stack", { onkeydown: (e) => { if (e.key === "Escape") close(); } }, line(name, swatches, h("span.grow"), button("Cancel", close), button("Save", save, "primary")));
+  return h("div.set-row.stack", { onkeydown: (e) => { if (e.key === "Escape") close(); } }, line(name, swatches, h("span.grow"), button(tr("Cancel"), close), button(tr("Save"), save, "primary")));
 }
 
 // ---- Containers ----
 PANELS.containers = {
-  title: "Containers",
-  sub: "A tab in a container has its own sign-ins, so one website can be open with several accounts side by side",
+  title: tr("Containers"),
+  sub: tr("A tab in a container has its own sign-ins, so one website can be open with several accounts side by side"),
   icon: PAGE_ICONS.containers,
   uses: (s) => [s.containers, s.tabs.map((t) => t.container)],
   render(body) {
-    const color = h("input.color", { type: "color", value: "#33b5e5", "aria-label": "Color", "data-keep": "color" });
-    const name = field("Name, such as Client A", { keep: "name", "aria-label": "Name of the new container", maxlength: "40", onEnter: () => create() });
+    const color = h("input.color", { type: "color", value: "#33b5e5", "aria-label": tr("Color"), "data-keep": "color" });
+    const name = field(tr("Name, such as Client A"), { keep: "name", "aria-label": tr("Name of the new container"), maxlength: "40", onEnter: () => create() });
     const create = () => {
       const text = name.value.trim();
       if (!text) return name.focus();
-      if (appState.containers.some((c) => c.name === text)) return window.onToast("A container with that name exists already");
+      if (appState.containers.some((c) => c.name === text)) return window.onToast(tr("A container with that name exists already"));
       name.value = "";
       sendIpc({ type: "add_container", name: text, color: color.value });
     };
     const rows = appState.containers.map((c) => {
       const open = appState.tabs.filter((t) => t.container === c.name).length;
-      return item({ lead: h("span.lead", null, h("span.dot", { style: `background: ${c.color}` })), title: c.name, sub: open ? plural(open, "open tab") : "No open tabs" },
-        button("Open tab", () => sendIpc({ type: "new_container_tab", container: c.name })),
-        sureButton(PAGE_ICONS.remove, "Delete container", "Delete", () => sendIpc({ type: "delete_container", name: c.name })));
+      return item({ lead: h("span.lead", null, h("span.dot", { style: `background: ${c.color}` })), title: c.name, sub: open ? plural(open, tr("open tab")) : tr("No open tabs") },
+        button(tr("Open tab"), () => sendIpc({ type: "new_container_tab", container: c.name })),
+        sureButton(PAGE_ICONS.remove, tr("Delete container"), tr("Delete"), () => sendIpc({ type: "delete_container", name: c.name })));
     });
     body.append(
-      group(null, null, ...(rows.length ? rows : [empty("No containers yet", "Make one below, then open a tab in it.")])),
-      group("New container", null, stack(null, null, line(color, name, button("Create", create, "primary")))),
+      group(null, null, ...(rows.length ? rows : [empty(tr("No containers yet"), tr("Make one below, then open a tab in it."))])),
+      group(tr("New container"), null, stack(null, null, line(color, name, button(tr("Create"), create, "primary")))),
     );
   },
 };
 
 // ---- AI agents ----
 PANELS.agents = {
-  title: "AI agents",
-  sub: "Programs such as Claude Code can use Zivar for you, over the Model Context Protocol (MCP)",
+  title: tr("AI agents"),
+  sub: tr("Programs such as Claude Code can use Zivar for you, over the Model Context Protocol (MCP)"),
   icon: PAGE_ICONS.agents,
   uses: (s) => [s.settings.agentAccess, s.agents],
   render(body) {
     const on = appState.settings.agentAccess;
     const { supported, taken, sessions } = appState.agents;
     const inside = sessions.filter((a) => a.allowed);
-    const access = toggle("Let AI agents use Zivar", on, () => sendIpc({ type: "toggle_agent_access" }));
+    const access = toggle(tr("Let AI agents use Zivar"), on, () => sendIpc({ type: "toggle_agent_access" }));
     access.disabled = !supported;
-    const note = !supported ? "Only on Windows for now"
-      : on && taken ? "Another Zivar window already answers AI agents. Close it, then turn this off and on."
-      : "Only programs on this computer, and only after you allow each one";
+    const note = !supported ? tr("Only on Windows for now")
+      : on && taken ? tr("Another Zivar window already answers AI agents. Close it, then turn this off and on.")
+      : tr("Only programs on this computer, and only after you allow each one");
     const setup = agentSetup();
-    const code = (text) => h("div.copy-block", null, h("pre", null, text), iconButton(PAGE_ICONS.copy, "Copy", () => copyText(text)));
+    const code = (text) => h("div.copy-block", null, h("pre", null, text), iconButton(PAGE_ICONS.copy, tr("Copy"), () => copyText(text)));
     body.append(...[
-      group(null, null, row("Let AI agents use Zivar", note, access)),
-      inside.length && group("Connected now", null, ...inside.map((agent) =>
-        item({ lead: h("span.lead", null, iconEl(PAGE_ICONS.agents)), title: agent.name }, button("Stop", () => sendIpc({ type: "stop_agent", session: agent.id }))))),
-      on && group("Connect a program", null,
-        stack("Claude Code", "Run this once in a terminal, then ask Claude Code to open a website in Zivar", code(setup.claude)),
-        stack("Another program", "For Claude Desktop, Cursor and others that read an MCP settings file", code(setup.json))),
-      group("What an agent can use", null,
-        row("Its own tabs", "They are in the container “AI agent” and not signed in to your accounts. You can sign in there yourself, if you want an agent to use an account."),
-        row("Tabs that you share", "To let it use a page where you are signed in, right-click that tab and choose “Let AI agents use this tab”. This counts for that website only, and ends when the agent leaves."),
-        row("Never", "Your saved passwords, history, files and other tabs. A website can try to trick an agent, so watch what it does with accounts that matter.")),
+      group(null, null, row(tr("Let AI agents use Zivar"), note, access)),
+      inside.length && group(tr("Connected now"), null, ...inside.map((agent) =>
+        item({ lead: h("span.lead", null, iconEl(PAGE_ICONS.agents)), title: agent.name }, button(tr("Stop"), () => sendIpc({ type: "stop_agent", session: agent.id }))))),
+      on && group(tr("Connect a program"), null,
+        stack("Claude Code", tr("Run this once in a terminal, then ask Claude Code to open a website in Zivar"), code(setup.claude)),
+        stack(tr("Another program"), tr("For Claude Desktop, Cursor and others that read an MCP settings file"), code(setup.json))),
+      group(tr("What an agent can use"), null,
+        row(tr("Its own tabs"), tr("They are in the container “AI agent” and not signed in to your accounts. You can sign in there yourself, if you want an agent to use an account.")),
+        row(tr("Tabs that you share"), tr("To let it use a page where you are signed in, right-click that tab and choose “Let AI agents use this tab”. This counts for that website only, and ends when the agent leaves.")),
+        row(tr("Never"), tr("Your saved passwords, history, files and other tabs. A website can try to trick an agent, so watch what it does with accounts that matter."))),
     ].filter(Boolean));
   },
 };
 
 // ---- Developer ----
-const DEVICES = [["desktop", "Full width"], ["laptop", "Laptop", "1280 × 800"], ["tablet", "Tablet", "768 × 1024"], ["mobile", "Phone", "390 × 844"]];
-const CONNECTIONS = [["online", "Normal"], ["fast3g", "Fast 3G", "Waits 450 ms"], ["slow3g", "Slow 3G", "Waits 1.8 s"], ["offline", "Offline", "Every request fails"]];
+const DEVICES = [["desktop", tr("Full width")], ["laptop", tr("Laptop"), "1280 × 800"], ["tablet", tr("Tablet"), "768 × 1024"], ["mobile", tr("Phone"), "390 × 844"]];
+const CONNECTIONS = [["online", tr("Normal")], ["fast3g", tr("Fast 3G"), tr("Waits 450 ms")], ["slow3g", tr("Slow 3G"), tr("Waits 1.8 s")], ["offline", tr("Offline"), tr("Every request fails")]];
 
 const websiteTabs = () => appState.tabs.filter((t) => t.workspace === appState.activeWorkspace && ownPage(t.url) === "" && siteInfo(t.url).kind !== "internal");
 
 // Which website the tools below it work on.
 function websitePicker() {
   const sites = websiteTabs();
-  if (!sites.length) return group(null, null, empty("No website open in this workspace", "Open one in another tab. The tools on this page work on it."));
+  if (!sites.length) return group(null, null, empty(tr("No website open in this workspace"), tr("Open one in another tab. The tools on this page work on it.")));
   const current = sites.some((t) => t.id === appState.pageTabId);
-  const pick = choice("Website", sites.map((t) => [String(t.id), `${t.title} (${hostOf(t.url)})`]), current ? String(appState.pageTabId) : "", (id) => sendIpc({ type: "set_page_tab", id: Number(id) }));
+  const pick = choice(tr("Website"), sites.map((t) => [String(t.id), `${t.title} (${hostOf(t.url)})`]), current ? String(appState.pageTabId) : "", (id) => sendIpc({ type: "set_page_tab", id: Number(id) }));
   if (!current) {
-    pick.prepend(h("option", { value: "", disabled: true }, "Choose a tab"));
+    pick.prepend(h("option", { value: "", disabled: true }, tr("Choose a tab")));
     pick.value = "";
   }
-  return group(null, null, row("Website", "The tab that these tools work on", pick));
+  return group(null, null, row(tr("Website"), tr("The tab that these tools work on"), pick));
 }
 
 PANELS.developer = {
-  title: "Developer",
-  sub: "Try a website under other conditions, and change what it sends and shows",
+  title: tr("Developer"),
+  sub: tr("Try a website under other conditions, and change what it sends and shows"),
   icon: PAGE_ICONS.developer,
   divider: true,
-  sections: [["page", "Page"], ["console", "Console"], ["network", "Network rules"], ["scripts", "Scripts"], ["storage", "Storage"]],
+  sections: [["page", tr("Page")], ["console", tr("Console")], ["network", tr("Network rules")], ["scripts", tr("Scripts")], ["storage", tr("Storage")]],
   uses: (s) => [s.pageTabId, s.viewportPreset, s.netThrottle, s.mockRules, s.userscripts, s.siteLocalStorage, s.siteCookies, s.settings.agentAccess, websiteTabs().map((t) => [t.id, t.title, hostOf(t.url)])],
   live: () => renderDevLogs(),
   render(body, query, section) {
@@ -1050,70 +1127,70 @@ const DEVELOPER_SECTIONS = {
     const openPort = (value) => {
       const n = Number(value);
       if (n > 0 && n < 65536) sendIpc({ type: "new_tab", url: "http://localhost:" + n });
-      else window.onToast("Enter a port between 1 and 65535");
+      else window.onToast(tr("Enter a port between 1 and 65535"));
     };
     body.append(
       websitePicker(),
-      group("Test conditions", "They count for every tab until you change them back",
-        row("Screen size", "Shows pages at the width of another device", segmented("Screen size", DEVICES, appState.viewportPreset || "desktop", (preset) => sendIpc({ type: "set_viewport", preset }))),
-        row("Connection", "Slows down or stops the fetch and XHR requests of a page", segmented("Connection", CONNECTIONS, appState.netThrottle || "online", (mode) => sendIpc({ type: "set_net_throttle", mode })))),
-      group("Inspect", null, h("div.tool-tiles", null,
+      group(tr("Test conditions"), tr("They count for every tab until you change them back"),
+        row(tr("Screen size"), tr("Shows pages at the width of another device"), segmented(tr("Screen size"), DEVICES, appState.viewportPreset || "desktop", (preset) => sendIpc({ type: "set_viewport", preset }))),
+        row(tr("Connection"), tr("Slows down or stops the fetch and XHR requests of a page"), segmented(tr("Connection"), CONNECTIONS, appState.netThrottle || "online", (mode) => sendIpc({ type: "set_net_throttle", mode })))),
+      group(tr("Inspect"), null, h("div.tool-tiles", null,
         tool("devtools"), tool("dom"), tool("color"), tool("font"),
-        tool("split", "Layout outlines", "Draws a line around every element", () => sendIpc({ type: "toggle_css_outlines" })),
-        tool("markdown", "Format JSON", "Makes a JSON page readable", () => sendIpc({ type: "format_json_page" })))),
-      group("Local servers", null, row("Open on this computer", "In a new tab",
-        ...[3000, 5173, 8000, 8080].map((n) => button(String(n), () => openPort(n))), port, button("Open", () => openPort(port.value)))),
+        tool("split", tr("Layout outlines"), tr("Draws a line around every element"), () => sendIpc({ type: "toggle_css_outlines" })),
+        tool("markdown", tr("Format JSON"), tr("Makes a JSON page readable"), () => sendIpc({ type: "format_json_page" })))),
+      group(tr("Local servers"), null, row(tr("Open on this computer"), tr("In a new tab"),
+        ...[3000, 5173, 8000, 8080].map((n) => button(String(n), () => openPort(n))), port, button(tr("Open"), () => openPort(port.value)))),
     );
   },
 
   console(body) {
-    const code = textBox("document.title", { keep: "code", "aria-label": "Code to run" });
+    const code = textBox("document.title", { keep: "code", "aria-label": tr("Code to run") });
     const run = (type, key) => () => { if (code.value.trim()) sendIpc({ type, [key]: code.value }); };
     body.append(
       websitePicker(),
-      group("Run code", null, stack("On the website above", "CSS stays until the page is loaded again", code,
-        line(button("Run JavaScript", run("run_dev_js", "code"), "primary"), button("Add CSS", run("inject_dev_css", "css"))))),
-      group("Messages", "What pages write to the console, and their fetch requests", h("div.set-row.stack", null,
-        h("div.log-box", { id: "dev-log-box" }), line(button("Clear", () => sendIpc({ type: "clear_dev_logs" }))))),
+      group(tr("Run code"), null, stack(tr("On the website above"), tr("CSS stays until the page is loaded again"), code,
+        line(button(tr("Run JavaScript"), run("run_dev_js", "code"), "primary"), button(tr("Add CSS"), run("inject_dev_css", "css"))))),
+      group(tr("Messages"), tr("What pages write to the console, and their fetch requests"), h("div.set-row.stack", null,
+        h("div.log-box", { id: "dev-log-box" }), line(button(tr("Clear"), () => sendIpc({ type: "clear_dev_logs" }))))),
     );
     renderDevLogs();
   },
 
   network(body) {
-    const url = field("Address contains, such as /api/users (* for all)", { keep: "url", "aria-label": "Address contains" });
-    const status = field("Status", { keep: "status", value: "200", inputmode: "numeric", maxlength: "3", style: "width: 80px; flex: none" });
-    const key = field("Header, such as Authorization", { keep: "key", "aria-label": "Header" });
-    const value = field("Value, such as Bearer token", { keep: "value", "aria-label": "Value of the header" });
-    const answer = textBox('{"ok": true}', { keep: "body", "aria-label": "Answer" });
+    const url = field(tr("Address contains, such as /api/users (* for all)"), { keep: "url", "aria-label": tr("Address contains") });
+    const status = field(tr("Status"), { keep: "status", value: "200", inputmode: "numeric", maxlength: "3", style: "width: 80px; flex: none" });
+    const key = field(tr("Header, such as Authorization"), { keep: "key", "aria-label": "Header" });
+    const value = field(tr("Value, such as Bearer token"), { keep: "value", "aria-label": tr("Value of the header") });
+    const answer = textBox('{"ok": true}', { keep: "body", "aria-label": tr("Answer") });
     const save = () => {
       const rule = { url_pattern: url.value.trim(), header_key: key.value.trim(), header_val: value.value, mock_status: Number(status.value) || 200, mock_body: answer.value };
       if (!rule.url_pattern || !(rule.header_key || rule.mock_body.trim())) {
-        window.onToast("Fill in the address, and a header or an answer");
+        window.onToast(tr("Fill in the address, and a header or an answer"));
         return;
       }
       url.value = key.value = value.value = answer.value = "";
       sendIpc({ type: "add_mock_rule", ...rule });
     };
     const rules = appState.mockRules.map((rule) => item(
-      { title: rule.urlPattern, sub: [rule.headerKey && `Adds ${rule.headerKey}: ${rule.headerVal}`, rule.mockBody && `Answers ${rule.mockStatus}: ${rule.mockBody.slice(0, 70)}`].filter(Boolean).join(". ") },
-      toggle("Use this rule", rule.enabled, () => sendIpc({ type: "toggle_mock_rule", id: rule.id })),
-      iconButton(PAGE_ICONS.remove, "Delete rule", () => sendIpc({ type: "delete_mock_rule", id: rule.id }))));
+      { title: rule.urlPattern, sub: [rule.headerKey && tr("Adds {0}: {1}", rule.headerKey, rule.headerVal), rule.mockBody && tr("Answers {0}: {1}", rule.mockStatus, rule.mockBody.slice(0, 70))].filter(Boolean).join(". ") },
+      toggle(tr("Use this rule"), rule.enabled, () => sendIpc({ type: "toggle_mock_rule", id: rule.id })),
+      iconButton(PAGE_ICONS.remove, tr("Delete rule"), () => sendIpc({ type: "delete_mock_rule", id: rule.id }))));
     body.append(
-      group("Rules", "They add a header to fetch and XHR requests, or answer them without asking the server", ...(rules.length ? rules : [empty("No rules yet", "Add one below to test how a page handles an answer.")])),
-      group("New rule", null,
-        stack("Which requests", null, line(url)),
-        stack("Add a header", "Optional", line(key, value)),
-        stack("Answer with", "Optional. The page gets this text instead of the answer of the server.", answer, line(h("label.with-label", null, "Status", status), h("span.grow"), button("Save rule", save, "primary")))),
+      group(tr("Rules"), tr("They add a header to fetch and XHR requests, or answer them without asking the server"), ...(rules.length ? rules : [empty(tr("No rules yet"), tr("Add one below to test how a page handles an answer."))])),
+      group(tr("New rule"), null,
+        stack(tr("Which requests"), null, line(url)),
+        stack(tr("Add a header"), tr("Optional"), line(key, value)),
+        stack(tr("Answer with"), tr("Optional. The page gets this text instead of the answer of the server."), answer, line(h("label.with-label", null, tr("Status"), status), h("span.grow"), button(tr("Save rule"), save, "primary")))),
     );
   },
 
   scripts(body) {
-    const domain = field("Website, such as github.com (* for all)", { keep: "domain", "aria-label": "Website" });
+    const domain = field(tr("Website, such as github.com (* for all)"), { keep: "domain", "aria-label": tr("Website") });
     let kind = PANELS.developer.scriptKind || "css";
-    const code = textBox("body { font-size: 16px !important; }", { keep: "code", "aria-label": "Code" });
+    const code = textBox("body { font-size: 16px !important; }", { keep: "code", "aria-label": tr("Code") });
     const save = () => {
       if (!domain.value.trim() || !code.value.trim()) {
-        window.onToast("Fill in the website and the code");
+        window.onToast(tr("Fill in the website and the code"));
         return;
       }
       sendIpc({ type: "add_userscript", domain: domain.value.trim(), kind, code: code.value });
@@ -1121,22 +1198,22 @@ const DEVELOPER_SECTIONS = {
     };
     const scripts = appState.userscripts.map((script) => item(
       { lead: h("span.tag", null, script.kind.toUpperCase()), title: script.domain, sub: script.code.slice(0, 100) },
-      toggle("Use this script", script.enabled, () => sendIpc({ type: "toggle_userscript", id: script.id })),
-      sureButton(PAGE_ICONS.remove, "Delete script", "Delete", () => sendIpc({ type: "delete_userscript", id: script.id }))));
+      toggle(tr("Use this script"), script.enabled, () => sendIpc({ type: "toggle_userscript", id: script.id })),
+      sureButton(PAGE_ICONS.remove, tr("Delete script"), tr("Delete"), () => sendIpc({ type: "delete_userscript", id: script.id }))));
     body.append(
-      group("Scripts", "Zivar adds them to the website each time it loads", ...(scripts.length ? scripts : [empty("No scripts yet", "Add your own CSS or JavaScript to a website below.")])),
-      group("New script", null, stack(null, null,
-        line(domain, segmented("Kind", [["css", "CSS"], ["js", "JavaScript"]], kind, (k) => { PANELS.developer.scriptKind = k; renderDrawer(); })),
-        code, line(button("Save script", save, "primary")))),
+      group(tr("Scripts"), tr("Zivar adds them to the website each time it loads"), ...(scripts.length ? scripts : [empty(tr("No scripts yet"), tr("Add your own CSS or JavaScript to a website below."))])),
+      group(tr("New script"), null, stack(null, null,
+        line(domain, segmented(tr("Kind"), [["css", "CSS"], ["js", "JavaScript"]], kind, (k) => { PANELS.developer.scriptKind = k; renderDrawer(); })),
+        code, line(button(tr("Save script"), save, "primary")))),
     );
   },
 
   storage(body) {
-    const kinds = [["localStorage", "Local storage"], ["cookie", "Cookie"]];
-    const kind = choice("Kind", kinds, "localStorage", () => {});
+    const kinds = [["localStorage", tr("Local storage")], ["cookie", "Cookie"]];
+    const kind = choice(tr("Kind"), kinds, "localStorage", () => {});
     kind.dataset.keep = "kind";
-    const key = field("Name", { keep: "key" });
-    const value = field("Value", { keep: "value" });
+    const key = field(tr("Name"), { keep: "key" });
+    const value = field(tr("Value"), { keep: "value" });
     const save = () => {
       if (key.value.trim()) sendIpc({ type: "set_site_storage", kind: kind.value, key: key.value.trim(), value: value.value });
     };
@@ -1145,15 +1222,15 @@ const DEVELOPER_SECTIONS = {
       ...appState.siteCookies.map(([k, v]) => ["cookie", k, v]),
     ];
     const rows = entries.map(([type, k, v]) => item(
-      { lead: h("span.tag", null, type === "cookie" ? "Cookie" : "Local"), title: k, sub: v || "Empty", hint: "Change this value", onOpen: () => { kind.value = type; key.value = k; value.value = v; value.focus(); } },
-      iconButton(PAGE_ICONS.remove, "Delete", () => sendIpc({ type: "delete_site_storage", kind: type, key: k }))));
+      { lead: h("span.tag", null, type === "cookie" ? "Cookie" : tr("Local")), title: k, sub: v || tr("Empty"), hint: tr("Change this value"), onOpen: () => { kind.value = type; key.value = k; value.value = v; value.focus(); } },
+      iconButton(PAGE_ICONS.remove, tr("Delete"), () => sendIpc({ type: "delete_site_storage", kind: type, key: k }))));
     body.append(
       websitePicker(),
-      group("Stored by this website", null,
-        ...(rows.length ? rows : [empty("Nothing loaded", "Select Load to read the local storage and cookies of the website above.")]),
-        stack(null, null, line(button(rows.length ? "Load again" : "Load", () => sendIpc({ type: "inspect_site_storage" }), rows.length ? "" : "primary"), h("span.grow"),
-          sureButton(null, "Clear all data of this website", "Clear and load again", () => sendIpc({ type: "clear_site_data" }))))),
-      group("Add or change", null, stack(null, null, line(kind, key, value, button("Save", save, "primary")))),
+      group(tr("Stored by this website"), null,
+        ...(rows.length ? rows : [empty(tr("Nothing loaded"), tr("Select Load to read the local storage and cookies of the website above."))]),
+        stack(null, null, line(button(rows.length ? tr("Load again") : tr("Load"), () => sendIpc({ type: "inspect_site_storage" }), rows.length ? "" : "primary"), h("span.grow"),
+          sureButton(null, tr("Clear all data of this website"), tr("Clear and load again"), () => sendIpc({ type: "clear_site_data" }))))),
+      group(tr("Add or change"), null, stack(null, null, line(kind, key, value, button(tr("Save"), save, "primary")))),
     );
   },
 };
@@ -1164,12 +1241,12 @@ function renderDevLogs() {
   const logs = appState.devLogs || [];
   box.replaceChildren(...(logs.length
     ? logs.map((entry) => h("div.log-row", null, h("span.log-kind." + entry.kind.replace(/\W/g, ""), null, entry.kind), h("span", null, entry.message)))
-    : [h("span.list-sub", null, "No messages yet.")]));
+    : [h("span.list-sub", null, tr("No messages yet."))]));
 }
 
 // ---- API client ----
 PANELS.api = {
-  title: "API client",
+  title: tr("API client"),
   icon: PAGE_ICONS.api,
   fill: true,
   render: (body) => ApiClient.mount(body),
@@ -1182,7 +1259,7 @@ const encodeBase64 = (text) => btoa(Array.from(new TextEncoder().encode(text), (
 // A field that shows a result, with a button to copy it.
 function result(label) {
   const pre = h("pre.api-res", { tabindex: "0", "aria-label": label });
-  const el = h("div.result", null, line(h("span.list-title.grow", null, label), iconButton(PAGE_ICONS.copy, "Copy " + label.toLowerCase(), () => copyText(pre.textContent))), pre);
+  const el = h("div.result", null, line(h("span.list-title.grow", null, label), iconButton(PAGE_ICONS.copy, tr("Copy ") + label.toLowerCase(), () => copyText(pre.textContent))), pre);
   el.set = (text) => { pre.textContent = text; el.hidden = !text; };
   el.set("");
   return el;
@@ -1199,7 +1276,7 @@ function liveResult(inputs, output, update) {
 
 const UTILITY_SECTIONS = {
   jwt(body) {
-    const input = textBox("Paste a token, such as eyJhbGciOi...", { keep: "jwt", "aria-label": "Token" });
+    const input = textBox(tr("Paste a token, such as eyJhbGciOi..."), { keep: "jwt", "aria-label": "Token" });
     const header = result("Header");
     const payload = result("Payload");
     const note = h("p.set-note");
@@ -1215,20 +1292,20 @@ const UTILITY_SECTIONS = {
         payload.set(JSON.stringify(claims, null, 2));
         if (typeof claims.exp === "number") {
           const until = new Date(claims.exp * 1000);
-          note.textContent = `${until < Date.now() ? "Expired on" : "Valid until"} ${until.toLocaleString()}`;
+          note.textContent = tr("{0} {1}", until < Date.now() ? tr("Expired on") : tr("Valid until"), until.toLocaleString(LOCALE));
         }
       } catch (_) {
-        note.textContent = "This is not a complete JWT.";
+        note.textContent = tr("This is not a complete JWT.");
       }
     });
-    body.append(group("Read a JSON Web Token", "The signature is not checked. Nothing leaves this computer.", stack(null, null, input, note, header, payload)));
+    body.append(group(tr("Read a JSON Web Token"), tr("The signature is not checked. Nothing leaves this computer."), stack(null, null, input, note, header, payload)));
   },
 
   encode(body) {
     let mode = PANELS.utilities.codec || "b64";
     let back = !!PANELS.utilities.codecBack;
-    const input = textBox("Text", { keep: "codec" });
-    const output = result("Result");
+    const input = textBox(tr("Text"), { keep: "codec" });
+    const output = result(tr("Result"));
     liveResult([input], output, () => {
       const text = input.value;
       if (!text) return "";
@@ -1236,41 +1313,41 @@ const UTILITY_SECTIONS = {
         if (mode === "url") return back ? decodeURIComponent(text) : encodeURIComponent(text);
         return back ? decodeBase64(text.trim()) : encodeBase64(text);
       } catch (_) {
-        throw new Error(mode === "url" ? "This text has a % that is not part of a code." : "This is not Base64 text.");
+        throw new Error(mode === "url" ? tr("This text has a % that is not part of a code.") : tr("This is not Base64 text."));
       }
     });
     const pick = (key) => (value) => { PANELS.utilities[key] = value; renderDrawer(); };
-    body.append(group("Encode and decode", null, stack(null, null,
-      line(segmented("Format", [["b64", "Base64"], ["url", "URL"]], mode, pick("codec")), segmented("Direction", [[false, "Encode"], [true, "Decode"]], back, pick("codecBack"))),
+    body.append(group(tr("Encode and decode"), null, stack(null, null,
+      line(segmented(tr("Format"), [["b64", "Base64"], ["url", "URL"]], mode, pick("codec")), segmented(tr("Direction"), [[false, "Encode"], [true, "Decode"]], back, pick("codecBack"))),
       input, output)));
   },
 
   time(body) {
-    const input = field("Seconds or milliseconds since 1970", { keep: "time", inputmode: "numeric" });
-    const local = result("Local time");
+    const input = field(tr("Seconds or milliseconds since 1970"), { keep: "time", inputmode: "numeric" });
+    const local = result(tr("Local time"));
     const utc = result("UTC");
     const show = (format) => () => {
       const text = input.value.trim();
       if (!text) return "";
       const n = Number(text);
       const date = new Date(Math.abs(n) < 1e11 ? n * 1000 : n);
-      if (Number.isNaN(date.getTime())) throw new Error("This is not a timestamp.");
+      if (Number.isNaN(date.getTime())) throw new Error(tr("This is not a timestamp."));
       return format(date);
     };
-    liveResult([input], local, show((d) => d.toLocaleString(undefined, { dateStyle: "full", timeStyle: "medium" })));
+    liveResult([input], local, show((d) => d.toLocaleString(LOCALE, { dateStyle: "full", timeStyle: "medium" })));
     liveResult([input], utc, show((d) => d.toISOString()));
     const now = () => {
       input.value = String(Math.floor(Date.now() / 1000));
       input.dispatchEvent(new Event("input"));
     };
-    body.append(group("Unix timestamp", null, stack(null, null, line(input, button("Now", now)), local, utc)));
+    body.append(group("Unix timestamp", null, stack(null, null, line(input, button(tr("Now"), now)), local, utc)));
   },
 
   regex(body) {
-    const pattern = field("Pattern, such as (\\w+)@(\\w+)", { keep: "pattern", "aria-label": "Pattern", style: "font-family: Consolas, monospace" });
+    const pattern = field(tr("Pattern, such as (\\w+)@(\\w+)"), { keep: "pattern", "aria-label": tr("Pattern"), style: "font-family: Consolas, monospace" });
     const flags = field("Flags", { keep: "flags", value: "gi", style: "width: 80px; flex: none; font-family: Consolas, monospace" });
-    const text = textBox("Text to search", { keep: "text" });
-    const output = result("Matches");
+    const text = textBox(tr("Text to search"), { keep: "text" });
+    const output = result(tr("Matches"));
     liveResult([pattern, flags, text], output, () => {
       if (!pattern.value || !text.value) return "";
       const re = new RegExp(pattern.value, flags.value.includes("g") ? flags.value : flags.value + "g");
@@ -1280,13 +1357,13 @@ const UTILITY_SECTIONS = {
         const groups = m.slice(1).map((g, i) => `$${i + 1} = ${JSON.stringify(g ?? null)}`).join(", ");
         found.push(`${m.index}: ${JSON.stringify(m[0])}${groups && `  (${groups})`}`);
       }
-      return found.length ? `${found.length === 200 ? "The first 200 matches" : plural(found.length, "match").replace("matchs", "matches")}\n${found.join("\n")}` : "No matches";
+      return found.length ? `${found.length === 200 ? tr("The first 200 matches") : plural(found.length, tr("match"))}\n${found.join("\n")}` : tr("No matches");
     });
-    body.append(group("Test a regular expression", null, stack(null, null, line(pattern, flags), text, output)));
+    body.append(group(tr("Test a regular expression"), null, stack(null, null, line(pattern, flags), text, output)));
   },
 
   hash(body) {
-    const input = textBox("Text", { keep: "hash" });
+    const input = textBox(tr("Text"), { keep: "hash" });
     const outputs = { "SHA-256": result("SHA-256"), "SHA-512": result("SHA-512") };
     // This page has no crypto.subtle, because it has no https address, so the app does it.
     window.onTextHashed = (algo, hex) => { if (outputs[algo] && input.value) outputs[algo].set(hex); };
@@ -1296,17 +1373,17 @@ const UTILITY_SECTIONS = {
         else output.set("");
       }
     });
-    body.append(group("Hash a text", null, stack(null, null, input, ...Object.values(outputs))));
+    body.append(group(tr("Hash a text"), null, stack(null, null, input, ...Object.values(outputs))));
   },
 
   diff(body) {
-    const a = textBox('{"id": 1, "role": "user"}', { keep: "a", "aria-label": "First JSON" });
-    const b = textBox('{"id": 1, "role": "admin"}', { keep: "b", "aria-label": "Second JSON" });
-    const output = result("Differences");
+    const a = textBox('{"id": 1, "role": "user"}', { keep: "a", "aria-label": tr("First JSON") });
+    const b = textBox('{"id": 1, "role": "admin"}', { keep: "b", "aria-label": tr("Second JSON") });
+    const output = result(tr("Differences"));
     liveResult([a, b], output, () => {
       if (!a.value.trim() || !b.value.trim()) return "";
       const read = (box, name) => {
-        try { return JSON.parse(box.value); } catch (err) { throw new Error(`${name} is not valid JSON: ${err.message}`); }
+        try { return JSON.parse(box.value); } catch (err) { throw new Error(tr("{0} is not valid JSON: {1}", name, err.message)); }
       };
       const lines = [];
       const isObject = (x) => x !== null && typeof x === "object" && !Array.isArray(x);
@@ -1319,19 +1396,19 @@ const UTILITY_SECTIONS = {
             else walk(x[key], y[key], at);
           }
         } else if (JSON.stringify(x) !== JSON.stringify(y)) {
-          lines.push(`~ ${path || "(all)"}: ${JSON.stringify(x)} became ${JSON.stringify(y)}`);
+          lines.push(tr("~ {0}: {1} became {2}", path || tr("(all)"), JSON.stringify(x), JSON.stringify(y)));
         }
       };
-      walk(read(a, "The first text"), read(b, "The second text"), "");
-      return lines.join("\n") || "Both are the same";
+      walk(read(a, tr("The first text")), read(b, tr("The second text")), "");
+      return lines.join("\n") || tr("Both are the same");
     });
-    body.append(group("Compare two JSON texts", null, stack(null, null, h("div.set-line.halves", null, a, b), output)));
+    body.append(group(tr("Compare two JSON texts"), null, stack(null, null, h("div.set-line.halves", null, a, b), output)));
   },
 };
 
 PANELS.utilities = {
-  title: "Dev utilities",
-  sub: "They work without a connection. Nothing you enter leaves this computer.",
+  title: tr("Dev utilities"),
+  sub: tr("They work without a connection. Nothing you enter leaves this computer."),
   icon: PAGE_ICONS.utilities,
   sections: [["jwt", "JWT"], ["encode", "Encode"], ["time", "Timestamp"], ["regex", "Regex"], ["hash", "Hash"], ["diff", "JSON diff"]],
   render(body, query, section) {
@@ -1341,7 +1418,7 @@ PANELS.utilities = {
 
 // ---- About ----
 PANELS.about = {
-  title: "About Zivar",
+  title: tr("About Zivar"),
   icon: ICONS.info,
   divider: true,
   uses: (s) => s.version,
@@ -1353,10 +1430,10 @@ PANELS.about = {
       group(null, null,
         h("div.set-row.about-app", null, logo,
           h("div.set-text", null,
-            h("h2", null, "Zivar Browser"),
-            h("div.list-sub", { id: "about-version" }, `Version ${appState.version}`),
+            h("h2", null, tr("Zivar Browser")),
+            h("div.list-sub", { id: "about-version" }, tr("Version {0}", appState.version)),
             h("button.about-link", { title: website, onclick: () => sendIpc({ type: "new_tab", url: website }) }, "zivar.my.id")))),
-      group("Updates", null,
+      group(tr("Updates"), null,
         h("div.set-row.about-update", null,
           h("div.set-text", { role: "status" }, h("div.list-title", { id: "update-title" }), h("div.list-sub", { id: "update-note" })),
           button("", () => sendIpc({ type: updateView().action }), "primary", { id: "update-btn" }),
@@ -1376,9 +1453,9 @@ window.onTools = (state) => {
 };
 
 const TOOL_USES = {
-  "yt-dlp": ["Finds and downloads the videos of websites", "https://github.com/yt-dlp/yt-dlp"],
-  Deno: ["Runs the scripts that some video websites need", "https://deno.com/"],
-  FFmpeg: ["Puts picture, sound and subtitles into one file", "https://ffmpeg.org/"],
+  "yt-dlp": [tr("Finds and downloads the videos of websites"), "https://github.com/yt-dlp/yt-dlp"],
+  Deno: [tr("Runs the scripts that some video websites need"), "https://deno.com/"],
+  FFmpeg: [tr("Puts picture, sound and subtitles into one file"), "https://ffmpeg.org/"],
 };
 
 function drawTools() {
@@ -1390,19 +1467,19 @@ function drawTools() {
   const rows = tools.map((tool) => {
     const [use, website] = TOOL_USES[tool.name];
     return item({ title: tool.name, sub: use, hint: website, onOpen: () => sendIpc({ type: "new_tab", url: website }) },
-      h("span.list-sub", null, isThere(tool) ? tool.version || "Installed" : "Not installed"));
+      h("span.list-sub", null, isThere(tool) ? tool.version || tr("Installed") : tr("Not installed")));
   });
   const all = tools.every(isThere);
-  const note = problem || (isBusy ? `${percent}% done. You can keep browsing.`
-    : !canInstall ? "Install the missing ones with the package manager of your system. Deno is only needed for YouTube."
-    : all ? "Zivar keeps them up to date. They run only while a video needs them." : `Downloads them once from GitHub, about ${megabytes} MB. Zivar also asks when a video needs them.`);
+  const note = say(problem) || (isBusy ? tr("{0}% done. You can keep browsing.", percent)
+    : !canInstall ? tr("Install the missing ones with the package manager of your system. Deno is only needed for YouTube.")
+    : all ? tr("Zivar keeps them up to date. They run only while a video needs them.") : tr("Downloads them once from GitHub, about {0} MB. Zivar also asks when a video needs them.", megabytes));
   const change = h("div.set-row.about-update", null,
-    h("div.set-text", { role: "status" }, h("div.list-title", null, isBusy ? "Downloading additional tools" : all ? "All tools are installed" : "Not all tools are installed"), h("div.list-sub", null, note)),
+    h("div.set-text", { role: "status" }, h("div.list-title", null, isBusy ? tr("Downloading additional tools") : all ? tr("All tools are installed") : tr("Not all tools are installed")), h("div.list-sub", null, note)),
     canInstall && !isBusy && (tools.some(isThere) && all
-      ? sureButton(null, "Remove", "Remove the tools", () => sendIpc({ type: "remove_tools" }))
-      : button("Download", () => { window.onTools({ ...toolsState, percent: 0, problem: null }); sendIpc({ type: "install_tools" }); })),
-    isBusy && h("progress", { max: 100, value: percent, "aria-label": "Progress" }));
-  box.replaceChildren(group("Additional tools", "Optional. They are only for videos that are not a plain file, such as YouTube. Everything else works without them.", ...rows, change));
+      ? sureButton(null, tr("Remove"), tr("Remove the tools"), () => sendIpc({ type: "remove_tools" }))
+      : button(tr("Download"), () => { window.onTools({ ...toolsState, percent: 0, problem: null }); sendIpc({ type: "install_tools" }); })),
+    isBusy && h("progress", { max: 100, value: percent, "aria-label": tr("Progress") }));
+  box.replaceChildren(group(tr("Additional tools"), tr("Optional. They are only for videos that are not a plain file, such as YouTube. Everything else works without them."), ...rows, change));
 }
 
 // How far the update is. The app reports it; null until the person asks for an update.
@@ -1418,21 +1495,21 @@ function updateView() {
   const mb = (bytes) => (bytes / 1048576).toFixed(1);
   switch (u.phase) {
     case "checking":
-      return { title: "Checking for updates", note: "This takes a moment." };
+      return { title: tr("Checking for updates"), note: tr("This takes a moment.") };
     case "latest":
-      return { title: "Zivar is up to date", note: `Version ${appState.version} is the newest version.`, button: "Check for updates", action: "update_install" };
+      return { title: tr("Zivar is up to date"), note: tr("Version {0} is the newest version.", appState.version), button: tr("Check for updates"), action: "update_install" };
     case "available":
-      return { title: `Zivar ${u.version} is available`, note: "This copy of Zivar cannot update itself. Download the new version from its release page.", button: "Open release page", action: "open_releases" };
+      return { title: tr("Zivar {0} is available", u.version), note: tr("This copy of Zivar cannot update itself. Download the new version from its release page."), button: tr("Open release page"), action: "open_releases" };
     case "downloading":
-      return { title: `Downloading Zivar ${u.version}`, note: `${mb(u.received)} of ${mb(u.total)} MB. You can keep browsing.`, progress: (u.received / u.total) * 90 };
+      return { title: tr("Downloading Zivar {0}", u.version), note: tr("{0} of {1} MB. You can keep browsing.", mb(u.received), mb(u.total)), progress: (u.received / u.total) * 90 };
     case "installing":
-      return { title: `Installing Zivar ${u.version}`, note: "Almost done. You can keep browsing.", progress: 90 + u.percent / 10 };
+      return { title: tr("Installing Zivar {0}", u.version), note: tr("Almost done. You can keep browsing."), progress: 90 + u.percent / 10 };
     case "ready":
-      return { title: `Zivar ${u.version} is installed`, note: "Restart the browser to use it. Your tabs open again, except incognito tabs.", button: "Restart browser", action: "restart" };
+      return { title: tr("Zivar {0} is installed", u.version), note: tr("Restart the browser to use it. Your tabs open again, except incognito tabs."), button: tr("Restart browser"), action: "restart" };
     case "failed":
-      return { title: "Zivar was not updated", note: u.message, button: "Try again", action: "update_install" };
+      return { title: tr("Zivar was not updated"), note: say(u.message), button: tr("Try again"), action: "update_install" };
     default:
-      return { title: "Get the newest version", note: "Zivar downloads and installs it while you keep browsing.", button: "Check for updates", action: "update_install" };
+      return { title: tr("Get the newest version"), note: tr("Zivar downloads and installs it while you keep browsing."), button: tr("Check for updates"), action: "update_install" };
   }
 }
 
@@ -1563,7 +1640,7 @@ function filterSettings() {
     shown += any;
   }
   drawerBody.querySelector(".set-empty")?.remove();
-  if (!shown) drawerBody.append(empty("No setting matches", "Try another word."));
+  if (!shown) drawerBody.append(empty(tr("No setting matches"), tr("Try another word.")));
 }
 
 drawerSearch.addEventListener("input", () => {
@@ -1613,20 +1690,20 @@ function renderWorkspaces() {
   if (workspaceMenu.dataset.drawn === key) return;
   workspaceMenu.dataset.drawn = key;
   workspaceChip.replaceChildren(workspaceBadge(current), h("span.ws-name", null, current.name));
-  workspaceChip.title = `Workspace: ${current.name}`;
+  workspaceChip.title = tr("Workspace: {0}", current.name);
   workspaceCard.replaceChildren(workspaceBadge(current),
-    h("span.set-text", null, h("span.list-title", null, current.name), h("span.list-sub", null, plural(tabsIn(current.name), "tab"))),
+    h("span.set-text", null, h("span.list-title", null, current.name), h("span.list-sub", null, plural(tabsIn(current.name), tr("tab")))),
     iconEl('<path d="m8 10 4-4 4 4M8 14l4 4 4-4"/>', 16));
   const entry = (lead, text, note, onclick, props) => h("button.menu-item", { role: "menuitem", ...props, onclick: () => { closePop(); onclick(); } }, lead, h("span", null, text), note && h("em", null, note));
   workspaceMenu.replaceChildren(
-    h("div.menu-note", null, "Each has its own tabs and sign-ins"),
+    h("div.menu-note", null, tr("Each has its own tabs and sign-ins")),
     ...names.map((w) => {
       const active = w === current;
-      return entry(workspaceBadge(w), w.name, active ? "In use" : plural(tabsIn(w.name), "tab"), () => { if (!active) sendIpc({ type: "switch_workspace", name: w.name }); }, { role: "menuitemradio", "aria-checked": String(active) });
+      return entry(workspaceBadge(w), w.name, active ? tr("In use") : plural(tabsIn(w.name), tr("tab")), () => { if (!active) sendIpc({ type: "switch_workspace", name: w.name }); }, { role: "menuitemradio", "aria-checked": String(active) });
     }),
     h("div.menu-sep"),
-    entry(iconEl(PAGE_ICONS.plus, 16), "New workspace", null, () => { focusNext = "ws-name"; openPanel("workspaces"); if (isDrawerOpen && currentPanel === "workspaces") renderDrawer(); }),
-    entry(iconEl(PAGE_ICONS.settings, 16), "Manage workspaces", null, () => openPanel("workspaces")),
+    entry(iconEl(PAGE_ICONS.plus, 16), tr("New workspace"), null, () => { focusNext = "ws-name"; openPanel("workspaces"); if (isDrawerOpen && currentPanel === "workspaces") renderDrawer(); }),
+    entry(iconEl(PAGE_ICONS.settings, 16), tr("Manage workspaces"), null, () => openPanel("workspaces")),
   );
 }
 for (const anchor of [workspaceChip, workspaceCard]) anchor.addEventListener("click", () => togglePop(workspaceMenu, { anchor }));
