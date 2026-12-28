@@ -12,6 +12,7 @@ mod download_engine;
 mod download_rules;
 mod downloads;
 mod error_page;
+mod fill;
 mod grabber;
 mod groups;
 mod import;
@@ -734,11 +735,26 @@ enum IpcCommand {
     InspectSiteStorage,
     SetSiteStorage { kind: String, key: String, value: String },
     DeleteSiteStorage { kind: String, key: String },
-    UnlockVault { master: String },
+    /// `stay` lets the vault open by itself on this computer from now on.
+    UnlockVault { master: String, #[serde(default)] stay: bool },
+    SetVaultStay { stay: bool },
     LockVault,
     AddVaultEntry { domain: String, username: String, password: String },
     DeleteVaultEntry { id: u32 },
     AutofillVault { id: u32 },
+    /// What the person does with the question about a login, see `fill::Ask`.
+    AnswerLogin { id: u32, answer: LoginAnswer },
+    /// Picks a login or details from the list under a field.
+    FillLogin { id: u32 },
+    FillProfile { id: u32 },
+    /// The person closed that list, so the page gets the focus back.
+    CloseFill,
+    /// The list went away because the person went somewhere else.
+    ForgetFill,
+    SaveProfile { profile: fill::Profile },
+    /// Asks again about the logins of this site.
+    AllowSaving { host: String },
+    SetPasswordSettings { offer: bool, fill: bool },
     NewContainerTab { container: String, url: Option<String> },
     AddContainer { name: String, color: String },
     DeleteContainer { name: String },
@@ -854,6 +870,15 @@ impl IpcCommand {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "step", rename_all = "snake_case")]
+enum LoginAnswer {
+    /// `master` opens the vault, or makes it, when it is not open.
+    Save { username: String, master: Option<String>, stay: bool },
+    Later,
+    Never,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "step", rename_all = "snake_case")]
 enum VideoAnswer {
     /// Gets the programs that this needs.
     Install,
@@ -931,6 +956,7 @@ impl VideoAsk {
 enum ContentIpc {
     /// The person wants to download a video of this page.
     Video(video::Asked),
+    Fill(fill::PageEvent),
     Shortcut { action: String },
     DevLog { kind: String, message: String },
     SiteStorage {
@@ -1009,6 +1035,10 @@ enum UserEvent {
     Engine(download_engine::Event),
     /// The person clicked the download button on a video of this tab.
     VideoAsked(u32, video::Asked),
+    /// Something about logins or forms on the page with this address.
+    Fill { tab: u32, address: String, event: fill::PageEvent },
+    /// Time to see whether the login in this tab worked.
+    LoginSettled(u32),
     /// What the server says about a video that is a plain file.
     VideoFile { ask: u32, login: download_engine::Login, found: Result<download_engine::Found, String> },
     VideoFound { ask: u32, found: Result<video::Found, String> },
@@ -1126,6 +1156,7 @@ struct ExtraUiState {
     vault_unlocked: bool,
     vault_master: Option<String>,
     vault_entries: Vec<vault::VaultEntry>,
+    vault_stays_open: bool,
     site_local_storage: Vec<(String, String)>,
     site_cookies: Vec<(String, String)>,
     net_throttle: String,
@@ -1191,6 +1222,10 @@ struct BrowserState<'a> {
     vault_exists: bool,
     vault_unlocked: bool,
     vault_entries: &'a [vault::VaultEntry],
+    vault_stays_open: bool,
+    vault_can_stay_open: bool,
+    profiles: &'a [fill::Profile],
+    never_save: &'a [String],
     site_local_storage: &'a [(String, String)],
     site_cookies: &'a [(String, String)],
     viewport_preset: &'a str,
@@ -1237,6 +1272,23 @@ struct Tab {
     /// Until when the page must be able to notice a click on its notification.
     notifying_until: Option<Instant>,
     webview: WebView,
+}
+
+impl ExtraUiState {
+    /// The saved logins, or `None` while the vault is locked.
+    fn logins(&self) -> Option<&[vault::VaultEntry]> {
+        self.vault_unlocked.then_some(self.vault_entries.as_slice())
+    }
+
+    fn open_vault(&mut self, master: String, stay: bool) -> Result<(), String> {
+        self.vault_entries = vault::unlock_or_create(&master)?;
+        self.vault_unlocked = true;
+        if stay && !self.vault_stays_open {
+            self.vault_stays_open = vault::stay_open(&master).is_ok();
+        }
+        self.vault_master = Some(master);
+        Ok(())
+    }
 }
 
 impl Tab {
@@ -1434,7 +1486,7 @@ fn normalize_url(input: &str, search_engine: &str) -> String {
     search.to_string()
 }
 
-const MAX_OVERLAYS: usize = 4;
+const MAX_OVERLAYS: usize = 6;
 const OVERLAY_RADIUS: f64 = 10.0;
 
 /// A panel of the browser UI beside the page. It takes room from the page.
@@ -1963,6 +2015,7 @@ fn create_tab(
     init_script.push_str(CONTENT_SHORTCUT_JS);
     init_script.push_str(DEV_INSPECTOR_JS);
     init_script.push_str(PASSKEY_BRIDGE_JS);
+    init_script.push_str(fill::PAGE_JS);
     #[cfg(target_os = "windows")]
     init_script.push_str(push::PAGE_JS);
     #[cfg(not(target_os = "windows"))]
@@ -1998,11 +2051,17 @@ fn create_tab(
         .with_hotkeys_zoom(true)
         .with_devtools(true)
         .with_initialization_script(&init_script)
+        // Two lists under one field would cover each other.
+        .with_general_autofill_enabled(!fill::HAS_PROFILES.load(Ordering::Relaxed))
         .with_ipc_handler(move |req| {
             if let Ok(msg) = serde_json::from_str::<ContentIpc>(req.body()) {
                 match msg {
                     ContentIpc::Video(asked) => {
                         let _ = shortcut_proxy.send_event(UserEvent::VideoAsked(id, asked));
+                    }
+                    ContentIpc::Fill(event) => {
+                        let address = req.uri().to_string();
+                        let _ = shortcut_proxy.send_event(UserEvent::Fill { tab: id, address, event });
                     }
                     ContentIpc::Shortcut { action } if action == "middle_down" => {
                         #[cfg(target_os = "windows")]
@@ -2682,6 +2741,22 @@ fn attach_request_blocker(webview: &WebView, adblock_flag: &Arc<AtomicBool>) {
 #[cfg(not(target_os = "windows"))]
 fn attach_request_blocker(_webview: &WebView, _adblock_flag: &Arc<AtomicBool>) {}
 
+/// Turns the suggestions of WebView2 itself on or off, from the next page on.
+#[cfg(target_os = "windows")]
+fn set_general_autofill(webview: &WebView, on: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings4;
+    use windows::core::Interface;
+    unsafe {
+        let settings = webview.controller().CoreWebView2().and_then(|w| w.Settings());
+        if let Ok(settings) = settings.and_then(|s| s.cast::<ICoreWebView2Settings4>()) {
+            let _ = settings.SetIsGeneralAutofillEnabled(on);
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn set_general_autofill(_webview: &WebView, _on: bool) {}
+
 #[cfg(target_os = "windows")]
 fn set_webview_low_memory(webview: &WebView) {
     let _ = webview.set_memory_usage_level(wry::MemoryUsageLevel::Low);
@@ -2835,6 +2910,10 @@ fn sync_chrome_ui(
         } else {
             &[]
         },
+        vault_stays_open: extra.vault_stays_open,
+        vault_can_stay_open: vault::CAN_STAY_OPEN,
+        profiles: &data.profiles,
+        never_save: &data.never_save,
         site_local_storage: &extra.site_local_storage,
         site_cookies: &extra.site_cookies,
         viewport_preset,
@@ -2874,6 +2953,7 @@ fn main() -> wry::Result<()> {
     tab_events::BLOCK_POPUPS.store(data.settings.block_popups, Ordering::Relaxed);
     storage::set_downloads_dir(&data.settings.download_dir);
     download_rules::use_settings(&data.settings.downloads);
+    fill::HAS_PROFILES.store(!data.profiles.is_empty(), Ordering::Relaxed);
     let next_download_id = Arc::new(std::sync::atomic::AtomicU32::new(
         data.downloads.iter().map(|d| d.id).max().unwrap_or(0) + 1,
     ));
@@ -3013,6 +3093,15 @@ fn main() -> wry::Result<()> {
     if data.settings.agent_access && extra_ui.agents.supported {
         extra_ui.agents.enable(true, &proxy);
     }
+    extra_ui.vault_stays_open = vault::stays_open();
+    if let Some((master, entries)) = vault::open_by_itself() {
+        extra_ui.vault_unlocked = true;
+        extra_ui.vault_master = Some(master);
+        extra_ui.vault_entries = entries;
+    }
+    let mut logins = fill::Logins::default();
+    // The field with the list of logins or details under it.
+    let mut fill_field: Option<fill::Field> = None;
     // Closed tabs of the last session still know their groups, so new ones need other ids.
     let mut next_group_id: u32 =
         data.session.iter().filter_map(|t| t.group.as_ref()).map(|g| g.id).max().unwrap_or(0) + 1;
@@ -3314,6 +3403,89 @@ fn main() -> wry::Result<()> {
                 let _ = proxy.send_event(UserEvent::IpcMessage($command));
             };
         }
+        macro_rules! show_login_asks {
+            () => {
+                let cards = logins.cards(extra_ui.logins());
+                let _ = chrome_webview.evaluate_script(&format!("window.onLoginAsks({cards});"));
+            };
+        }
+        // Whether Zivar may help on this page. An AI agent must not get to anything saved.
+        macro_rules! may_fill {
+            ($tab:expr) => {
+                !(data.settings.agent_access && $tab.is_open_to_agents())
+            };
+        }
+        // Fills in the login of a page that asks for one, when it is clear which one.
+        macro_rules! fill_by_itself {
+            ($tab:expr) => {
+                if let (Some((site, form)), Some(tab)) = (logins.forms.get(&$tab), tabs.get(&$tab)) {
+                    let wanted = data.settings.fill_passwords && *form != fill::FormKind::New && !tab.incognito;
+                    let entry = extra_ui.logins().and_then(|entries| fill::only_login(entries, site));
+                    if let Some(entry) = entry.filter(|_| wanted && may_fill!(tab)) {
+                        let _ = tab.webview.evaluate_script(&fill::login_script(entry, site, true));
+                    }
+                }
+            };
+        }
+        // Offers to save the login that was typed in this tab.
+        macro_rules! offer_login {
+            ($tab:expr) => {
+                if let Some(ask) = logins.worked($tab) {
+                    let is_known = extra_ui.logins().is_some_and(|entries| {
+                        fill::change(entries, &ask.host, &ask.username, &ask.password) == fill::Change::Nothing
+                    });
+                    if !is_known {
+                        logins.ask(ask);
+                        show_login_asks!();
+                    }
+                }
+            };
+        }
+        macro_rules! close_fill {
+            () => {
+                if fill_field.take().is_some() {
+                    let _ = chrome_webview.evaluate_script("window.onFill(null);");
+                }
+            };
+        }
+        // Shows the list for `fill_field`, or none when there is nothing to put in it.
+        macro_rules! show_fill {
+            ($by_key:expr) => {
+                let shown = fill_field.as_ref().and_then(|field| Some((field, tabs.get(&field.tab)?)));
+                let shown = shown.filter(|(field, tab)| {
+                    (field.tab == active_tab || split_tab == Some(field.tab)) && may_fill!(tab)
+                });
+                let card = shown.and_then(|(field, tab)| {
+                    let scale = window.scale_factor();
+                    let place = tab.webview.bounds().ok()?.position.to_logical::<f64>(scale);
+                    field.card(extra_ui.logins(), &data.profiles, (place.x, place.y), tab.zoom)
+                });
+                match card {
+                    Some(card) => {
+                        if $by_key {
+                            let _ = chrome_webview.focus();
+                        }
+                        let _ = chrome_webview.evaluate_script(&format!("window.onFill({card}, {});", $by_key));
+                    }
+                    None => close_fill!(),
+                }
+            };
+        }
+        // Does what has waited for the vault.
+        macro_rules! after_unlock {
+            () => {
+                let known: Vec<u32> = logins.asks.iter().filter(|ask| {
+                    let change = fill::change(&extra_ui.vault_entries, &ask.host, &ask.username, &ask.password);
+                    change == fill::Change::Nothing
+                }).map(|ask| ask.id).collect();
+                logins.asks.retain(|ask| !known.contains(&ask.id));
+                show_login_asks!();
+                let waiting: Vec<u32> = logins.forms.keys().copied().collect();
+                for id in waiting {
+                    fill_by_itself!(id);
+                }
+            };
+        }
         #[cfg(target_os = "windows")]
         if in_front.0 != active_tab {
             in_front = (active_tab, std::time::Instant::now());
@@ -3365,6 +3537,12 @@ fn main() -> wry::Result<()> {
         macro_rules! discard_tab {
             ($tab:expr) => {
                 let removed = $tab;
+                if logins.close(removed.id) {
+                    show_login_asks!();
+                }
+                if fill_field.as_ref().is_some_and(|field| field.tab == removed.id) {
+                    close_fill!();
+                }
                 #[cfg(target_os = "windows")]
                 {
                     drop_asks!(removed.id);
@@ -3906,6 +4084,18 @@ fn main() -> wry::Result<()> {
                     }
                 }
                 UserEvent::PageLoading(id, loading) => {
+                    if loading {
+                        logins.leaves(id);
+                        if fill_field.as_ref().is_some_and(|field| field.tab == id) {
+                            close_fill!();
+                        }
+                    } else if logins.waits(id) {
+                        let later = proxy.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(fill::SETTLES_IN);
+                            let _ = later.send_event(UserEvent::LoginSettled(id));
+                        });
+                    }
                     #[cfg(target_os = "windows")]
                     if loading {
                         drop_asks!(id);
@@ -4513,6 +4703,42 @@ fn main() -> wry::Result<()> {
                         }
                     } else if data.settings.downloads.has_type(&download_rules::name_from_url(&url)) {
                         with_logins!(jar.clone(), false, vec![url.clone()], Wish::Copied { url, jar });
+                    }
+                }
+                UserEvent::Fill { tab: id, address, event } => {
+                    use fill::PageEvent;
+                    let Some(tab) = tabs.get(&id) else { return };
+                    let Some(site) = fill::Site::of(&address).filter(|_| may_fill!(tab)) else { return };
+                    match event {
+                        PageEvent::Form { form } => {
+                            if logins.form(id, site, form) {
+                                show_login_asks!();
+                            }
+                            fill_by_itself!(id);
+                        }
+                        PageEvent::Typed { form, username, password } => {
+                            let is_wanted = data.settings.offer_passwords && !tab.incognito;
+                            if is_wanted && !fill::is_skipped(&data.never_save, &site.host) {
+                                logins.typed(id, site, form, &username, &password);
+                            }
+                        }
+                        PageEvent::Done => {
+                            offer_login!(id);
+                        }
+                        PageEvent::Field { x, y, width, height, kinds, by_key } => {
+                            fill_field = Some(fill::Field { tab: id, site, kinds, area: [x, y, width, height] });
+                            show_fill!(by_key);
+                        }
+                        PageEvent::Left => {
+                            if fill_field.as_ref().is_some_and(|field| field.tab == id) {
+                                close_fill!();
+                            }
+                        }
+                    }
+                }
+                UserEvent::LoginSettled(id) => {
+                    if logins.waits(id) {
+                        offer_login!(id);
                     }
                 }
                 UserEvent::VideoAsked(tab, asked) => {
@@ -7195,40 +7421,137 @@ fn main() -> wry::Result<()> {
                             }
                         }
                     }
-                    IpcCommand::UnlockVault { master } => {
-                        match vault::unlock_or_create(&master) {
-                            Ok(entries) => {
-                                extra_ui.vault_unlocked = true;
-                                extra_ui.vault_master = Some(master);
-                                extra_ui.vault_entries = entries;
-                                sync_chrome_ui(
-                                    &chrome_webview,
-                                    &tabs,
-                                    &tab_order,
-                                    active_tab,
-                                    split_tab,
-                                    &data,
-                                    &downloads,
-                                    &active_workspace,
-                                    &dev_logs,
-                                    &extra_ui,
-                                    &viewport_preset,
-                                    blocked_count,
-                                );
+                    IpcCommand::UnlockVault { master, stay } => {
+                        match extra_ui.open_vault(master, stay) {
+                            Ok(()) => {
+                                sync!();
+                                after_unlock!();
+                                // The person was about to pick a login.
+                                show_fill!(false);
                             }
-                            Err(err) => {
-                                if let Ok(msg_json) = serde_json::to_string(&err) {
-                                    let _ = chrome_webview.evaluate_script(&format!(
-                                        "if(window.onToast) window.onToast({msg_json});"
-                                    ));
+                            Err(problem) => {
+                                if let Ok(problem) = serde_json::to_string(&problem) {
+                                    let _ = chrome_webview.evaluate_script(&format!("window.onVaultProblem({problem});"));
                                 }
                             }
                         }
+                    }
+                    IpcCommand::SetVaultStay { stay } => {
+                        if stay {
+                            let kept = extra_ui.vault_master.as_deref().map(vault::stay_open);
+                            if let Some(Err(problem)) = kept {
+                                toast(&chrome_webview, &problem);
+                            }
+                        } else {
+                            vault::ask_again();
+                        }
+                        extra_ui.vault_stays_open = vault::stays_open();
+                        sync!();
+                    }
+                    IpcCommand::AnswerLogin { id, answer } => {
+                        let Some(at) = logins.asks.iter().position(|ask| ask.id == id) else { return };
+                        let host = logins.asks[at].host.clone();
+                        match answer {
+                            LoginAnswer::Save { username, master, stay } => {
+                                let was_locked = !extra_ui.vault_unlocked;
+                                let opened = match master {
+                                    Some(master) if was_locked => extra_ui.open_vault(master, stay),
+                                    None if was_locked => Err("Enter your master password".to_string()),
+                                    _ => Ok(()),
+                                };
+                                let saved = opened.and_then(|()| {
+                                    let mut entries = extra_ui.vault_entries.clone();
+                                    let password = &logins.asks[at].password;
+                                    let change = fill::save(&mut entries, &host, username.trim(), password);
+                                    vault::save_vault(extra_ui.vault_master.as_deref().unwrap_or_default(), &entries)?;
+                                    extra_ui.vault_entries = entries;
+                                    Ok(change)
+                                });
+                                match saved {
+                                    Ok(change) => {
+                                        logins.asks.remove(at);
+                                        let done = if matches!(change, fill::Change::Update(_)) { "Password updated" } else { "Password saved" };
+                                        toast(&chrome_webview, &format!("{done} for {host}"));
+                                    }
+                                    Err(problem) => {
+                                        if let Ok(problem) = serde_json::to_string(&problem) {
+                                            let _ = chrome_webview.evaluate_script(&format!("window.onVaultProblem({problem});"));
+                                        }
+                                        return;
+                                    }
+                                }
+                                if was_locked {
+                                    after_unlock!();
+                                }
+                            }
+                            LoginAnswer::Later => {
+                                logins.asks.remove(at);
+                            }
+                            LoginAnswer::Never => {
+                                logins.asks.remove(at);
+                                fill::skip(&mut data.never_save, &host);
+                                storage::save_data(&data);
+                            }
+                        }
+                        show_login_asks!();
+                        sync!();
+                        focus_tab!();
+                    }
+                    IpcCommand::FillLogin { id } => {
+                        if let Some(field) = fill_field.take() {
+                            let entry = extra_ui.logins().and_then(|entries| {
+                                fill::logins(entries, &field.site).into_iter().find(|e| e.id == id)
+                            });
+                            if let (Some(entry), Some(tab)) = (entry, tabs.get(&field.tab).filter(|t| may_fill!(t))) {
+                                let _ = tab.webview.focus();
+                                let _ = tab.webview.evaluate_script(&fill::login_script(entry, &field.site, false));
+                            }
+                        }
+                    }
+                    IpcCommand::FillProfile { id } => {
+                        if let Some(field) = fill_field.take() {
+                            let profile = data.profiles.iter().find(|p| p.id == id);
+                            if let (Some(profile), Some(tab)) = (profile, tabs.get(&field.tab).filter(|t| may_fill!(t))) {
+                                let _ = tab.webview.focus();
+                                let _ = tab.webview.evaluate_script(&fill::profile_script(profile, &field.kinds, &field.site));
+                            }
+                        }
+                    }
+                    IpcCommand::CloseFill => {
+                        if let Some(tab) = fill_field.take().and_then(|field| tabs.get(&field.tab)) {
+                            let _ = tab.webview.focus();
+                        }
+                    }
+                    IpcCommand::ForgetFill => fill_field = None,
+                    IpcCommand::SaveProfile { profile } => {
+                        fill::save_profile(&mut data.profiles, profile);
+                        storage::save_data(&data);
+                        let has_any = !data.profiles.is_empty();
+                        if fill::HAS_PROFILES.swap(has_any, Ordering::Relaxed) != has_any {
+                            for tab in tabs.values() {
+                                set_general_autofill(&tab.webview, !has_any);
+                            }
+                        }
+                        sync!();
+                    }
+                    IpcCommand::AllowSaving { host } => {
+                        data.never_save.retain(|skipped| *skipped != host);
+                        storage::save_data(&data);
+                        sync!();
+                    }
+                    IpcCommand::SetPasswordSettings { offer, fill } => {
+                        data.settings.offer_passwords = offer;
+                        data.settings.fill_passwords = fill;
+                        storage::save_data(&data);
+                        sync!();
                     }
                     IpcCommand::LockVault => {
                         extra_ui.vault_unlocked = false;
                         extra_ui.vault_master = None;
                         extra_ui.vault_entries.clear();
+                        vault::ask_again();
+                        extra_ui.vault_stays_open = false;
+                        close_fill!();
                         sync_chrome_ui(
                             &chrome_webview,
                             &tabs,
@@ -7304,32 +7627,10 @@ fn main() -> wry::Result<()> {
                         }
                     }
                     IpcCommand::AutofillVault { id } => {
-                        if extra_ui.vault_unlocked {
-                            if let (Some(entry), Some(tab)) = (
-                                extra_ui.vault_entries.iter().find(|e| e.id == id),
-                                tabs.get(&active_tab),
-                            ) {
-                                if let (Ok(u_json), Ok(p_json)) = (
-                                    serde_json::to_string(&entry.username),
-                                    serde_json::to_string(&entry.password),
-                                ) {
-                                    let script = format!(
-                                        r#"(function(){{
-  const setVal = (el, val) => {{
-    if (!el) return;
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-    setter.call(el, val);
-    el.dispatchEvent(new Event('input', {{ bubbles: true }}));
-    el.dispatchEvent(new Event('change', {{ bubbles: true }}));
-  }};
-  const pw = document.querySelector('input[type="password"]');
-  const user = document.querySelector('input[type="email"], input[name*="user" i], input[name*="email" i], input[type="text"]');
-  setVal(user, {u_json});
-  setVal(pw, {p_json});
-}})();"#
-                                    );
-                                    let _ = tab.webview.evaluate_script(&script);
-                                }
+                        let entry = extra_ui.logins().and_then(|e| e.iter().find(|e| e.id == id));
+                        if let (Some(entry), Some(tab)) = (entry, tabs.get(&active_tab)) {
+                            if let Some(site) = tab.webview.url().ok().and_then(|url| fill::Site::of(&url)) {
+                                let _ = tab.webview.evaluate_script(&fill::login_script(entry, &site, false));
                             }
                         }
                     }

@@ -128,6 +128,7 @@ const PAGE_ICONS = {
   copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5.5A1.5 1.5 0 0 0 14.5 4h-9A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16H8"/>',
   folder: '<path d="M3 7.5A1.5 1.5 0 0 1 4.5 6H9l2 2.5h8.5A1.5 1.5 0 0 1 21 10v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18z"/>',
   file: '<path d="M6 3h8l5 5v13H6zM14 3v5h5"/>',
+  person: '<circle cx="12" cy="8" r="4"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/>',
   key: '<circle cx="8" cy="15" r="4"/><path d="m11 12 8.5-8.5M16 7l3 3"/>',
   check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
@@ -804,11 +805,11 @@ PANELS.passwords = {
   sub: "Encrypted on this computer with your master password",
   icon: ICONS.lock,
   count: (s) => s.vaultUnlocked ? s.vaultEntries.length : 0,
-  uses: (s) => [s.vaultUnlocked, s.vaultExists, s.vaultEntries, s.passkeys, s.settings.virtualPasskeyEnabled, s.pageTabId],
+  uses: (s) => [s.vaultUnlocked, s.vaultExists, s.vaultEntries, s.vaultStaysOpen, s.neverSave, s.settings.offerPasswords, s.settings.fillPasswords, s.passkeys, s.settings.virtualPasskeyEnabled, s.pageTabId],
   actions: () => appState.vaultUnlocked ? [button("Lock", () => sendIpc({ type: "lock_vault" }))] : [],
   render(body) {
     const unlocked = appState.vaultUnlocked;
-    body.append(unlocked ? savedPasswords() : lockedVault(), passkeyList(), group("Import from Chrome", null,
+    body.append(unlocked ? savedPasswords() : lockedVault(), passwordSettings(), passkeyList(), group("Import from Chrome", null,
       row("Passwords from Chrome", "In Chrome, open chrome://password-manager/settings, choose Export passwords and download the file. Then choose it here. The file is not encrypted, so delete it afterwards.",
         button("Choose file", choosePasswordFile, "", { disabled: !unlocked, title: unlocked ? undefined : "Open the vault first" }))));
   },
@@ -822,6 +823,21 @@ function lockedVault() {
     exists ? "Locked" : "Choose a master password",
     exists ? "Enter your master password to see and use your passwords" : "It protects everything you save here. Nobody can recover it, so choose one you will remember.",
     master, button(exists ? "Unlock" : "Create vault", unlock, "primary")));
+}
+
+function passwordSettings() {
+  const { settings: s, neverSave, vaultUnlocked, vaultStaysOpen, vaultCanStayOpen } = appState;
+  const change = (offer, fill) => sendIpc({ type: "set_password_settings", offer, fill });
+  const { offerPasswords: offers, fillPasswords: fills } = s;
+  return group("On websites", null,
+    row("Offer to save passwords", "Asks after you sign in to a website. Never in private tabs.", toggle("Offer to save passwords", offers, () => change(!offers, fills))),
+    row("Fill in by itself", "Fills in your login when its page opens, if you have one login there and the connection is encrypted. Otherwise, click the field to pick one.", toggle("Fill in by itself", fills, () => change(offers, !fills))),
+    vaultCanStayOpen && row("Keep passwords unlocked on this computer", vaultUnlocked || vaultStaysOpen
+      ? "Zivar then opens them without your master password. Everybody who uses your Windows account can see them. “Lock” turns this off."
+      : "Unlock your passwords first",
+      toggle("Keep passwords unlocked on this computer", vaultStaysOpen, () => vaultUnlocked || vaultStaysOpen ? sendIpc({ type: "set_vault_stay", stay: !vaultStaysOpen }) : window.onToast("Unlock your passwords first"))),
+    ...neverSave.map((host) => item({ lead: siteIcon("https://" + host), title: host, sub: "Zivar does not offer to save passwords here" },
+      button("Ask again", () => sendIpc({ type: "allow_saving", host })))));
 }
 
 function savedPasswords() {
@@ -848,6 +864,58 @@ function savedPasswords() {
     ...(rows.length ? rows : [empty("No passwords yet", "Add one below, or import them from Chrome.")]),
     stack("Add a password", null, line(domain, user, pass, button("Save", save, "primary"))));
 }
+
+// ---- Details for forms ----
+// The kinds that src/fill.rs knows, in the order in which people fill them in.
+const PROFILE_FIELDS = [
+  ["name", "Full name"], ["email", "Email"], ["phone", "Phone"], ["company", "Company"], ["street", "Street and number"],
+  ["village", "Village (kelurahan)"], ["district", "District (kecamatan)"], ["city", "City or regency"], ["province", "Province or state"],
+  ["postal", "Postal code"], ["country", "Country"],
+];
+let editedProfile = null;
+
+// Two lines that tell a profile from others: `[title, sub]`. `kinds` leaves out what a form has no field for.
+function profileLines(profile, kinds = PROFILE_FIELDS.map(([kind]) => kind)) {
+  const values = profile.values;
+  const shown = PROFILE_FIELDS.map(([kind]) => kind).filter((kind) => values[kind] && kinds.includes(kind));
+  const title = values.name || values.company || values[shown[0]] || "";
+  return [title, shown.map((kind) => values[kind]).filter((value) => value !== title).join(", ")];
+}
+
+PANELS.forms = {
+  title: "Form details",
+  sub: "Your name, address and other details, to fill in forms with one click",
+  icon: PAGE_ICONS.person,
+  count: (s) => s.profiles.length,
+  uses: (s) => [s.profiles],
+  render(body) {
+    const { profiles } = appState;
+    const edited = profiles.find((p) => p.id === editedProfile);
+    const rows = profiles.map((profile) => {
+      const [title, sub] = profileLines(profile);
+      return item({ lead: h("span.lead", null, iconEl(PAGE_ICONS.person)), title, sub },
+        iconButton(PAGE_ICONS.edit, "Change", () => { editedProfile = profile.id; forgetTyped("profile-"); focusNext = "profile-name"; renderDrawer(); }),
+        sureButton(PAGE_ICONS.remove, "Delete details", "Delete", () => sendIpc({ type: "save_profile", profile: { id: profile.id, values: {} } })));
+    });
+    const inputs = PROFILE_FIELDS.map(([kind, label]) => [kind, field(label, { id: "profile-" + kind, keep: "profile-" + kind, value: edited ? edited.values[kind] || "" : "", onEnter: () => save() })]);
+    const done = () => { editedProfile = null; forgetTyped("profile-"); };
+    const save = () => {
+      const values = Object.fromEntries(inputs.map(([kind, input]) => [kind, input.value.trim()]));
+      if (!Object.values(values).some(Boolean)) return inputs[0][1].focus();
+      const id = edited ? edited.id : 0;
+      done();
+      for (const [, input] of inputs) input.value = "";
+      sendIpc({ type: "save_profile", profile: { id, values } });
+    };
+    body.append(
+      group("Saved details", "Click a field of a form, such as the name or the address, and pick one of these. A website gets only what its form asks for, and only after you pick.",
+        ...(rows.length ? rows : [empty("No details yet", "Add yours below.")])),
+      group(edited ? "Change details" : "Add details", null, stack(null, null,
+        h("div.profile-fields", null, inputs.map(([, input]) => input)),
+        line(button("Save", save, "primary"), edited && button("Cancel", () => { done(); renderDrawer(); })))),
+      group(null, null, row("Where they are kept", "Only on this computer. They are not encrypted, so do not put passwords, PINs or card numbers here.")));
+  },
+};
 
 function passkeyList() {
   const local = !!appState.settings.virtualPasskeyEnabled;

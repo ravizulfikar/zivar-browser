@@ -915,6 +915,16 @@ body.sidebar-collapsed .workspace-chip {
   white-space: nowrap;
 }
 
+.profile-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 8px;
+}
+
+.profile-fields .ua-input {
+  width: 100%;
+}
+
 .grab-results {
   display: grid;
   gap: 10px;

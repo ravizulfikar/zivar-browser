@@ -1,4 +1,4 @@
-use crate::storage;
+use crate::{connection, storage};
 use aes_gcm::{
     aead::{Aead, KeyInit},
     Aes256Gcm, Nonce,
@@ -105,7 +105,45 @@ pub fn save_vault(master: &str, entries: &[VaultEntry]) -> Result<(), String> {
     payload.extend_from_slice(&nonce_bytes);
     payload.extend_from_slice(&ciphertext);
 
-    fs::write(vault_file_path(), STANDARD.encode(payload)).map_err(|e| e.to_string())
+    // Writing beside the file first keeps the old passwords if the computer stops halfway.
+    let path = vault_file_path();
+    let unfinished = path.with_extension("enc.tmp");
+    fs::write(&unfinished, STANDARD.encode(payload)).map_err(|e| e.to_string())?;
+    fs::rename(&unfinished, &path).map_err(|e| e.to_string())
+}
+
+/// Whether the vault can open by itself. That needs a system that keeps the key for this account.
+pub const CAN_STAY_OPEN: bool = cfg!(target_os = "windows");
+
+fn key_file_path() -> PathBuf {
+    storage::app_data_dir().join("vault.key")
+}
+
+/// Lets the vault open by itself from now on, only for this account on this computer.
+pub fn stay_open(master: &str) -> Result<(), String> {
+    let key = connection::protect(master);
+    if key.is_empty() {
+        return Err("The system cannot keep the key".to_string());
+    }
+    fs::write(key_file_path(), key).map_err(|e| e.to_string())
+}
+
+pub fn stays_open() -> bool {
+    CAN_STAY_OPEN && key_file_path().exists()
+}
+
+pub fn ask_again() {
+    let _ = fs::remove_file(key_file_path());
+}
+
+/// Opens the vault without a question if the person wanted that.
+pub fn open_by_itself() -> Option<(String, Vec<VaultEntry>)> {
+    if !stays_open() || !vault_exists() {
+        return None;
+    }
+    let master = connection::unprotect(&fs::read_to_string(key_file_path()).ok()?);
+    let entries = unlock_or_create(&master).ok()?;
+    Some((master, entries))
 }
 
 /// Adds the logins from a password file exported by Chrome and other browsers, and returns how

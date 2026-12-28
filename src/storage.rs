@@ -176,6 +176,12 @@ pub struct AppSettings {
     /// The DNS server and the proxy. They count after a restart, see `connection::in_use`.
     #[serde(default)]
     pub connection: crate::connection::Connection,
+    /// Asks to save a login after the person signed in.
+    #[serde(default = "default_true")]
+    pub offer_passwords: bool,
+    /// Fills in a login as soon as its page opens. Otherwise it waits for a click on the field.
+    #[serde(default = "default_true")]
+    pub fill_passwords: bool,
 }
 
 impl Default for AppSettings {
@@ -204,6 +210,8 @@ impl Default for AppSettings {
             agent_access: false,
             toolbar_tools: default_toolbar_tools(),
             connection: Default::default(),
+            offer_passwords: true,
+            fill_passwords: true,
         }
     }
 }
@@ -314,6 +322,12 @@ pub struct PersistedData {
     /// Whether the question about importing from Chrome was answered.
     #[serde(default)]
     pub import_offered: bool,
+    /// Details that Zivar fills in on forms.
+    #[serde(default)]
+    pub profiles: Vec<crate::fill::Profile>,
+    /// Hosts whose logins are not to be saved.
+    #[serde(default)]
+    pub never_save: Vec<String>,
 }
 
 impl Default for PersistedData {
@@ -331,6 +345,8 @@ impl Default for PersistedData {
             mock_rules: Vec::new(),
             passkeys: Vec::new(),
             import_offered: false,
+            profiles: Vec::new(),
+            never_save: Vec::new(),
         }
     }
 }

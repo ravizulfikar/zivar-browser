@@ -1381,6 +1381,71 @@
       overflow-wrap: anywhere;
     }
 
+    .login-ask .ua-input {
+      width: 100%;
+      margin-top: 10px;
+    }
+
+    .login-ask .problem,
+    #fill-menu .problem {
+      color: var(--danger);
+    }
+
+    .login-ask .problem:empty,
+    #fill-menu .problem:empty {
+      display: none;
+    }
+
+    .login-ask .download-ask-again[hidden],
+    .login-ask .ua-input[hidden] {
+      display: none;
+    }
+
+    #fill-menu {
+      max-height: 264px;
+    }
+
+    #fill-menu .menu-item {
+      min-height: 42px;
+    }
+
+    #fill-menu .menu-item span {
+      min-width: 0;
+    }
+
+    #fill-menu .menu-item .icon {
+      flex: none;
+    }
+
+    #fill-menu b,
+    #fill-menu small {
+      display: block;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      font-weight: 400;
+      line-height: 17px;
+    }
+
+    #fill-menu small,
+    #fill-menu p {
+      color: var(--text-muted);
+      font-size: 12px;
+    }
+
+    #fill-menu p {
+      padding: 6px 10px;
+      line-height: 1.45;
+    }
+
+    #fill-menu .fill-unlock {
+      padding: 6px;
+    }
+
+    #fill-menu .fill-unlock .ua-input {
+      width: 100%;
+      margin-bottom: 8px;
+    }
+
     .download-ask {
       width: 400px;
       padding: 18px;
@@ -2779,6 +2844,23 @@
       </div>
     </div>
 
+    <div class="pop" id="fill-menu" role="menu" aria-label="Fill in"></div>
+
+    <div class="pop import-card notify-ask login-ask" id="login-ask" role="dialog" aria-labelledby="login-ask-title">
+      <h2 id="login-ask-title"></h2>
+      <p id="login-ask-text"></p>
+      <input class="ua-input" id="login-ask-user" type="text" aria-label="Username or email" placeholder="Username or email" autocomplete="off" spellcheck="false">
+      <input class="ua-input" id="login-ask-master" type="password" autocomplete="off">
+      <input class="ua-input" id="login-ask-repeat" type="password" aria-label="Repeat the master password" placeholder="Repeat the master password" autocomplete="off">
+      <label class="download-ask-again" id="login-ask-stay-row"><input type="checkbox" id="login-ask-stay"> Keep passwords unlocked on this computer</label>
+      <p class="problem" id="login-ask-problem" role="alert"></p>
+      <div class="import-actions">
+        <button class="pill-btn" data-answer="never">Never</button>
+        <button class="pill-btn" data-answer="later">Not now</button>
+        <button class="pill-btn primary" data-answer="save"></button>
+      </div>
+    </div>
+
     <div class="pop import-card download-ask" id="download-ask" role="dialog" aria-labelledby="download-ask-title">
       <h2 id="download-ask-title"></h2>
       <input class="ua-input" id="download-ask-name" type="text" aria-label="File name" autocomplete="off" spellcheck="false">
@@ -3081,6 +3163,158 @@
       e.stopPropagation();
       answerNotifyAsk("later");
     });
+
+    // ---- Logins that Zivar offers to save ----
+    // Like the question above, each one shows only while its tab is in front.
+    const loginAsk = document.getElementById("login-ask");
+    const loginEl = (name) => document.getElementById("login-ask-" + name);
+    let loginAsks = [];
+
+    function renderLoginAsk() {
+      const ask = appState && loginAsks.find((a) => a.tab === appState.activeTabId);
+      const { vaultUnlocked: isOpen, vaultExists: exists } = appState || {};
+      // The question changes with the vault, for example when it was opened in the settings.
+      const key = ask ? [ask.id, ask.isUpdate, isOpen, exists].join() : "";
+      if ((loginAsk.dataset.key || "") === key) return;
+      const isNew = !ask || loginAsk.dataset.ask !== String(ask.id);
+      loginAsk.dataset.key = key;
+      loginAsk.dataset.ask = ask ? ask.id : "";
+      loginAsk.classList.toggle("open", !!ask);
+      if (isNew) for (const name of ["master", "repeat"]) loginEl(name).value = "";
+      if (ask) {
+        loginEl("title").textContent = ask.isUpdate ? "Update the saved password?" : "Save this password?";
+        loginEl("text").textContent = isOpen ? `For ${ask.host}`
+          : exists ? `For ${ask.host}. Your passwords are locked, so enter your master password too.`
+            : `For ${ask.host}. First choose a master password, which protects everything that you save. Nobody can recover it, so choose one that you will remember.`;
+        if (isNew) loginEl("user").value = ask.username;
+        loginEl("user").disabled = ask.isUpdate;
+        loginEl("master").hidden = isOpen;
+        loginEl("master").placeholder = exists ? "Master password" : "New master password";
+        loginEl("master").setAttribute("aria-label", loginEl("master").placeholder);
+        loginEl("repeat").hidden = isOpen || exists;
+        loginEl("stay-row").hidden = isOpen || !appState.vaultCanStayOpen;
+        loginEl("stay").checked = false;
+        loginEl("problem").textContent = "";
+        loginAsk.querySelector("[data-answer=save]").textContent = ask.isUpdate ? "Update" : "Save";
+      }
+      placeFixedPops();
+      syncOverlaySize();
+    }
+
+    window.onLoginAsks = function (asks) {
+      loginAsks = asks;
+      renderLoginAsk();
+    };
+
+    // The vault did not open. Whatever asked for the master password says so.
+    window.onVaultProblem = function (problem) {
+      const place = fillMenu.classList.contains("open") && fillMenu.querySelector(".problem")
+        || loginAsk.classList.contains("open") && !loginEl("master").hidden && !isDrawerOpen && loginEl("problem");
+      if (!place) return window.onToast(problem);
+      place.textContent = problem;
+      placeFixedPops();
+      syncOverlaySize();
+    };
+
+    function answerLoginAsk(step) {
+      const id = Number(loginAsk.dataset.ask);
+      if (step !== "save") return sendIpc({ type: "answer_login", id, answer: { step } });
+      const isLocked = !appState.vaultUnlocked;
+      const master = loginEl("master").value;
+      if (isLocked && !master) return loginEl("master").focus();
+      if (isLocked && !appState.vaultExists && master !== loginEl("repeat").value) {
+        return window.onVaultProblem("The two master passwords are not the same");
+      }
+      sendIpc({ type: "answer_login", id, answer: { step, username: loginEl("user").value, master: isLocked ? master : null, stay: loginEl("stay").checked } });
+    }
+
+    loginAsk.addEventListener("click", (e) => {
+      const button = e.target.closest("[data-answer]");
+      if (button) answerLoginAsk(button.dataset.answer);
+    });
+    loginAsk.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape" && !(e.key === "Enter" && e.target.matches(".ua-input"))) return;
+      e.stopPropagation();
+      answerLoginAsk(e.key === "Escape" ? "later" : "save");
+    });
+
+    // ---- The list under a field of a page ----
+    // It is drawn here and not in the page, so that no website sees what is saved.
+    const fillMenu = document.getElementById("fill-menu");
+    let fillCard = null;
+
+    window.onFill = function (card, byKey) {
+      fillCard = card;
+      fillMenu.classList.toggle("open", !!card);
+      if (openMenu === fillMenu) openMenu = null;
+      if (card) {
+        closePop(true);
+        renderFill(card);
+        if (byKey) focusFill();
+      }
+      placeFixedPops();
+      syncOverlaySize();
+    };
+
+    // From here on it works like any other menu: arrow keys, Escape, and it closes with the focus.
+    function focusFill() {
+      openMenu = fillMenu;
+      const first = fillMenu.querySelector("button, input");
+      if (first) first.focus();
+    }
+
+    const fillRow = (path, title, sub, onclick) => h("button.menu-item", { role: "menuitem", onclick }, iconEl(path), h("span", null, h("b", null, title), sub && h("small", null, sub)));
+
+    function renderFill(card) {
+      const pick = (type, id) => () => {
+        const close = window.onFill;
+        sendIpc({ type, id });
+        close(null);
+      };
+      const rows = card.logins.map(([id, username, domain]) => fillRow(PAGE_ICONS.key, username || "No username", domain === card.host ? "Password saved in Zivar" : `Saved for ${domain}`, pick("fill_login", id)));
+      for (const id of card.profiles) {
+        const profile = appState.profiles.find((p) => p.id === id);
+        if (profile) rows.push(fillRow(PAGE_ICONS.person, ...profileLines(profile, card.kinds), pick("fill_profile", id)));
+      }
+      if (card.isLocked) rows.push(fillRow(ICONS.lock, "Unlock your passwords", "To see if one is saved for this website", askMaster));
+      if (card.logins.length && !card.isSafe) rows.push(h("p", null, "Others on this network can read what you send to this website, because its connection is not encrypted."));
+      fillMenu.replaceChildren(...rows);
+      fillMenu.scrollTop = 0;
+    }
+
+    function askMaster() {
+      const stay = h("input", { type: "checkbox" });
+      const master = field("Master password", { type: "password", onEnter: () => unlock() });
+      const unlock = () => { if (master.value) sendIpc({ type: "unlock_vault", master: master.value, stay: stay.checked }); };
+      fillMenu.replaceChildren(h("div.fill-unlock", null, master,
+        appState.vaultCanStayOpen && h("label.download-ask-again", null, stay, " Keep passwords unlocked on this computer"),
+        h("p.problem", { role: "alert" }),
+        h("div.import-actions", null, button("Cancel", closeFill), button("Unlock", unlock, "primary"))));
+      placeFixedPops();
+      syncOverlaySize();
+      focusFill();
+    }
+
+    function closeFill() {
+      if (!fillCard) return;
+      window.onFill(null);
+      sendIpc({ type: "close_fill" });
+    }
+
+    fillMenu.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      closeFill();
+    });
+
+    function placeFill() {
+      if (!fillCard.at) return placePop(fillMenu, { left: appState.settings.sidebarMode ? 300 : 12, top: popTop() });
+      const [x, y, width, height] = fillCard.at;
+      fillMenu.style.width = Math.max(240, Math.min(width, 380)) + "px";
+      const below = y + height + 4;
+      const isAbove = below + fillMenu.offsetHeight > win.height - 6 && y - fillMenu.offsetHeight - 4 > popTop();
+      placePop(fillMenu, { left: x, top: isAbove ? y - fillMenu.offsetHeight - 4 : below });
+    }
 
     // ---- Downloads that wait for a yes ----
     const downloadAsk = document.getElementById("download-ask");
@@ -3424,6 +3658,10 @@
     function closePop(quiet) {
       if (!openMenu) return;
       openMenu.classList.remove("open");
+      if (openMenu === fillMenu) {
+        fillCard = null;
+        sendIpc({ type: "forget_fill" });
+      }
       if (menuAnchor) menuAnchor.setAttribute("aria-expanded", "false");
       if (openMenu === cmdPalette) isCmdOpen = false;
       if (openMenu === qrStrip) lastQrData = null;
@@ -3441,6 +3679,8 @@
       if (isFindOpen) placePop(findBar, { right: 20, top: popTop() });
       if (importCard.classList.contains("open")) placePop(importCard, { left: (win.width - importCard.offsetWidth) / 2, top: (win.height - importCard.offsetHeight) / 2 });
       if (notifyAsk.classList.contains("open")) placePop(notifyAsk, { left: appState.settings.sidebarMode ? 300 : 12, top: popTop() });
+      if (loginAsk.classList.contains("open")) placePop(loginAsk, { right: 20, top: popTop() });
+      if (fillMenu.classList.contains("open")) placeFill();
       if (downloadAsk.classList.contains("open")) placePop(downloadAsk, { right: 20, top: popTop() });
       if (videoAsk.classList.contains("open")) placePop(videoAsk, { right: 20, top: popTop() });
       if (afterCard.classList.contains("open")) placePop(afterCard, { left: (win.width - afterCard.offsetWidth) / 2, top: (win.height - afterCard.offsetHeight) / 2 });
@@ -5265,6 +5505,8 @@
         showAddress(switchedTab);
         lastActiveTabId = state.activeTabId;
         renderNotifyAsk();
+        renderLoginAsk();
+        if (fillCard && fillCard.tab !== state.activeTabId && fillCard.tab !== state.splitTabId) window.onFill(null);
         document.getElementById("qt-zoom-reset").textContent = Math.round((activeTab.zoom || 1.0) * 100) + "%";
 
         const isLoading = !!activeTab.loading;
