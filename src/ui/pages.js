@@ -191,6 +191,9 @@ PANELS.settings = {
 
     const sites = h("div.set-row.stack", { id: "notif-sites", hidden: true }, rowText(tr("Websites that asked"), null));
 
+    // Stays away where Windows has no such choice.
+    const opener = h("div.set-row", { id: "default-browser", hidden: true });
+
     const importButtons = [["chrome", "Chrome"], ["edge", "Edge"], ["brave", "Brave"], ["firefox", "Firefox"]].map(([browser, name]) =>
       button(name, () => sendIpc({ type: browser === "firefox" ? "import_browser_data" : "offer_import", browser })));
 
@@ -205,6 +208,7 @@ PANELS.settings = {
         row(tr("Vertical tabs"), tr("Shows tabs in a column at the left"), toggle(tr("Vertical tabs"), s.sidebarMode, send("toggle_sidebar"))),
         row(tr("Bookmarks bar"), tr("Shows bookmarks under the address bar (Ctrl+Shift+B)"), toggle(tr("Bookmarks bar"), s.showBookmarksBar, send("toggle_bookmarks_bar")))),
       group(tr("Search and start"), null,
+        opener,
         row(tr("Search engine"), tr("Shortcuts also work: !yt, !gh, !w and !g before your search"),
           choice(tr("Search engine"), [["duckduckgo", "DuckDuckGo"], ["google", "Google"], ["brave", "Brave Search"], ["bing", "Bing"]], s.searchEngine || "duckduckgo", (engine) => sendIpc({ type: "set_search_engine", engine }))),
         row(tr("On startup"), tr("Restored tabs load only when you open them"),
@@ -230,10 +234,35 @@ PANELS.settings = {
         row(tr("User agent"), tr("The name that new tabs give to websites. Leave empty for the default."), agent, button(tr("Save"), saveAgent))),
     );
     PANELS.settings.live(appState);
+    if (defaultBrowser) window.onDefaultBrowser(defaultBrowser);
+    sendIpc({ type: "check_default_browser" });
     notifySites.forEach((list, jar) => window.onNotificationSites(jar, list));
     sendIpc({ type: "list_notification_sites" });
   },
 };
+
+// Whether Windows opens links with Zivar: "default", "offered", or "unknown" without an installer.
+let defaultBrowser = null;
+
+window.onDefaultBrowser = function (standing) {
+  defaultBrowser = standing;
+  const box = document.getElementById("default-browser");
+  if (!box) return;
+  const note = {
+    default: tr("Links from other programs open in Zivar"),
+    offered: tr("Windows opens its settings. Choose Zivar there to open links from other programs in Zivar."),
+    unknown: tr("Install Zivar with its installer first, so that Windows can offer it"),
+  }[standing];
+  box.replaceChildren(...row(tr("Default browser"), note,
+    standing === "offered" && button(tr("Make default"), () => sendIpc({ type: "choose_default_browser" }))).childNodes);
+  box.hidden = false;
+  if (currentPanel === "settings") filterSettings();
+};
+
+// The person comes back from the settings of Windows.
+window.addEventListener("focus", () => {
+  if (isDrawerOpen && currentPanel === "settings") sendIpc({ type: "check_default_browser" });
+});
 
 const saveDownloadSettings = (change) => sendIpc({ type: "set_download_settings", settings: { ...appState.settings.downloads, ...change } });
 
