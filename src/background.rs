@@ -141,7 +141,7 @@ impl Drop for Background {
 }
 
 /// Two Zivars with other data have nothing to do with each other, so the folder is in the name.
-fn title() -> HSTRING {
+pub fn title() -> HSTRING {
     let dir = crate::storage::app_data_dir();
     let mut text: Vec<u16> = dir.as_os_str().encode_wide().collect();
     text.truncate(300);

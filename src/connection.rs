@@ -337,7 +337,7 @@ pub fn wait_for_earlier() {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
 
-    let earlier = std::env::args().find_map(|arg| arg.strip_prefix(AFTER_ARG)?.parse::<u32>().ok());
+    let earlier = crate::links::options().find_map(|arg| arg.strip_prefix(AFTER_ARG)?.parse::<u32>().ok());
     let Some(id) = earlier else { return };
     unsafe {
         if let Ok(process) = OpenProcess(PROCESS_SYNCHRONIZE, false, id) {

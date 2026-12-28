@@ -8,6 +8,8 @@ mod api_connect;
 #[cfg(target_os = "windows")]
 mod background;
 mod connection;
+#[cfg(target_os = "windows")]
+mod default_browser;
 mod download_engine;
 mod download_rules;
 mod downloads;
@@ -15,6 +17,7 @@ mod error_page;
 mod grabber;
 mod groups;
 mod import;
+mod links;
 mod mcp;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod network;
@@ -613,6 +616,10 @@ enum IpcCommand {
     RemoveTools,
     Restart,
     OpenReleases,
+    /// Tells the settings whether Zivar is the default browser, see `default_browser`.
+    CheckDefaultBrowser,
+    /// Opens the settings of Windows, where the person can choose Zivar.
+    ChooseDefaultBrowser,
     Navigate { url: String },
     /// Opens one of Zivar's own pages, such as the settings.
     OpenPage { page: String },
@@ -1004,6 +1011,8 @@ enum UserEvent {
     /// A page wants a new tab. Used where the page cannot be linked to the tab it opens.
     #[cfg_attr(target_os = "windows", allow(dead_code))]
     OpenNewTab { opener: u32, url: String },
+    /// Links and files from other programs.
+    OpenLinks(Vec<String>),
     AdBlocked,
     Download(DownloadEvent),
     Engine(download_engine::Event),
@@ -2853,13 +2862,22 @@ fn sync_chrome_ui(
 
 fn main() -> wry::Result<()> {
     // An AI agent starts Zivar like this to reach the window that is already open.
-    if std::env::args().nth(1).as_deref() == Some("--mcp") {
+    if links::options().next().as_deref() == Some("--mcp") {
         mcp::run();
         return Ok(());
     }
     #[cfg(target_os = "windows")]
     {
         connection::wait_for_earlier();
+    }
+    let mut given_links = links::given();
+    #[cfg(target_os = "windows")]
+    let turn = links::Turn::wait();
+    #[cfg(target_os = "windows")]
+    {
+        if !given_links.is_empty() && links::hand_over(&given_links) {
+            return Ok(());
+        }
         background::take_over();
     }
     update::clean_up();
@@ -2880,6 +2898,17 @@ fn main() -> wry::Result<()> {
 
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
+    #[cfg(target_os = "windows")]
+    let mut inbox = {
+        let proxy = proxy.clone();
+        links::Inbox::new(move |links| {
+            let _ = proxy.send_event(UserEvent::OpenLinks(links));
+        })
+        .ok()
+    };
+    // From here on, another Zivar finds this one.
+    #[cfg(target_os = "windows")]
+    drop(turn);
 
     let engine_proxy = std::sync::Mutex::new(proxy.clone());
     let engine = download_engine::Engine::new(
@@ -2978,7 +3007,7 @@ fn main() -> wry::Result<()> {
     sync_newtab_settings(&data.settings, &tabs);
     let mut tab_order: Vec<u32> = Vec::new();
     // Lets Ctrl+Shift+T bring back the last session, also when it is not restored by itself.
-    let after_update = std::env::args().any(|arg| arg == update::RESTORE_ARG);
+    let after_update = links::options().any(|arg| arg == update::RESTORE_ARG);
     let restore_session =
         (data.settings.startup == "restore" || after_update) && !data.session.is_empty();
     let mut closed_tabs: Vec<storage::SessionTab> =
@@ -3055,8 +3084,10 @@ fn main() -> wry::Result<()> {
     let first_tabs = if restore_session {
         data.session.clone()
     } else {
+        // A link takes the place of the home page.
+        let link = (!given_links.is_empty()).then(|| given_links.remove(0));
         vec![storage::SessionTab {
-            url: data.settings.home_url.clone(),
+            url: link.unwrap_or_else(|| data.settings.home_url.clone()),
             title: String::new(),
             pinned: false,
             workspace: active_workspace.clone(),
@@ -3149,6 +3180,9 @@ fn main() -> wry::Result<()> {
     );
 
     let _ = proxy.send_event(UserEvent::GoOnWithDownloads);
+    if !given_links.is_empty() {
+        let _ = proxy.send_event(UserEvent::OpenLinks(given_links));
+    }
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -3623,6 +3657,8 @@ fn main() -> wry::Result<()> {
                             tabs.values().filter(|t| t.notifying_until.is_some()),
                         );
                         quitting = true;
+                        // Links from now on start a new Zivar.
+                        drop(inbox.take());
                         // An update waits until the downloads are over as well.
                         if !stays_behind && !update::finish_after_exit(restarting) && restarting {
                             connection::reopen_after_exit(true);
@@ -4489,6 +4525,13 @@ fn main() -> wry::Result<()> {
                             resume_download!(item);
                         }
                     }
+                }
+                UserEvent::OpenLinks(links) => {
+                    for url in links {
+                        send!(IpcCommand::NewTab { url: Some(url), incognito: Some(false), group: None });
+                    }
+                    #[cfg(target_os = "windows")]
+                    show_window(&window);
                 }
                 UserEvent::AfterDownloads(number) => {
                     if countdown.is_some_and(|(running, _)| running == number) {
@@ -6874,6 +6917,18 @@ fn main() -> wry::Result<()> {
                             quit!();
                             // Running downloads can hold back the first try.
                             restarting = quitting;
+                        }
+                    }
+                    IpcCommand::CheckDefaultBrowser => {
+                        #[cfg(target_os = "windows")]
+                        if let Ok(standing) = serde_json::to_string(&default_browser::standing()) {
+                            let _ = chrome_webview.evaluate_script(&format!("window.onDefaultBrowser({standing});"));
+                        }
+                    }
+                    IpcCommand::ChooseDefaultBrowser => {
+                        #[cfg(target_os = "windows")]
+                        if !default_browser::open_settings() {
+                            toast(&chrome_webview, "Windows did not open its settings");
                         }
                     }
                     IpcCommand::OpenReleases => {
