@@ -1,3 +1,4 @@
+use crate::sealed;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -112,9 +113,25 @@ fn default_push_server() -> String {
     "wss://push.services.mozilla.com/".to_string()
 }
 
+/// The push server for what a person filled in. `None` when that cannot be one.
+pub fn push_server(typed: &str) -> Option<String> {
+    let typed = typed.trim();
+    if typed.is_empty() {
+        return Some(default_push_server());
+    }
+    let url = url::Url::parse(typed).ok()?;
+    // Messages may only travel unencrypted when they stay on this computer.
+    let is_here = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    (url.scheme() == "wss" || url.scheme() == "ws" && is_here).then(|| url.to_string())
+}
+
 /// The network panel is easy to miss, so its button starts out in the toolbar.
 fn default_toolbar_tools() -> Vec<String> {
     vec!["network".to_string()]
+}
+
+fn default_language() -> String {
+    "system".to_string()
 }
 
 fn default_startup() -> String {
@@ -176,6 +193,18 @@ pub struct AppSettings {
     /// The DNS server and the proxy. They count after a restart, see `connection::in_use`.
     #[serde(default)]
     pub connection: crate::connection::Connection,
+    /// Asks to save a login after the person signed in.
+    #[serde(default = "default_true")]
+    pub offer_passwords: bool,
+    /// Fills in a login as soon as its page opens. Otherwise it waits for a click on the field.
+    #[serde(default = "default_true")]
+    pub fill_passwords: bool,
+    /// Of Zivar's own texts: "en", "id", or "system" for the one of the computer.
+    #[serde(default = "default_language")]
+    pub language: String,
+    /// The language into which the person had a page translated last. Empty until then.
+    #[serde(default)]
+    pub translate_to: String,
 }
 
 impl Default for AppSettings {
@@ -204,6 +233,10 @@ impl Default for AppSettings {
             agent_access: false,
             toolbar_tools: default_toolbar_tools(),
             connection: Default::default(),
+            offer_passwords: true,
+            fill_passwords: true,
+            language: default_language(),
+            translate_to: String::new(),
         }
     }
 }
@@ -314,6 +347,12 @@ pub struct PersistedData {
     /// Whether the question about importing from Chrome was answered.
     #[serde(default)]
     pub import_offered: bool,
+    /// Details that Zivar fills in on forms. Encrypted in the file.
+    #[serde(default, with = "crate::fill::stored")]
+    pub profiles: Vec<crate::fill::Profile>,
+    /// Hosts whose logins are not to be saved.
+    #[serde(default)]
+    pub never_save: Vec<String>,
 }
 
 impl Default for PersistedData {
@@ -331,6 +370,8 @@ impl Default for PersistedData {
             mock_rules: Vec::new(),
             passkeys: Vec::new(),
             import_offered: false,
+            profiles: Vec::new(),
+            never_save: Vec::new(),
         }
     }
 }
@@ -515,11 +556,48 @@ pub fn runtime_supports_profiles(version: &str) -> bool {
         .is_some_and(|major| major >= 110)
 }
 
+const INCOGNITO_FOLDER: &str = "rust-browser-incognito-";
+
+/// A new folder for the incognito tabs of this Zivar, which is in use for as long as it runs. The
+/// engine keeps what people do there in memory, but it cannot do without a folder.
 pub fn incognito_data_dir() -> PathBuf {
-    let ts = now_secs();
-    let dir = std::env::temp_dir().join(format!("rust-browser-incognito-{ts}"));
+    static LOCK: std::sync::OnceLock<Option<fs::File>> = std::sync::OnceLock::new();
+    let dir = std::env::temp_dir().join(format!("{INCOGNITO_FOLDER}{}-{}", now_secs(), std::process::id()));
     let _ = fs::create_dir_all(&dir);
+    LOCK.get_or_init(|| fs::File::create(dir.join("lock")).ok().filter(|file| file.try_lock().is_ok()));
     dir
+}
+
+/// Deletes the incognito folders of every Zivar that no longer runs.
+pub fn clean_up_incognito() {
+    clean_up_incognito_in(&std::env::temp_dir());
+}
+
+fn clean_up_incognito_in(temp: &std::path::Path) {
+    const DAY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+    for entry in fs::read_dir(temp).into_iter().flatten().flatten() {
+        let is_ours = entry.file_name().to_string_lossy().starts_with(INCOGNITO_FOLDER);
+        // A link could lead anywhere, and this never made one.
+        if !is_ours || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let dir = entry.path();
+        let is_over = match fs::File::open(dir.join("lock")) {
+            Ok(lock) => lock.try_lock().is_ok(),
+            // Up to version 1.0.0 there was no lock. The engine holds its own while tabs are open.
+            Err(_) => {
+                #[cfg(target_os = "windows")]
+                let is_free = crate::connection::wait_until_free(&dir, std::time::Duration::ZERO);
+                #[cfg(not(target_os = "windows"))]
+                let is_free = true;
+                let age = entry.metadata().and_then(|about| about.modified()).ok().and_then(|at| at.elapsed().ok());
+                is_free && age.is_some_and(|age| age > DAY)
+            }
+        };
+        if is_over {
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
 }
 
 static CHOSEN_DOWNLOAD_DIR: RwLock<String> = RwLock::new(String::new());
@@ -570,22 +648,18 @@ pub fn now_secs() -> u64 {
 
 pub fn load_data() -> PersistedData {
     let path = data_file_path();
-    if let Ok(content) = fs::read_to_string(&path) {
-        if let Ok(parsed) = serde_json::from_str::<PersistedData>(&content) {
-            return parsed;
-        }
-    }
-    PersistedData::default()
+    let Some(content) = sealed::read(&path) else { return PersistedData::default() };
+    serde_json::from_slice(&content).unwrap_or_else(|_| {
+        // The next save would replace it, and a person may still be able to repair it.
+        sealed::set_aside(&path);
+        PersistedData::default()
+    })
 }
 
 pub fn save_data(data: &PersistedData) {
     let path = data_file_path();
-    if let Ok(json) = serde_json::to_string_pretty(data) {
-        // Writing beside the file first keeps the old data if the computer stops halfway.
-        let unfinished = path.with_extension("json.tmp");
-        if fs::write(&unfinished, json).is_ok() {
-            let _ = fs::rename(&unfinished, &path);
-        }
+    if let Ok(json) = serde_json::to_vec(data) {
+        let _ = sealed::write(&path, &json);
     }
 }
 
@@ -628,6 +702,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_push_server_has_to_be_encrypted() {
+        assert_eq!(push_server(" ").unwrap(), default_push_server());
+        assert_eq!(push_server("wss://push.a.id/").unwrap(), "wss://push.a.id/");
+        assert_eq!(push_server("ws://localhost:8080/").unwrap(), "ws://localhost:8080/");
+        assert_eq!(push_server("ws://push.a.id/"), None);
+        assert_eq!(push_server("push.a.id"), None);
+    }
+
+    #[test]
     fn data_from_older_versions_still_loads() {
         let old = r##"{"bookmarks":[{"title":"A","url":"https://a.id/"}],"history":[],
             "sessionTabs":["https://a.id/"],"settings":{"theme":"dark","sidebarMode":false,
@@ -639,6 +722,23 @@ mod tests {
         assert!(!data.settings.agent_access);
         assert_eq!(data.settings.toolbar_tools, ["network"]);
         assert!(data.session.is_empty() && data.downloads.is_empty());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn form_details_are_never_readable_in_the_file() {
+        let details = r#"{"profiles":[{"id":1,"values":{"name":"Budi Santoso"}}]}"#;
+        // This is how builds before 1.1 wrote them.
+        let data: PersistedData = serde_json::from_str(details).unwrap();
+        assert_eq!(data.profiles[0].values["name"], "Budi Santoso");
+        let saved = serde_json::to_string(&data).unwrap();
+        assert!(!saved.contains("Budi"));
+        let again: PersistedData = serde_json::from_str(&saved).unwrap();
+        assert_eq!(again.profiles, data.profiles);
+        // Another account cannot read them. Everything else still loads.
+        let foreign = r#"{"profiles":"AAAA","neverSave":["a.id"]}"#;
+        let data: PersistedData = serde_json::from_str(foreign).unwrap();
+        assert!(data.profiles.is_empty() && data.never_save == ["a.id"]);
     }
 
     #[test]
@@ -685,6 +785,26 @@ mod tests {
         data.complete_workspaces();
         assert_eq!(data.jar(None, "Home"), None);
         assert_eq!(data.workspace_info.values().filter(|w| w.jar.is_none()).count(), 1);
+    }
+
+    #[test]
+    fn only_incognito_folders_that_are_over_go_away() {
+        let temp = std::env::temp_dir().join(format!("zivar-incognito-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp);
+        let make = |name: &str| {
+            fs::create_dir_all(temp.join(name).join("EBWebView")).unwrap();
+            fs::File::create(temp.join(name).join("lock")).unwrap()
+        };
+        let running = make("rust-browser-incognito-1-1");
+        running.try_lock().unwrap();
+        drop(make("rust-browser-incognito-2-2"));
+        drop(make("milik-orang-lain"));
+        fs::create_dir_all(temp.join("rust-browser-incognito-3")).unwrap();
+        clean_up_incognito_in(&temp);
+        let mut left: Vec<_> = fs::read_dir(&temp).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
+        left.sort();
+        // The last one has no lock and is new, so an earlier version may be using it.
+        assert_eq!(left, ["milik-orang-lain", "rust-browser-incognito-1-1", "rust-browser-incognito-3"]);
     }
 
     #[test]

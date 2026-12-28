@@ -38,7 +38,7 @@
 
 A fast, custom native desktop browser written in Rust (`wry` + `tao` + Microsoft Edge WebView2) designed for daily browsing, multimedia, and web development without Electron overhead.
 
-Everything runs locally with zero telemetry — your bookmarks, containers, encrypted credentials, and API collections stay on your machine.
+Everything runs locally with zero telemetry — your bookmarks, history, containers, credentials, and API collections stay on your machine and are never synced. On Windows, Zivar encrypts its own files for your account; the engine's profile (cache and website storage) relies on disk encryption such as BitLocker.
 
 ## Features
 
@@ -48,6 +48,8 @@ Everything runs locally with zero telemetry — your bookmarks, containers, encr
 - **Tab Groups**: give tabs a shared name and one of 8 colors that fills the whole tab, collapse or expand the group with one click, and drag tabs in and out, and open tabs in it with its own + button. Right-click a tab > Add to new group.
 - **Tab Management**: middle-click (scroll click) to close, right-click tab actions (Pin, Mute, Sleep/Hibernate to save RAM, Duplicate, Close Others, Move Workspace), and reopen closed tab (`Ctrl+Shift+T`).
 - **Tools & Productivity**: a Tools button that lists every feature with a short explanation, one-click pinning to the toolbar, Command Palette (`Ctrl+K`), Bookmarks Bar (`Ctrl+Shift+B`), Reader Mode, Force Dark Mode, Always-on-Top window pin, Offline QR Code Share, Window Screenshot, Page-to-Markdown Clipper, UUID v4 & NanoID generators.
+- **English and Indonesian**: menus, Zivar's own pages, messages and error pages follow the language of your computer, or pick one in Settings > Language. It changes at once, and your tabs stay open.
+- **Page translation on your own computer**: click the translate icon in the address bar to read a page in any of 58 languages, and go back to the original at any time. Zivar uses [Firefox's translation engine](https://github.com/mozilla/translations) (MPL 2.0) and asks before it downloads a language from Mozilla, about 14 MB for English to Indonesian. The text of a page is never sent anywhere.
 
 **Downloads**
 - **Built-in download manager**: up to 16 connections per file, pause and resume (also after closing Zivar), automatic retries, a queue with its own order, a speed limit, and optional folders by kind. On Windows it takes over the file types you choose from websites, with your sign-ins, and asks first; other files, one-time links and form results download in the usual way.
@@ -73,9 +75,11 @@ Everything runs locally with zero telemetry — your bookmarks, containers, encr
 
 **Privacy & Security**
 - **AdShield**: built-in domain & cosmetic adblocker with live blocked counter.
-- **Local Password Vault & Passkeys**: AES-256-GCM encrypted credential store (`vault.enc`) with one-click autofill, plus WebAuthn / FIDO2 Passkey support (Native OS Windows Hello / Touch ID or Zivar Local ES256 Software Authenticator).
+- **Local Password Vault & Passkeys**: AES-256-GCM encrypted credential store (`vault.enc`), with a key that takes 600,000 rounds of PBKDF2 to make from your master password, that offers to save a login after you sign in and fills it in the next time. The list of logins is drawn outside the page, so websites never see it. Plus WebAuthn / FIDO2 Passkey support (Native OS Windows Hello / Touch ID or Zivar Local ES256 Software Authenticator).
+- **Form Filling**: Name, address, phone and other details, filled in after you pick them under a field. A website gets only what its form asks for. Indonesian forms work too, with kelurahan, kecamatan and lists of cities that load later. They are kept encrypted for your Windows account, so this works only on Windows for now.
 - **Browser Data Import**: Zivar offers to import bookmarks & history from Google Chrome on the first start, with a choice of profile. Edge, Brave and Firefox are in Settings. Passwords come over with a file exported from Chrome (Passwords panel).
-- **Web push and notifications**: receives web push on Windows, also from services such as OneSignal, and asks you before a website may send any. Messages arrive while Zivar is running. The push server is Mozilla's; `pushServer` in `data.json` names another one.
+- **Default browser** (Windows): choose Zivar under Settings > Default browser, and links and web files (HTML, SVG, WebP, PDF) from other programs open in it, as new tabs if it is already open.
+- **Web push and notifications**: receives web push on Windows, also from services such as OneSignal, and asks you before a website may send any. Messages arrive while Zivar is running. The push server is Mozilla's; Settings → Privacy can name another one.
 - **Own DNS and proxy**: Zivar can use its own DNS server (Cloudflare, Google, Quad9, AdGuard, or any server with DNS over HTTPS) and its own proxy (HTTP with an optional login, or SOCKS5) instead of those of Windows, also for the API client and updates. Set it under Settings > Network; it counts after a restart of the browser. “Same as system” is the default. Windows only.
 
 ## Installation

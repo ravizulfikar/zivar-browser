@@ -141,7 +141,7 @@ impl Drop for Background {
 }
 
 /// Two Zivars with other data have nothing to do with each other, so the folder is in the name.
-fn title() -> HSTRING {
+pub fn title() -> HSTRING {
     let dir = crate::storage::app_data_dir();
     let mut text: Vec<u16> = dir.as_os_str().encode_wide().collect();
     text.truncate(300);
@@ -226,8 +226,8 @@ fn show_menu(window: HWND) {
     let mut at = POINT::default();
     let picked = unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
-        let _ = AppendMenuW(menu, MF_STRING, 1, w!("Open Zivar"));
-        let _ = AppendMenuW(menu, MF_STRING, 2, w!("Pause downloads and quit"));
+        let _ = AppendMenuW(menu, MF_STRING, 1, &HSTRING::from(crate::lang::say("Open Zivar")));
+        let _ = AppendMenuW(menu, MF_STRING, 2, &HSTRING::from(crate::lang::say("Pause downloads and quit")));
         let _ = GetCursorPos(&mut at);
         // Without these two the menu would stay when the person clicks elsewhere.
         let _ = SetForegroundWindow(window);

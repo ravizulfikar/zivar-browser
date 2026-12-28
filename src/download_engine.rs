@@ -21,7 +21,7 @@ use crate::api_connect::{self, Stop};
 use crate::download_rules::{self as rules, DownloadSettings};
 use crate::downloads;
 use crate::networks::{self, Network};
-use crate::{video, video_tools};
+use crate::{sealed, video, video_tools};
 
 /// A part is only divided when both halves are worth a connection of their own.
 const SMALLEST_PART: u64 = 1024 * 1024;
@@ -408,12 +408,15 @@ impl Engine {
         let mut state = self.0.lock();
         for file in files.flatten().map(|file| file.path()) {
             let id = file.file_stem().and_then(|stem| stem.to_str()?.parse::<u32>().ok());
-            let Some(id) = id.filter(|_| file.extension().is_some_and(|extension| extension == "json")) else {
+            let is_plan = |extension: &std::ffi::OsStr| extension == "json" || extension == sealed::EXTENSION;
+            let Some(id) = id.filter(|id| file.extension().is_some_and(is_plan) && !state.jobs.contains_key(id)) else {
                 continue;
             };
-            let plan = std::fs::read(&file).ok().and_then(|text| serde_json::from_slice::<Plan>(&text).ok());
+            // A plan of an earlier version is encrypted by reading it.
+            let file = self.0.plan_file(id);
+            let plan = sealed::read(&file).and_then(|text| serde_json::from_slice::<Plan>(&text).ok());
             let Some(plan) = plan.filter(|plan| plan.parts.iter().all(|part| part.next <= part.end)) else {
-                let _ = std::fs::remove_file(&file);
+                sealed::remove(&file);
                 continue;
             };
             let job = Job::new(plan, Login::default(), Status::Paused, false);
@@ -678,6 +681,11 @@ impl Engine {
         for id in private {
             self.0.drop_job(&mut state, id);
         }
+        // The next Zivar may open right now. A thread that is just ending would hold the lock for a
+        // moment longer, and without the lock that Zivar shows none of these downloads.
+        if let Some(lock) = self.0.lock.as_ref().filter(|_| state.jobs.values().all(|job| job.run.is_none())) {
+            let _ = lock.unlock();
+        }
     }
 }
 
@@ -723,13 +731,8 @@ impl Shared {
         if self.lock.is_none() {
             return;
         }
-        let file = self.plan_file(id);
-        let draft = file.with_extension("tmp");
-        // The old plan stays whole until the new one is.
-        if let Ok(text) = serde_json::to_vec(plan)
-            && std::fs::write(&draft, text).is_ok()
-        {
-            let _ = std::fs::rename(&draft, &file);
+        if let Ok(text) = serde_json::to_vec(plan) {
+            let _ = sealed::write(&self.plan_file(id), &text);
         }
     }
 
@@ -823,7 +826,7 @@ impl Shared {
 
     fn forget_plan(&self, id: u32) {
         if self.lock.is_some() {
-            let _ = std::fs::remove_file(self.plan_file(id));
+            sealed::remove(&self.plan_file(id));
         }
     }
 }

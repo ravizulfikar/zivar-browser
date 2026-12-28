@@ -10,11 +10,12 @@ use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     BasicAuthenticationRequestedEventHandler, CallDevToolsProtocolMethodCompletedHandler,
     ContainsFullScreenElementChangedEventHandler,
-    ContentLoadingEventHandler, FocusChangedEventHandler, HistoryChangedEventHandler,
+    ContentLoadingEventHandler, FaviconChangedEventHandler, FocusChangedEventHandler, GetFaviconCompletedHandler, HistoryChangedEventHandler,
     IsDocumentPlayingAudioChangedEventHandler, NewWindowRequestedEventHandler,
     ProcessFailedEventHandler, ShowSaveAsUICompletedHandler, SourceChangedEventHandler,
     WindowCloseRequestedEventHandler, ZoomFactorChangedEventHandler, take_pwstr,
 };
+use windows::Win32::System::Com::IStream;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_SHIFT};
 use windows::core::{BOOL, HSTRING, Interface, PWSTR, w};
 use wry::{WebView, WebViewExtWindows};
@@ -237,6 +238,8 @@ pub fn attach(webview: &WebView, id: u32, proxy: &EventLoopProxy<UserEvent>) {
             &mut token,
         );
 
+        report_icon(&core, id, proxy);
+
         let p = proxy.clone();
         let _ = core.add_NewWindowRequested(
             &NewWindowRequestedEventHandler::create(Box::new(move |core, args| {
@@ -245,6 +248,52 @@ pub fn attach(webview: &WebView, id: u32, proxy: &EventLoopProxy<UserEvent>) {
             })),
             &mut token,
         );
+    }
+}
+
+/// Sends the picture of each page, which the engine got from the website itself.
+fn report_icon(core: &ICoreWebView2, id: u32, proxy: &EventLoopProxy<UserEvent>) {
+    let Ok(core) = core.cast::<ICoreWebView2_15>() else { return };
+    let p = proxy.clone();
+    let mut token = 0i64;
+    let changed = FaviconChangedEventHandler::create(Box::new(move |core, _| {
+        let Some(core) = core else { return Ok(()) };
+        let (mut icon, mut page) = (PWSTR::null(), PWSTR::null());
+        unsafe {
+            core.cast::<ICoreWebView2_15>()?.FaviconUri(&mut icon)?;
+            core.Source(&mut page)?;
+        }
+        let (icon, address) = (take_pwstr(icon), take_pwstr(page));
+        if icon.is_empty() {
+            return Ok(());
+        }
+        let p = p.clone();
+        let done = GetFaviconCompletedHandler::create(Box::new(move |result, stream| {
+            result?;
+            if let Some(png) = stream.and_then(|stream| read_stream(&stream, crate::site_icons::LARGEST)) {
+                let _ = p.send_event(UserEvent::SiteIcon { id, address, png });
+            }
+            Ok(())
+        }));
+        unsafe { core.cast::<ICoreWebView2_15>()?.GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, &done) }
+    }));
+    let _ = unsafe { core.add_FaviconChanged(&changed, &mut token) };
+}
+
+/// `None` when there is more than `most` or it cannot be read.
+fn read_stream(stream: &IStream, most: usize) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let mut part = [0u8; 4096];
+    loop {
+        let mut count = 0;
+        unsafe { stream.Read(part.as_mut_ptr().cast(), part.len() as u32, Some(&mut count)) }.ok().ok()?;
+        if count == 0 {
+            return Some(bytes);
+        }
+        bytes.extend_from_slice(&part[..count as usize]);
+        if bytes.len() > most {
+            return None;
+        }
     }
 }
 

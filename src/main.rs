@@ -7,28 +7,40 @@ mod api_client;
 mod api_connect;
 #[cfg(target_os = "windows")]
 mod background;
+#[cfg(target_os = "windows")]
+mod clipboard;
 mod connection;
+mod crypt;
+#[cfg(target_os = "windows")]
+mod default_browser;
 mod download_engine;
 mod download_rules;
 mod downloads;
 mod error_page;
+mod fill;
 mod grabber;
 mod groups;
 mod import;
+mod lang;
+mod links;
 mod mcp;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod network;
 mod networks;
 mod pages;
+mod passkeys;
 #[cfg(target_os = "windows")]
 mod push;
 #[cfg(target_os = "windows")]
 mod push_service;
 mod relay;
+mod sealed;
+mod site_icons;
 mod storage;
 mod system;
 #[cfg(target_os = "windows")]
 mod tab_events;
+mod translate;
 mod update;
 mod vault;
 mod video;
@@ -83,8 +95,11 @@ const COUNTDOWN: std::time::Duration = std::time::Duration::from_secs(60);
 const DEFAULT_HOME_URL: &str = "https://www.google.com/";
 // Low-end mode alone stores textures in 16 bits, which shows flat dark backgrounds as patches of
 // two colors. Full color costs about 4 MB of GPU memory with one tab and 10 MB with four.
+// A page that needs more JavaScript memory than --max-old-space-size (MB) crashes. Google Drive was
+// measured at up to 256 MB and ran well with 512. Without the flag, low-end mode allows only 256.
+// From 1024 on, V8 lets garbage pile up much longer before it cleans up.
 #[cfg(target_os = "windows")]
-const WEBVIEW2_ECO_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --enable-low-end-device-mode --disable-rgba-4444-textures --js-flags=--max-old-space-size=192 --renderer-process-limit=3 --disk-cache-size=20971520 --media-cache-size=20971520 --disable-gpu-shader-disk-cache";
+const WEBVIEW2_ECO_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --enable-low-end-device-mode --disable-rgba-4444-textures --js-flags=--max-old-space-size=512 --renderer-process-limit=3 --disk-cache-size=20971520 --media-cache-size=20971520 --disable-gpu-shader-disk-cache";
 /// The arguments of the engine. They have to be the same for every webview of a data folder.
 #[cfg(target_os = "windows")]
 fn webview_args() -> String {
@@ -100,10 +115,11 @@ const CHROME_STYLES: [(&str, &str); 2] = [
     ("pages.css", include_str!("ui/pages.css")),
     ("api_client.css", include_str!("ui/api_client.css")),
 ];
-const CHROME_SCRIPTS: [(&str, &str); 3] = [
+const CHROME_SCRIPTS: [(&str, &str); 4] = [
     ("pages.js", include_str!("ui/pages.js")),
     ("api_core.js", include_str!("ui/api_core.js")),
     ("api_client.js", include_str!("ui/api_client.js")),
+    ("translate_card.js", include_str!("ui/translate_card.js")),
 ];
 const APP_ICON_RGBA: &[u8] = include_bytes!("../assets/icon_64.rgba");
 
@@ -161,193 +177,6 @@ const CONTENT_SHORTCUT_JS: &str = r#"
 })();
 "#;
 
-const PASSKEY_BRIDGE_JS: &str = r#"
-(function() {
-  if (window.__zvPasskeyBridge) return;
-  window.__zvPasskeyBridge = true;
-  window.__zvVirtualPasskey = false;
-  window.__zvStoredPasskeys = [];
-
-  if (!navigator.credentials) return;
-  const origCreate = navigator.credentials.create ? navigator.credentials.create.bind(navigator.credentials) : null;
-  const origGet = navigator.credentials.get ? navigator.credentials.get.bind(navigator.credentials) : null;
-
-  const toB64Url = (buf) => {
-    const bytes = new Uint8Array(buf);
-    let bin = '';
-    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  };
-  const fromB64Url = (str) => {
-    const pad = str.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((str.length + 3) % 4);
-    const bin = atob(pad);
-    const out = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-    return out;
-  };
-  const sha256 = async (data) => new Uint8Array(await crypto.subtle.digest('SHA-256', data));
-  const cborBytes = (arr) => {
-    const len = arr.length;
-    let hdr;
-    if (len < 24) hdr = [0x40 | len];
-    else if (len < 256) hdr = [0x58, len];
-    else hdr = [0x59, (len >> 8) & 0xff, len & 0xff];
-    const out = new Uint8Array(hdr.length + len);
-    out.set(hdr, 0);
-    out.set(arr, hdr.length);
-    return out;
-  };
-  const cborText = (s) => {
-    const arr = new TextEncoder().encode(s);
-    const len = arr.length;
-    const hdr = len < 24 ? [0x60 | len] : [0x78, len];
-    const out = new Uint8Array(hdr.length + len);
-    out.set(hdr, 0);
-    out.set(arr, hdr.length);
-    return out;
-  };
-  const concat = (...arrs) => {
-    const total = arrs.reduce((s, a) => s + a.length, 0);
-    const out = new Uint8Array(total);
-    let off = 0;
-    for (const a of arrs) { out.set(a, off); off += a.length; }
-    return out;
-  };
-  const derSig = (rawSig) => {
-    const s = new Uint8Array(rawSig);
-    const trim = (b) => {
-      let i = 0;
-      while (i < b.length - 1 && b[i] === 0) i++;
-      let out = b.slice(i);
-      if (out[0] & 0x80) out = concat(new Uint8Array([0]), out);
-      return out;
-    };
-    const r = trim(s.slice(0, 32));
-    const v = trim(s.slice(32, 64));
-    const seq = concat(new Uint8Array([0x02, r.length]), r, new Uint8Array([0x02, v.length]), v);
-    return concat(new Uint8Array([0x30, seq.length]), seq);
-  };
-
-  if (origCreate) {
-    navigator.credentials.create = async function(options) {
-      if (!window.__zvVirtualPasskey || !options || !options.publicKey) {
-        return origCreate(options);
-      }
-      const pk = options.publicKey;
-      const rpId = (pk.rp && pk.rp.id) || location.hostname;
-      const rpName = (pk.rp && pk.rp.name) || rpId;
-      const userName = (pk.user && (pk.user.name || pk.user.displayName)) || 'user';
-      const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
-      const pubJwk = await crypto.subtle.exportKey('jwk', kp.publicKey);
-      const privJwk = await crypto.subtle.exportKey('jwk', kp.privateKey);
-      const credIdBytes = crypto.getRandomValues(new Uint8Array(32));
-      const credIdB64 = toB64Url(credIdBytes);
-
-      const rpHash = await sha256(new TextEncoder().encode(rpId));
-      const xBytes = fromB64Url(pubJwk.x);
-      const yBytes = fromB64Url(pubJwk.y);
-      // COSE EC2 P-256 public key map: {1:2, 3:-7, -1:1, -2:x, -3:y}
-      const coseKey = concat(
-        new Uint8Array([0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21]),
-        cborBytes(xBytes),
-        new Uint8Array([0x22]),
-        cborBytes(yBytes)
-      );
-      const flags = new Uint8Array([0x45]); // UP | UV | AT
-      const signCount = new Uint8Array([0, 0, 0, 0]);
-      const aaguid = new Uint8Array(16);
-      const credLen = new Uint8Array([(credIdBytes.length >> 8) & 0xff, credIdBytes.length & 0xff]);
-      const authData = concat(rpHash, flags, signCount, aaguid, credLen, credIdBytes, coseKey);
-      // CBOR map: {"fmt":"none","attStmt":{},"authData":bstr}
-      const attObj = concat(
-        new Uint8Array([0xa3]),
-        cborText('fmt'), cborText('none'),
-        cborText('attStmt'), new Uint8Array([0xa0]),
-        cborText('authData'), cborBytes(authData)
-      );
-      const clientData = new TextEncoder().encode(JSON.stringify({
-        type: 'webauthn.create',
-        challenge: toB64Url(pk.challenge),
-        origin: location.origin,
-        crossOrigin: false
-      }));
-
-      if (window.ipc && window.ipc.postMessage) {
-        window.ipc.postMessage(JSON.stringify({
-          type: 'passkey_created',
-          rp_id: rpId,
-          rp_name: rpName,
-          user_name: userName,
-          credential_id: credIdB64,
-          public_key_jwk: JSON.stringify(pubJwk),
-          private_key_jwk: JSON.stringify(privJwk)
-        }));
-      }
-
-      return {
-        id: credIdB64,
-        rawId: credIdBytes.buffer,
-        type: 'public-key',
-        authenticatorAttachment: 'platform',
-        getClientExtensionResults: () => ({}),
-        response: {
-          clientDataJSON: clientData.buffer,
-          attestationObject: attObj.buffer,
-          getTransports: () => ['internal'],
-          getAuthenticatorData: () => authData.buffer,
-          getPublicKeyAlgorithm: () => -7
-        }
-      };
-    };
-  }
-
-  if (origGet) {
-    navigator.credentials.get = async function(options) {
-      if (!window.__zvVirtualPasskey || !options || !options.publicKey) {
-        return origGet(options);
-      }
-      const pk = options.publicKey;
-      const rpId = pk.rpId || location.hostname;
-      const stored = (window.__zvStoredPasskeys || []).filter(p => p.rpId === rpId || location.hostname.endsWith('.' + p.rpId));
-      if (!stored.length) return origGet(options);
-      const match = stored[0];
-      const privKey = await crypto.subtle.importKey('jwk', JSON.parse(match.privateKeyJwk), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
-      const rpHash = await sha256(new TextEncoder().encode(match.rpId));
-      const nextCount = (match.signCount || 0) + 1;
-      const sc = new Uint8Array([(nextCount >> 24) & 0xff, (nextCount >> 16) & 0xff, (nextCount >> 8) & 0xff, nextCount & 0xff]);
-      const authData = concat(rpHash, new Uint8Array([0x05]), sc);
-      const clientData = new TextEncoder().encode(JSON.stringify({
-        type: 'webauthn.get',
-        challenge: toB64Url(pk.challenge),
-        origin: location.origin,
-        crossOrigin: false
-      }));
-      const cdHash = await sha256(clientData);
-      const rawSig = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, privKey, concat(authData, cdHash));
-      const sig = derSig(rawSig);
-      const credIdBytes = fromB64Url(match.credentialId);
-
-      if (window.ipc && window.ipc.postMessage) {
-        window.ipc.postMessage(JSON.stringify({ type: 'passkey_used', credential_id: match.credentialId }));
-      }
-      return {
-        id: match.credentialId,
-        rawId: credIdBytes.buffer,
-        type: 'public-key',
-        authenticatorAttachment: 'platform',
-        getClientExtensionResults: () => ({}),
-        response: {
-          clientDataJSON: clientData.buffer,
-          authenticatorData: authData.buffer,
-          signature: sig.buffer,
-          userHandle: new TextEncoder().encode(match.userName).buffer
-        }
-      };
-    };
-  }
-})();
-"#;
-
 const FORCE_DARK_ON_JS: &str = r#"
 (function() {
   if (document.getElementById('__rb_force_dark')) return;
@@ -370,7 +199,7 @@ const READER_MODE_JS: &str = r#"
   const existing = document.getElementById('__rb_reader_overlay');
   if (existing) { existing.remove(); return; }
   const article = document.querySelector('article, main, [role="main"]') || document.body;
-  const title = document.title || 'Reader Mode';
+  const title = document.title || tr("Reader Mode");
   const text = (article ? article.innerText : document.body.innerText) || '';
   const overlay = document.createElement('div');
   overlay.id = '__rb_reader_overlay';
@@ -408,11 +237,11 @@ const READER_MODE_JS: &str = r#"
   };
   bar.appendChild(mkBtn('A−', () => { fontSize = Math.max(13, fontSize - 2); bodyDiv.style.fontSize = fontSize + 'px'; }));
   bar.appendChild(mkBtn('A+', () => { fontSize = Math.min(30, fontSize + 2); bodyDiv.style.fontSize = fontSize + 'px'; }));
-  bar.appendChild(mkBtn('Dark', () => applyTheme('dark')));
-  bar.appendChild(mkBtn('Sepia', () => applyTheme('sepia')));
-  bar.appendChild(mkBtn('Light', () => applyTheme('light')));
+  bar.appendChild(mkBtn(tr("Dark"), () => applyTheme('dark')));
+  bar.appendChild(mkBtn(tr("Sepia"), () => applyTheme('sepia')));
+  bar.appendChild(mkBtn(tr("Light"), () => applyTheme('light')));
   const close = () => { document.removeEventListener('keydown', onEsc); overlay.remove(); };
-  bar.appendChild(mkBtn('Exit (Esc)', close));
+  bar.appendChild(mkBtn(tr("Exit (Esc)"), close));
   const onEsc = (e) => { if (e.key === 'Escape') close(); };
   document.addEventListener('keydown', onEsc);
   applyTheme('dark');
@@ -609,10 +438,22 @@ enum IpcCommand {
     UpdateInstall,
     /// Tells the page about Zivar which additional tools are there, see `video_tools`.
     ListTools,
+    /// `download` says that the person agreed to get the language first.
+    TranslatePage { id: u32, from: String, to: String, download: bool },
+    ShowOriginal { id: u32 },
+    /// The translated lines for a page.
+    Translated { id: u32, token: u32, batch: u32, lines: Vec<String> },
+    /// The downloaded languages, for the page about Zivar.
+    ListLanguages,
+    RemoveLanguages,
     InstallTools,
     RemoveTools,
     Restart,
     OpenReleases,
+    /// Tells the settings whether Zivar is the default browser, see `default_browser`.
+    CheckDefaultBrowser,
+    /// Opens the settings of Windows, where the person can choose Zivar.
+    ChooseDefaultBrowser,
     Navigate { url: String },
     /// Opens one of Zivar's own pages, such as the settings.
     OpenPage { page: String },
@@ -674,6 +515,8 @@ enum IpcCommand {
     DeleteHistoryEntry { url: String, timestamp: u64 },
     ClearBrowsingData,
     SetHomeUrl { url: String },
+    /// Empty for Mozilla's server. Used from the next start.
+    SetPushServer { url: String },
     /// Empty for the DNS server of the system.
     SetDns { server: String },
     SetProxyMode { mode: connection::ProxyMode },
@@ -697,6 +540,7 @@ enum IpcCommand {
     ToggleBookmark,
     RemoveBookmark { url: String },
     ClearHistory,
+    SetLanguage { language: String },
     SetTheme { theme: String },
     SetSearchEngine { engine: String },
     ToggleForceDark,
@@ -734,11 +578,27 @@ enum IpcCommand {
     InspectSiteStorage,
     SetSiteStorage { kind: String, key: String, value: String },
     DeleteSiteStorage { kind: String, key: String },
-    UnlockVault { master: String },
+    /// `stay` lets the vault open by itself on this computer from now on.
+    UnlockVault { master: String, #[serde(default)] stay: bool },
+    SetVaultStay { stay: bool },
     LockVault,
     AddVaultEntry { domain: String, username: String, password: String },
     DeleteVaultEntry { id: u32 },
+    CopyPassword { id: u32 },
     AutofillVault { id: u32 },
+    /// What the person does with the question about a login, see `fill::Ask`.
+    AnswerLogin { id: u32, answer: LoginAnswer },
+    /// Picks a login or details from the list under a field.
+    FillLogin { id: u32 },
+    FillProfile { id: u32 },
+    /// The person closed that list, so the page gets the focus back.
+    CloseFill,
+    /// The list went away because the person went somewhere else.
+    ForgetFill,
+    SaveProfile { profile: fill::Profile },
+    /// Asks again about the logins of this site.
+    AllowSaving { host: String },
+    SetPasswordSettings { offer: bool, fill: bool },
     NewContainerTab { container: String, url: Option<String> },
     AddContainer { name: String, color: String },
     DeleteContainer { name: String },
@@ -854,6 +714,15 @@ impl IpcCommand {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "step", rename_all = "snake_case")]
+enum LoginAnswer {
+    /// `master` opens the vault, or makes it, when it is not open.
+    Save { username: String, master: Option<String>, stay: bool },
+    Later,
+    Never,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "step", rename_all = "snake_case")]
 enum VideoAnswer {
     /// Gets the programs that this needs.
     Install,
@@ -929,8 +798,12 @@ impl VideoAsk {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum ContentIpc {
+    PageLanguage { language: String },
+    /// Lines of a page that the person had translated.
+    Translate { token: u32, batch: u32, lines: Vec<String> },
     /// The person wants to download a video of this page.
     Video(video::Asked),
+    Fill(fill::PageEvent),
     Shortcut { action: String },
     DevLog { kind: String, message: String },
     SiteStorage {
@@ -948,17 +821,7 @@ enum ContentIpc {
     AudioSpectrum {
         bins: Vec<u8>,
     },
-    PasskeyCreated {
-        rp_id: String,
-        rp_name: String,
-        user_name: String,
-        credential_id: String,
-        public_key_jwk: String,
-        private_key_jwk: String,
-    },
-    PasskeyUsed {
-        credential_id: String,
-    },
+    Passkey(passkeys::Request),
     #[cfg(target_os = "windows")]
     Push(push::PageRequest),
     /// The person clicked a notification of this page.
@@ -989,8 +852,11 @@ enum UserEvent {
     MarkdownExport(String, String),
     WebNotification(String, String),
     AudioSpectrum(u32, Vec<u8>),
-    PasskeyCreated(storage::PasskeyRecord),
-    PasskeyUsed(String),
+    /// The picture of the page at this address, as a PNG file.
+    #[cfg(target_os = "windows")]
+    SiteIcon { id: u32, address: String, png: Vec<u8> },
+    /// A page asks for a passkey. The address is the one that the webview gives.
+    PasskeyAsked { tab: u32, address: String, request: passkeys::Request },
     ScreenshotDone(String),
     Update(update::State),
     /// The answer to a check of this DNS server.
@@ -1004,11 +870,23 @@ enum UserEvent {
     /// A page wants a new tab. Used where the page cannot be linked to the tab it opens.
     #[cfg_attr(target_os = "windows", allow(dead_code))]
     OpenNewTab { opener: u32, url: String },
+    /// Links and files from other programs.
+    OpenLinks(Vec<String>),
     AdBlocked,
     Download(DownloadEvent),
     Engine(download_engine::Event),
     /// The person clicked the download button on a video of this tab.
     VideoAsked(u32, video::Asked),
+    /// Something about logins or forms on the page with this address.
+    Fill { tab: u32, address: String, event: fill::PageEvent },
+    PageLanguage(u32, String),
+    Translate { tab: u32, token: u32, batch: u32, lines: Vec<String> },
+    LanguageProgress { tab: u32, from: String, to: String, percent: u32 },
+    /// `address` is the page for which the person asked for this language.
+    LanguageReady { tab: u32, address: String, from: String, to: String, result: Result<(), String> },
+    LanguagesRemoved(Result<(), String>),
+    /// Time to see whether the login in this tab worked.
+    LoginSettled(u32),
     /// What the server says about a video that is a plain file.
     VideoFile { ask: u32, login: download_engine::Login, found: Result<download_engine::Found, String> },
     VideoFound { ask: u32, found: Result<video::Found, String> },
@@ -1113,6 +991,10 @@ struct TabInfo {
     /// AI agents may use this tab.
     agent: bool,
     group: Option<u32>,
+    /// Of the page, or empty when it is not clear.
+    language: String,
+    translated_from: Option<String>,
+    translated_to: Option<String>,
 }
 
 #[derive(Default)]
@@ -1126,6 +1008,7 @@ struct ExtraUiState {
     vault_unlocked: bool,
     vault_master: Option<String>,
     vault_entries: Vec<vault::VaultEntry>,
+    vault_stays_open: bool,
     site_local_storage: Vec<(String, String)>,
     site_cookies: Vec<(String, String)>,
     net_throttle: String,
@@ -1191,11 +1074,17 @@ struct BrowserState<'a> {
     vault_exists: bool,
     vault_unlocked: bool,
     vault_entries: &'a [vault::VaultEntry],
+    vault_stays_open: bool,
+    vault_can_stay_open: bool,
+    profiles: &'a [fill::Profile],
+    never_save: &'a [String],
     site_local_storage: &'a [(String, String)],
     site_cookies: &'a [(String, String)],
     viewport_preset: &'a str,
     blocked_count: u64,
     agents: &'a agent::Agents,
+    /// The language into which the person most likely wants to translate.
+    translate_to: &'a str,
     connection_supported: bool,
     /// Another connection was chosen than the one that Zivar started with.
     connection_waits: bool,
@@ -1222,6 +1111,9 @@ struct Tab {
     can_go_forward: bool,
     audible: bool,
     group: Option<u32>,
+    /// Of the page, or empty when it is not clear.
+    language: String,
+    translation: Option<translate::Translation>,
     /// The tab whose page opened this one.
     opener: Option<u32>,
     /// Whether a page ever loaded here. A tab made only to start a download never gets one.
@@ -1237,6 +1129,23 @@ struct Tab {
     /// Until when the page must be able to notice a click on its notification.
     notifying_until: Option<Instant>,
     webview: WebView,
+}
+
+impl ExtraUiState {
+    /// The saved logins, or `None` while the vault is locked.
+    fn logins(&self) -> Option<&[vault::VaultEntry]> {
+        self.vault_unlocked.then_some(self.vault_entries.as_slice())
+    }
+
+    fn open_vault(&mut self, master: String, stay: bool) -> Result<(), String> {
+        self.vault_entries = vault::unlock_or_create(&master)?;
+        self.vault_unlocked = true;
+        if stay && !self.vault_stays_open {
+            self.vault_stays_open = vault::stay_open(&master).is_ok();
+        }
+        self.vault_master = Some(master);
+        Ok(())
+    }
 }
 
 impl Tab {
@@ -1327,7 +1236,9 @@ fn chrome_html() -> String {
         let link = format!("<script src=\"{name}\"></script>");
         html = html.replacen(&link, &format!("<script>\n{js}</script>"), 1);
     }
-    html
+    lang::page(&html)
+        .replacen("const MESSAGES = {};", &format!("const MESSAGES = {};", lang::messages()), 1)
+        .replacen("const LANGUAGE_SIZES = {};", &format!("const LANGUAGE_SIZES = {};", translate::languages()), 1)
 }
 
 /// Whether a page is there at once, so that nothing has to show that it loads.
@@ -1434,7 +1345,7 @@ fn normalize_url(input: &str, search_engine: &str) -> String {
     search.to_string()
 }
 
-const MAX_OVERLAYS: usize = 4;
+const MAX_OVERLAYS: usize = 6;
 const OVERLAY_RADIUS: f64 = 10.0;
 
 /// A panel of the browser UI beside the page. It takes room from the page.
@@ -1962,7 +1873,9 @@ fn create_tab(
     let mut init_script = error_page::script(&NEWTAB_ATTRS.read().map(|a| a.clone()).unwrap_or_default());
     init_script.push_str(CONTENT_SHORTCUT_JS);
     init_script.push_str(DEV_INSPECTOR_JS);
-    init_script.push_str(PASSKEY_BRIDGE_JS);
+    init_script.push_str(passkeys::PAGE_JS);
+    init_script.push_str(fill::PAGE_JS);
+    init_script.push_str(translate::DETECT_JS);
     #[cfg(target_os = "windows")]
     init_script.push_str(push::PAGE_JS);
     #[cfg(not(target_os = "windows"))]
@@ -1985,7 +1898,7 @@ fn create_tab(
             } else if pages::is_empty_page(&address) {
                 pages::empty_html(&attrs)
             } else {
-                NEWTAB_HTML.replacen(NEWTAB_DEFAULT_ATTRS, &attrs, 1)
+                lang::page(&NEWTAB_HTML.replacen(NEWTAB_DEFAULT_ATTRS, &attrs, 1))
             };
             Response::builder()
                 .status(StatusCode::OK)
@@ -1995,14 +1908,28 @@ fn create_tab(
         })
         .with_bounds(bounds)
         .with_focused(focused)
+        // Keeps cookies, history and cache of these tabs in memory only.
+        .with_incognito(incognito)
         .with_hotkeys_zoom(true)
         .with_devtools(true)
         .with_initialization_script(&init_script)
+        // Two lists under one field would cover each other.
+        .with_general_autofill_enabled(!fill::HAS_PROFILES.load(Ordering::Relaxed))
         .with_ipc_handler(move |req| {
             if let Ok(msg) = serde_json::from_str::<ContentIpc>(req.body()) {
                 match msg {
                     ContentIpc::Video(asked) => {
                         let _ = shortcut_proxy.send_event(UserEvent::VideoAsked(id, asked));
+                    }
+                    ContentIpc::PageLanguage { language } => {
+                        let _ = shortcut_proxy.send_event(UserEvent::PageLanguage(id, language));
+                    }
+                    ContentIpc::Translate { token, batch, lines } => {
+                        let _ = shortcut_proxy.send_event(UserEvent::Translate { tab: id, token, batch, lines });
+                    }
+                    ContentIpc::Fill(event) => {
+                        let address = req.uri().to_string();
+                        let _ = shortcut_proxy.send_event(UserEvent::Fill { tab: id, address, event });
                     }
                     ContentIpc::Shortcut { action } if action == "middle_down" => {
                         #[cfg(target_os = "windows")]
@@ -2033,30 +1960,10 @@ fn create_tab(
                         let _ = shortcut_proxy
                             .send_event(UserEvent::AudioSpectrum(id, bins));
                     }
-                    ContentIpc::PasskeyCreated {
-                        rp_id,
-                        rp_name,
-                        user_name,
-                        credential_id,
-                        public_key_jwk,
-                        private_key_jwk,
-                    } => {
-                        let _ = shortcut_proxy.send_event(UserEvent::PasskeyCreated(
-                            storage::PasskeyRecord {
-                                id: 0,
-                                rp_id,
-                                rp_name,
-                                user_name,
-                                credential_id,
-                                public_key_jwk,
-                                private_key_jwk,
-                                sign_count: 0,
-                                created_at: storage::now_secs(),
-                            },
-                        ));
-                    }
-                    ContentIpc::PasskeyUsed { credential_id } => {
-                        let _ = shortcut_proxy.send_event(UserEvent::PasskeyUsed(credential_id));
+                    ContentIpc::Passkey(request) => {
+                        let address = req.uri().to_string();
+                        let _ = shortcut_proxy
+                            .send_event(UserEvent::PasskeyAsked { tab: id, address, request });
                     }
                     #[cfg(target_os = "windows")]
                     ContentIpc::Push(request) => {
@@ -2118,7 +2025,7 @@ fn create_tab(
 
     if download_rules::in_use().video_button {
         // Players often sit in a frame of another website.
-        builder = builder.with_initialization_script_for_main_only(VIDEO_JS, false);
+        builder = builder.with_initialization_script_for_main_only(lang::script(VIDEO_JS), false);
     }
     if !user_agent.is_empty() {
         builder = builder.with_user_agent(user_agent);
@@ -2187,6 +2094,8 @@ fn create_tab(
         can_go_forward: false,
         audible: false,
         group: None,
+        language: String::new(),
+        translation: None,
         opener: opener.map(|t| t.id),
         has_page: filled_by_opener,
         error_page: false,
@@ -2344,12 +2253,12 @@ fn background_tip(items: &[storage::DownloadItem], waits: Option<&str>) -> Strin
     let left: Vec<_> = items.iter().filter(|item| is_busy(item)).collect();
     let files = if left.len() == 1 { "1 file".to_string() } else { format!("{} files", left.len()) };
     if let Some(from) = waits.filter(|_| left.iter().all(|item| item.state != downloads::ACTIVE)) {
-        return format!("Zivar downloads {files} at {from}");
+        return lang::say(&format!("Zivar downloads {files} at {from}"));
     }
     let (received, total) = left.iter().filter(|item| item.total > 0).fold((0, 0), |(received, total), item| (received + item.received, total + item.total));
     match (received * 100).checked_div(total) {
-        Some(percent) => format!("Zivar downloads {files}, {percent}% done"),
-        None => format!("Zivar downloads {files}"),
+        Some(percent) => lang::say(&format!("Zivar downloads {files}, {percent}% done")),
+        None => lang::say(&format!("Zivar downloads {files}")),
     }
 }
 
@@ -2389,21 +2298,25 @@ fn tell_tools(chrome_webview: &WebView, percent: Option<u32>, problem: Option<St
     let _ = chrome_webview.evaluate_script(&format!("window.onTools({state});"));
 }
 
+/// Text for the command that shows a message. Websites choose this text, and PowerShell also ends a
+/// string at curly quotes, so everything but plain letters and digits goes as a number.
+#[cfg(any(target_os = "windows", test))]
+fn toast_text(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_control())
+        .take(500)
+        .map(|c| if c.is_ascii_alphanumeric() || c == ' ' { c.to_string() } else { format!("&#{};", u32::from(c)) })
+        .collect()
+}
+
 /// Shows a message outside of the window.
 fn notify(title: String, body: String) {
     std::thread::spawn(move || {
         #[cfg(target_os = "windows")]
         {
             use std::os::windows::process::CommandExt;
-            let esc = |s: &str| {
-                s.replace('&', "&amp;")
-                    .replace('<', "&lt;")
-                    .replace('>', "&gt;")
-                    .replace('"', "&quot;")
-                    .replace('\'', "&apos;")
-            };
-            let t = esc(&title);
-            let b = esc(&body);
+            let t = toast_text(&title);
+            let b = toast_text(&body);
             let ps = format!(
                 "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; \
                  [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null; \
@@ -2436,6 +2349,29 @@ fn notify(title: String, body: String) {
                 .status();
         }
     });
+}
+
+/// Runs a script in a page without counting as a click by the person, which would let the page
+/// open pop-ups.
+fn run_quietly(webview: &WebView, script: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        let run = serde_json::json!({ "expression": script, "userGesture": false, "silent": true });
+        network::call(&webview.webview(), "", "Runtime.evaluate", &run.to_string(), |_| {});
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = webview.evaluate_script(script);
+}
+
+/// Tells the card about a translation what happens in a tab. `null` when it is over.
+fn show_translate_step(chrome_webview: &WebView, step: serde_json::Value) {
+    let _ = chrome_webview.evaluate_script(&format!("window.onTranslateStep({step});"));
+}
+
+/// Tells the page about Zivar which languages were downloaded.
+fn tell_languages(chrome_webview: &WebView, problem: Option<String>) {
+    let state = serde_json::json!({ "languages": translate::list(), "problem": problem });
+    let _ = chrome_webview.evaluate_script(&format!("window.onLanguages({state});"));
 }
 
 /// Shows a short message in the browser's own interface.
@@ -2511,14 +2447,8 @@ fn sync_net_config(webview: &WebView, rules: &[storage::MockRule], throttle: &st
     }
 }
 
-fn sync_passkey_config(webview: &WebView, enabled: bool, passkeys: &[storage::PasskeyRecord]) {
-    if let Ok(pk_json) = serde_json::to_string(passkeys) {
-        let flag = if enabled { "true" } else { "false" };
-        let script = format!(
-            "window.__zvVirtualPasskey = {flag}; window.__zvStoredPasskeys = {pk_json};"
-        );
-        let _ = webview.evaluate_script(&script);
-    }
+fn sync_passkey_config(webview: &WebView, enabled: bool) {
+    let _ = webview.evaluate_script(&format!("window.__zvVirtualPasskey = {enabled};"));
 }
 
 #[cfg(target_os = "windows")]
@@ -2682,6 +2612,22 @@ fn attach_request_blocker(webview: &WebView, adblock_flag: &Arc<AtomicBool>) {
 #[cfg(not(target_os = "windows"))]
 fn attach_request_blocker(_webview: &WebView, _adblock_flag: &Arc<AtomicBool>) {}
 
+/// Turns the suggestions of WebView2 itself on or off, from the next page on.
+#[cfg(target_os = "windows")]
+fn set_general_autofill(webview: &WebView, on: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings4;
+    use windows::core::Interface;
+    unsafe {
+        let settings = webview.controller().CoreWebView2().and_then(|w| w.Settings());
+        if let Ok(settings) = settings.and_then(|s| s.cast::<ICoreWebView2Settings4>()) {
+            let _ = settings.SetIsGeneralAutofillEnabled(on);
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn set_general_autofill(_webview: &WebView, _on: bool) {}
+
 #[cfg(target_os = "windows")]
 fn set_webview_low_memory(webview: &WebView) {
     let _ = webview.set_memory_usage_level(wry::MemoryUsageLevel::Low);
@@ -2771,7 +2717,12 @@ fn sync_chrome_ui(
             .filter_map(|id| tabs.get(id))
             .map(|t| TabInfo {
                 id: t.id,
-                title: t.title.clone(),
+                // Zivar's own pages have a name in the language of the person.
+                title: match pages::title(&t.url) {
+                    Some(title) => lang::say(title),
+                    None if t.url == NEWTAB_URL => lang::say("New Tab"),
+                    None => t.title.clone(),
+                },
                 url: t.url.clone(),
                 loading: t.loading,
                 incognito: t.incognito,
@@ -2787,6 +2738,9 @@ fn sync_chrome_ui(
                 audible: t.audible,
                 agent: data.settings.agent_access && t.is_open_to_agents(),
                 group: t.group,
+                language: t.language.clone(),
+                translated_from: t.translation.as_ref().map(|shown| shown.from.clone()),
+                translated_to: t.translation.as_ref().map(|shown| shown.to.clone()),
             })
             .collect(),
         tab_groups: &extra.tab_groups,
@@ -2835,11 +2789,16 @@ fn sync_chrome_ui(
         } else {
             &[]
         },
+        vault_stays_open: extra.vault_stays_open,
+        vault_can_stay_open: vault::CAN_STAY_OPEN,
+        profiles: &data.profiles,
+        never_save: &data.never_save,
         site_local_storage: &extra.site_local_storage,
         site_cookies: &extra.site_cookies,
         viewport_preset,
         blocked_count,
         agents: &extra.agents,
+        translate_to: if data.settings.translate_to.is_empty() { translate::usual_target() } else { &data.settings.translate_to },
         connection_supported: connection::SUPPORTED,
         connection_waits: connection::SUPPORTED
             && data.settings.connection.needs_restart(connection::in_use()),
@@ -2853,18 +2812,31 @@ fn sync_chrome_ui(
 
 fn main() -> wry::Result<()> {
     // An AI agent starts Zivar like this to reach the window that is already open.
-    if std::env::args().nth(1).as_deref() == Some("--mcp") {
+    if links::options().next().as_deref() == Some("--mcp") {
         mcp::run();
         return Ok(());
     }
     #[cfg(target_os = "windows")]
     {
         connection::wait_for_earlier();
+    }
+    let mut given_links = links::given();
+    #[cfg(target_os = "windows")]
+    let turn = links::Turn::wait();
+    #[cfg(target_os = "windows")]
+    {
+        if !given_links.is_empty() && links::hand_over(&given_links) {
+            return Ok(());
+        }
         background::take_over();
     }
     update::clean_up();
     std::thread::spawn(video_tools::clean_up);
+    std::thread::spawn(storage::clean_up_incognito);
+    import::clean_up();
+    sealed::encrypt_plain_files(&storage::app_data_dir());
     let mut data = storage::load_data();
+    lang::choose(&data.settings.language);
     #[cfg(target_os = "windows")]
     connection::start(&data.settings.connection);
     data.complete_workspaces();
@@ -2874,12 +2846,24 @@ fn main() -> wry::Result<()> {
     tab_events::BLOCK_POPUPS.store(data.settings.block_popups, Ordering::Relaxed);
     storage::set_downloads_dir(&data.settings.download_dir);
     download_rules::use_settings(&data.settings.downloads);
+    fill::HAS_PROFILES.store(!data.profiles.is_empty(), Ordering::Relaxed);
     let next_download_id = Arc::new(std::sync::atomic::AtomicU32::new(
         data.downloads.iter().map(|d| d.id).max().unwrap_or(0) + 1,
     ));
 
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
+    #[cfg(target_os = "windows")]
+    let mut inbox = {
+        let proxy = proxy.clone();
+        links::Inbox::new(move |links| {
+            let _ = proxy.send_event(UserEvent::OpenLinks(links));
+        })
+        .ok()
+    };
+    // From here on, another Zivar finds this one.
+    #[cfg(target_os = "windows")]
+    drop(turn);
 
     let engine_proxy = std::sync::Mutex::new(proxy.clone());
     let engine = download_engine::Engine::new(
@@ -2945,6 +2929,24 @@ fn main() -> wry::Result<()> {
     let mut chrome_builder = WebViewBuilder::new_with_web_context(&mut normal_ctx)
         .with_html(chrome_html())
         .with_bounds(chrome_r)
+        .with_asynchronous_custom_protocol(translate::SCHEME.into(), |_webview_id, request, responder| {
+            // Reading a model takes a moment, in which the window would stand still.
+            std::thread::spawn(move || {
+                let (status, kind, bytes) = match translate::serve(request.uri().path()) {
+                    Some((kind, bytes)) => (StatusCode::OK, kind, bytes),
+                    None => (StatusCode::NOT_FOUND, "text/plain", Vec::new()),
+                };
+                let answer = Response::builder()
+                    .status(status)
+                    .header("Content-Type", kind)
+                    // The window has no address of its own.
+                    .header("Access-Control-Allow-Origin", "*")
+                    .body(bytes);
+                if let Ok(answer) = answer {
+                    responder.respond(answer);
+                }
+            });
+        })
         .with_ipc_handler(move |req| {
             if let Ok(cmd) = serde_json::from_str::<IpcCommand>(req.body()) {
                 let _ = ipc_proxy.send_event(UserEvent::IpcMessage(cmd));
@@ -2978,7 +2980,7 @@ fn main() -> wry::Result<()> {
     sync_newtab_settings(&data.settings, &tabs);
     let mut tab_order: Vec<u32> = Vec::new();
     // Lets Ctrl+Shift+T bring back the last session, also when it is not restored by itself.
-    let after_update = std::env::args().any(|arg| arg == update::RESTORE_ARG);
+    let after_update = links::options().any(|arg| arg == update::RESTORE_ARG);
     let restore_session =
         (data.settings.startup == "restore" || after_update) && !data.session.is_empty();
     let mut closed_tabs: Vec<storage::SessionTab> =
@@ -3005,6 +3007,7 @@ fn main() -> wry::Result<()> {
     let mut is_behind = false;
     let mut last_find = String::new();
     let mut dev_logs: Vec<DevLogEntry> = Vec::new();
+    let mut site_icons = site_icons::SiteIcons::load();
     let mut extra_ui = ExtraUiState {
         net_throttle: "online".to_string(),
         agents: agent::Agents::new(),
@@ -3013,11 +3016,22 @@ fn main() -> wry::Result<()> {
     if data.settings.agent_access && extra_ui.agents.supported {
         extra_ui.agents.enable(true, &proxy);
     }
+    extra_ui.vault_stays_open = vault::stays_open();
+    if let Some((master, entries)) = vault::open_by_itself() {
+        extra_ui.vault_unlocked = true;
+        extra_ui.vault_master = Some(master);
+        extra_ui.vault_entries = entries;
+    }
+    let mut logins = fill::Logins::default();
+    // The number of the latest translation of a page, and whether a language is on its way.
+    let mut last_translation = 0u32;
+    let mut language_download = false;
+    // The field with the list of logins or details under it.
+    let mut fill_field: Option<fill::Field> = None;
     // Closed tabs of the last session still know their groups, so new ones need other ids.
     let mut next_group_id: u32 =
         data.session.iter().filter_map(|t| t.group.as_ref()).map(|g| g.id).max().unwrap_or(0) + 1;
     let mut next_mock_id: u32 = data.mock_rules.iter().map(|r| r.id).max().unwrap_or(0) + 1;
-    let mut next_passkey_id: u32 = data.passkeys.iter().map(|p| p.id).max().unwrap_or(0) + 1;
     let mut active_workspace = data
         .workspaces
         .first()
@@ -3055,8 +3069,10 @@ fn main() -> wry::Result<()> {
     let first_tabs = if restore_session {
         data.session.clone()
     } else {
+        // A link takes the place of the home page.
+        let link = (!given_links.is_empty()).then(|| given_links.remove(0));
         vec![storage::SessionTab {
-            url: data.settings.home_url.clone(),
+            url: link.unwrap_or_else(|| data.settings.home_url.clone()),
             title: String::new(),
             pinned: false,
             workspace: active_workspace.clone(),
@@ -3149,6 +3165,9 @@ fn main() -> wry::Result<()> {
     );
 
     let _ = proxy.send_event(UserEvent::GoOnWithDownloads);
+    if !given_links.is_empty() {
+        let _ = proxy.send_event(UserEvent::OpenLinks(given_links));
+    }
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -3314,6 +3333,101 @@ fn main() -> wry::Result<()> {
                 let _ = proxy.send_event(UserEvent::IpcMessage($command));
             };
         }
+        macro_rules! show_login_asks {
+            () => {
+                let cards = logins.cards(extra_ui.logins());
+                let _ = chrome_webview.evaluate_script(&format!("window.onLoginAsks({cards});"));
+            };
+        }
+        // Has a page translated, or once more with another language.
+        macro_rules! show_translation {
+            ($tab:expr, $translation:expr) => {
+                if let Some(tab) = tabs.get_mut(&$tab) {
+                    last_translation += 1;
+                    let translation = translate::Translation { token: Some(last_translation), ..$translation };
+                    run_quietly(&tab.webview, &translate::page_script(last_translation, &translation.to));
+                    tab.translation = Some(translation);
+                    sync!();
+                }
+            };
+        }
+        // Whether Zivar may help on this page. An AI agent must not get to anything saved.
+        macro_rules! may_fill {
+            ($tab:expr) => {
+                !(data.settings.agent_access && $tab.is_open_to_agents())
+            };
+        }
+        // Fills in the login of a page that asks for one, when it is clear which one.
+        macro_rules! fill_by_itself {
+            ($tab:expr) => {
+                if let (Some((site, form)), Some(tab)) = (logins.forms.get(&$tab), tabs.get(&$tab)) {
+                    let wanted = data.settings.fill_passwords && *form != fill::FormKind::New && !tab.incognito;
+                    let entry = extra_ui.logins().and_then(|entries| fill::only_login(entries, site));
+                    if let Some(entry) = entry.filter(|_| wanted && may_fill!(tab)) {
+                        let _ = tab.webview.evaluate_script(&fill::login_script(entry, site, true));
+                    }
+                }
+            };
+        }
+        // Offers to save the login that was typed in this tab.
+        macro_rules! offer_login {
+            ($tab:expr) => {
+                if let Some(ask) = logins.worked($tab) {
+                    let is_known = extra_ui.logins().is_some_and(|entries| {
+                        fill::change(entries, &ask.host, &ask.username, &ask.password) == fill::Change::Nothing
+                    });
+                    if !is_known {
+                        logins.ask(ask);
+                        show_login_asks!();
+                    }
+                }
+            };
+        }
+        macro_rules! close_fill {
+            () => {
+                if fill_field.take().is_some() {
+                    let _ = chrome_webview.evaluate_script("window.onFill(null);");
+                }
+            };
+        }
+        // Shows the list for `fill_field`, or none when there is nothing to put in it.
+        macro_rules! show_fill {
+            ($by_key:expr) => {
+                let shown = fill_field.as_ref().and_then(|field| Some((field, tabs.get(&field.tab)?)));
+                let shown = shown.filter(|(field, tab)| {
+                    (field.tab == active_tab || split_tab == Some(field.tab)) && may_fill!(tab)
+                });
+                let card = shown.and_then(|(field, tab)| {
+                    let scale = window.scale_factor();
+                    let place = tab.webview.bounds().ok()?.position.to_logical::<f64>(scale);
+                    field.card(extra_ui.logins(), &data.profiles, (place.x, place.y), tab.zoom)
+                });
+                match card {
+                    Some(card) => {
+                        if $by_key {
+                            let _ = chrome_webview.focus();
+                        }
+                        let _ = chrome_webview.evaluate_script(&format!("window.onFill({card}, {});", $by_key));
+                    }
+                    None => close_fill!(),
+                }
+            };
+        }
+        // Does what has waited for the vault.
+        macro_rules! after_unlock {
+            () => {
+                let known: Vec<u32> = logins.asks.iter().filter(|ask| {
+                    let change = fill::change(&extra_ui.vault_entries, &ask.host, &ask.username, &ask.password);
+                    change == fill::Change::Nothing
+                }).map(|ask| ask.id).collect();
+                logins.asks.retain(|ask| !known.contains(&ask.id));
+                show_login_asks!();
+                let waiting: Vec<u32> = logins.forms.keys().copied().collect();
+                for id in waiting {
+                    fill_by_itself!(id);
+                }
+            };
+        }
         #[cfg(target_os = "windows")]
         if in_front.0 != active_tab {
             in_front = (active_tab, std::time::Instant::now());
@@ -3365,6 +3479,12 @@ fn main() -> wry::Result<()> {
         macro_rules! discard_tab {
             ($tab:expr) => {
                 let removed = $tab;
+                if logins.close(removed.id) {
+                    show_login_asks!();
+                }
+                if fill_field.as_ref().is_some_and(|field| field.tab == removed.id) {
+                    close_fill!();
+                }
                 #[cfg(target_os = "windows")]
                 {
                     drop_asks!(removed.id);
@@ -3623,6 +3743,8 @@ fn main() -> wry::Result<()> {
                             tabs.values().filter(|t| t.notifying_until.is_some()),
                         );
                         quitting = true;
+                        // Links from now on start a new Zivar.
+                        drop(inbox.take());
                         // An update waits until the downloads are over as well.
                         if !stays_behind && !update::finish_after_exit(restarting) && restarting {
                             connection::reopen_after_exit(true);
@@ -3753,7 +3875,7 @@ fn main() -> wry::Result<()> {
                     };
                     is_over = !news.is_empty();
                     if is_over && data.settings.downloads.notify && data.settings.notifications_enabled {
-                        notify(news.to_string(), item.filename.clone());
+                        notify(lang::say(news), item.filename.clone());
                     }
                     save_downloads!();
                 }
@@ -3803,7 +3925,7 @@ fn main() -> wry::Result<()> {
                         let _ = proxy.send_event(UserEvent::AfterDownloads(number));
                     });
                     if let Some(background) = &background {
-                        background.say("All downloads are over", text);
+                        background.say(&lang::say("All downloads are over"), &lang::say(text));
                     }
                 }
             }
@@ -3906,6 +4028,24 @@ fn main() -> wry::Result<()> {
                     }
                 }
                 UserEvent::PageLoading(id, loading) => {
+                    if loading {
+                        if let Some(tab) = tabs.get_mut(&id) {
+                            tab.language.clear();
+                            if let Some(translation) = &mut tab.translation {
+                                translation.token = None;
+                            }
+                        }
+                        logins.leaves(id);
+                        if fill_field.as_ref().is_some_and(|field| field.tab == id) {
+                            close_fill!();
+                        }
+                    } else if logins.waits(id) {
+                        let later = proxy.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(fill::SETTLES_IN);
+                            let _ = later.send_event(UserEvent::LoginSettled(id));
+                        });
+                    }
                     #[cfg(target_os = "windows")]
                     if loading {
                         drop_asks!(id);
@@ -3960,7 +4100,7 @@ fn main() -> wry::Result<()> {
                                 );
                             }
                             if data.settings.virtual_passkey_enabled {
-                                sync_passkey_config(&tab.webview, true, &data.passkeys);
+                                sync_passkey_config(&tab.webview, true);
                             }
                             if tab.muted {
                                 apply_tab_mute(&tab.webview, true);
@@ -4083,66 +4223,27 @@ fn main() -> wry::Result<()> {
                         ));
                     }
                 }
-                UserEvent::PasskeyCreated(mut rec) => {
-                    rec.id = next_passkey_id;
-                    next_passkey_id += 1;
-                    let summary = format!("Passkey saved for {} ({})", rec.rp_id, rec.user_name);
-                    data.passkeys.insert(0, rec);
-                    storage::save_data(&data);
-                    for tab in tabs.values() {
-                        if !tab.sleeping {
-                            sync_passkey_config(
-                                &tab.webview,
-                                data.settings.virtual_passkey_enabled,
-                                &data.passkeys,
-                            );
-                        }
-                    }
-                    sync_chrome_ui(
-                        &chrome_webview,
-                        &tabs,
-                        &tab_order,
-                        active_tab,
-                        split_tab,
-                        &data,
-                        &downloads,
-                        &active_workspace,
-                        &dev_logs,
-                        &extra_ui,
-                        &viewport_preset,
-                        blocked_count,
-                    );
-                    if let Ok(msg_json) = serde_json::to_string(&summary) {
-                        let _ = chrome_webview.evaluate_script(&format!(
-                            "if(window.onToast) window.onToast({msg_json});"
-                        ));
+                #[cfg(target_os = "windows")]
+                UserEvent::SiteIcon { id, address, png } => {
+                    let is_private = tabs.get(&id).is_none_or(|tab| tab.incognito);
+                    if !is_private && site_icons.add(&address, &png, storage::now_secs()) {
+                        site_icons.save();
+                        let _ = chrome_webview.evaluate_script(&site_icons.script());
+                        sync!();
                     }
                 }
-                UserEvent::PasskeyUsed(cred_id) => {
-                    if let Some(pk) = data.passkeys.iter_mut().find(|p| p.credential_id == cred_id) {
-                        pk.sign_count += 1;
-                        let msg = format!("Authenticated with Passkey: {} ({})", pk.rp_id, pk.user_name);
-                        storage::save_data(&data);
-                        if let Ok(msg_json) = serde_json::to_string(&msg) {
-                            let _ = chrome_webview.evaluate_script(&format!(
-                                "if(window.onToast) window.onToast({msg_json});"
-                            ));
-                        }
+                UserEvent::PasskeyAsked { tab, address, request } => {
+                    let Some(tab) = tabs.get(&tab) else { return };
+                    if !data.settings.virtual_passkey_enabled {
+                        return;
                     }
-                    sync_chrome_ui(
-                        &chrome_webview,
-                        &tabs,
-                        &tab_order,
-                        active_tab,
-                        split_tab,
-                        &data,
-                        &downloads,
-                        &active_workspace,
-                        &dev_logs,
-                        &extra_ui,
-                        &viewport_preset,
-                        blocked_count,
-                    );
+                    let (script, done) = passkeys::answer(&mut data.passkeys, &address, &request);
+                    let _ = tab.webview.evaluate_script(&script);
+                    if let Some((_, message)) = done {
+                        storage::save_data(&data);
+                        sync!();
+                        toast(&chrome_webview, &message);
+                    }
                 }
                 UserEvent::ScreenshotDone(msg) => {
                     if let Ok(msg_json) = serde_json::to_string(&msg) {
@@ -4490,6 +4591,13 @@ fn main() -> wry::Result<()> {
                         }
                     }
                 }
+                UserEvent::OpenLinks(links) => {
+                    for url in links {
+                        send!(IpcCommand::NewTab { url: Some(url), incognito: Some(false), group: None });
+                    }
+                    #[cfg(target_os = "windows")]
+                    show_window(&window);
+                }
                 UserEvent::AfterDownloads(number) => {
                     if countdown.is_some_and(|(running, _)| running == number) {
                         run_after_downloads!();
@@ -4513,6 +4621,42 @@ fn main() -> wry::Result<()> {
                         }
                     } else if data.settings.downloads.has_type(&download_rules::name_from_url(&url)) {
                         with_logins!(jar.clone(), false, vec![url.clone()], Wish::Copied { url, jar });
+                    }
+                }
+                UserEvent::Fill { tab: id, address, event } => {
+                    use fill::PageEvent;
+                    let Some(tab) = tabs.get(&id) else { return };
+                    let Some(site) = fill::Site::of(&address).filter(|_| may_fill!(tab)) else { return };
+                    match event {
+                        PageEvent::Form { form } => {
+                            if logins.form(id, site, form) {
+                                show_login_asks!();
+                            }
+                            fill_by_itself!(id);
+                        }
+                        PageEvent::Typed { form, username, password } => {
+                            let is_wanted = data.settings.offer_passwords && !tab.incognito;
+                            if is_wanted && !fill::is_skipped(&data.never_save, &site.host) {
+                                logins.typed(id, site, form, &username, &password);
+                            }
+                        }
+                        PageEvent::Done => {
+                            offer_login!(id);
+                        }
+                        PageEvent::Field { x, y, width, height, kinds, by_key } => {
+                            fill_field = Some(fill::Field { tab: id, site, kinds, area: [x, y, width, height] });
+                            show_fill!(by_key);
+                        }
+                        PageEvent::Left => {
+                            if fill_field.as_ref().is_some_and(|field| field.tab == id) {
+                                close_fill!();
+                            }
+                        }
+                    }
+                }
+                UserEvent::LoginSettled(id) => {
+                    if logins.waits(id) {
+                        offer_login!(id);
                     }
                 }
                 UserEvent::VideoAsked(tab, asked) => {
@@ -4582,6 +4726,49 @@ fn main() -> wry::Result<()> {
                         }
                     }
                 }
+                UserEvent::PageLanguage(id, language) => {
+                    let Some(tab) = tabs.get_mut(&id) else { return };
+                    if is_instant(&tab.url) || tab.sleeping || tab.error_page || tab.crashed {
+                        return;
+                    }
+                    tab.language = language;
+                    // Whoever reads one page of a website in another language reads the next one so too.
+                    match tab.translation.take().filter(|t| t.from == tab.language) {
+                        Some(translation) => show_translation!(id, translation),
+                        None => sync!(),
+                    }
+                }
+                UserEvent::Translate { tab: id, token, batch, lines } => {
+                    let translation = tabs.get(&id).and_then(|tab| tab.translation.as_ref());
+                    if let Some(translation) = translation.filter(|t| t.token == Some(token)) {
+                        let job = serde_json::json!({
+                            "tab": id, "token": token, "batch": batch, "models": translation.models, "lines": lines,
+                        });
+                        let _ = chrome_webview.evaluate_script(&format!("window.onTranslate?.({job});"));
+                    }
+                }
+                UserEvent::LanguageProgress { tab, from, to, percent } => {
+                    show_translate_step(&chrome_webview, serde_json::json!({
+                        "tab": tab, "step": "installing", "from": from, "to": to, "percent": percent,
+                    }));
+                }
+                UserEvent::LanguageReady { tab: id, address, from, to, result } => {
+                    language_download = false;
+                    tell_languages(&chrome_webview, None);
+                    if let Err(message) = result {
+                        show_translate_step(&chrome_webview, serde_json::json!({
+                            "tab": id, "step": "failed", "from": from, "to": to, "message": message, "agreed": true,
+                        }));
+                        return;
+                    }
+                    show_translate_step(&chrome_webview, serde_json::Value::Null);
+                    if tabs.get(&id).is_some_and(|tab| tab.url == address) {
+                        send!(IpcCommand::TranslatePage { id, from, to, download: false });
+                    } else {
+                        toast(&chrome_webview, "The language is ready");
+                    }
+                }
+                UserEvent::LanguagesRemoved(result) => tell_languages(&chrome_webview, result.err()),
                 UserEvent::ToolsRemoved(result) => {
                     tell_tools(&chrome_webview, None, result.err());
                 }
@@ -4638,7 +4825,7 @@ fn main() -> wry::Result<()> {
                                 };
                                 if !news.is_empty() {
                                     if !window.is_focused() && data.settings.downloads.notify && !after.incognito {
-                                        let title = news.trim_end_matches(':').to_string();
+                                        let title = lang::say(news.trim_end_matches(':'));
                                         let _ = proxy.send_event(UserEvent::WebNotification(title, after.filename.clone()));
                                     } else {
                                         toast(&chrome_webview, &format!("{news} {}", after.filename));
@@ -4703,7 +4890,7 @@ fn main() -> wry::Result<()> {
                                 if !data.settings.background_told {
                                     data.settings.background_told = true;
                                     storage::save_data(&data);
-                                    background.say("Zivar goes on with your downloads", "It closes by itself when they are over. Click the icon to open the window again.");
+                                    background.say(&lang::say("Zivar goes on with your downloads"), &lang::say("It closes by itself when they are over. Click the icon to open the window again."));
                                 }
                             }
                         } else {
@@ -5374,7 +5561,15 @@ fn main() -> wry::Result<()> {
                 }
                 UserEvent::IpcMessage(cmd) => match cmd {
                     IpcCommand::Ready => {
+                        let _ = chrome_webview.evaluate_script(&site_icons.script());
                         sync_window_state(&window, &chrome_webview);
+                        // A new toolbar does not know what the pages asked the one before.
+                        let waiting: Vec<u32> = tabs.values().filter(|t| t.translation.as_ref().is_some_and(|t| t.token.is_some())).map(|t| t.id).collect();
+                        for id in waiting {
+                            if let Some(translation) = tabs.get_mut(&id).and_then(|tab| tab.translation.take()) {
+                                show_translation!(id, translation);
+                            }
+                        }
                         if !data.import_offered {
                             // Asked once, on the first start. It stays available in the settings.
                             match import::offer("chrome", &data) {
@@ -6042,6 +6237,8 @@ fn main() -> wry::Result<()> {
                         #[cfg(target_os = "windows")]
                         push.forget_profile(jar.as_deref());
                         data.history.clear();
+                        site_icons.clear();
+                        let _ = chrome_webview.evaluate_script(&site_icons.script());
                         clear_downloads!();
                         sync!();
                         let message = if cleared {
@@ -6102,6 +6299,13 @@ fn main() -> wry::Result<()> {
                             normalize_url(&url, &data.settings.search_engine)
                         };
                         storage::save_data(&data);
+                        sync!();
+                    }
+                    IpcCommand::SetPushServer { url } => {
+                        if let Some(server) = storage::push_server(&url) {
+                            data.settings.push_server = server;
+                            storage::save_data(&data);
+                        }
                         sync!();
                     }
                     IpcCommand::SetStartup { mode } => {
@@ -6340,6 +6544,16 @@ fn main() -> wry::Result<()> {
                             blocked_count,
                         );
                     }
+                    IpcCommand::SetLanguage { language } => {
+                        lang::choose(&language);
+                        data.settings.language = language;
+                        storage::save_data(&data);
+                        // The new page asks for the state itself once it is there.
+                        let _ = chrome_webview.load_html(&chrome_html());
+                        for tab in tabs.values().filter(|tab| tab.url == NEWTAB_URL && !tab.sleeping) {
+                            let _ = tab.webview.reload();
+                        }
+                    }
                     IpcCommand::SetTheme { theme } => {
                         data.settings.theme = theme;
                         sync_newtab_settings(&data.settings, &tabs);
@@ -6406,7 +6620,7 @@ fn main() -> wry::Result<()> {
                     }
                     IpcCommand::ToggleReaderMode => {
                         if let Some(tab) = tabs.get(&active_tab) {
-                            let _ = tab.webview.evaluate_script(READER_MODE_JS);
+                            let _ = tab.webview.evaluate_script(&lang::script(READER_MODE_JS));
                         }
                     }
                     IpcCommand::ToggleAdblock => {
@@ -6848,6 +7062,65 @@ fn main() -> wry::Result<()> {
                             send!(IpcCommand::SwitchTab { id });
                         }
                     }
+                    IpcCommand::TranslatePage { id, from, to, download } => {
+                        let Some(tab) = tabs.get(&id).filter(|tab| !is_instant(&tab.url)) else { return };
+                        match translate::way(&from, &to) {
+                            translate::Way::Ready(models) => {
+                                if data.settings.translate_to != to {
+                                    data.settings.translate_to.clone_from(&to);
+                                    storage::save_data(&data);
+                                }
+                                show_translation!(id, translate::Translation { from, to, models, token: None });
+                            }
+                            translate::Way::Unknown => toast(&chrome_webview, "Zivar cannot translate between these languages"),
+                            translate::Way::Missing(_) if language_download => {
+                                toast(&chrome_webview, "Another language is downloading now. Try again when it is over.");
+                            }
+                            translate::Way::Missing(bytes) if !download => {
+                                show_translate_step(&chrome_webview, serde_json::json!({
+                                    "tab": id, "step": "ask", "from": from, "to": to, "bytes": bytes,
+                                }));
+                            }
+                            translate::Way::Missing(_) => {
+                                language_download = true;
+                                let (proxy, address) = (proxy.clone(), tab.url.clone());
+                                let _ = proxy.send_event(UserEvent::LanguageProgress { tab: id, from: from.clone(), to: to.clone(), percent: 0 });
+                                std::thread::spawn(move || {
+                                    let last = std::cell::Cell::new(0);
+                                    let result = translate::install(&from, &to, &|percent| {
+                                        if last.replace(percent) != percent {
+                                            let _ = proxy.send_event(UserEvent::LanguageProgress { tab: id, from: from.clone(), to: to.clone(), percent });
+                                        }
+                                    });
+                                    let _ = proxy.send_event(UserEvent::LanguageReady { tab: id, address, from, to, result });
+                                });
+                            }
+                        }
+                    }
+                    IpcCommand::ShowOriginal { id } => {
+                        if let Some(tab) = tabs.get_mut(&id) {
+                            tab.translation = None;
+                            run_quietly(&tab.webview, translate::STOP_JS);
+                        }
+                        sync!();
+                    }
+                    IpcCommand::Translated { id, token, batch, lines } => {
+                        let shown = |tab: &&Tab| tab.translation.as_ref().is_some_and(|t| t.token == Some(token));
+                        if let Some(tab) = tabs.get(&id).filter(shown) {
+                            run_quietly(&tab.webview, &translate::answer_script(token, batch, &lines));
+                        }
+                    }
+                    IpcCommand::ListLanguages => tell_languages(&chrome_webview, None),
+                    IpcCommand::RemoveLanguages => {
+                        if language_download {
+                            tell_languages(&chrome_webview, Some("Another language is downloading now. Try again when it is over.".into()));
+                        } else {
+                            let proxy = proxy.clone();
+                            std::thread::spawn(move || {
+                                let _ = proxy.send_event(UserEvent::LanguagesRemoved(translate::remove()));
+                            });
+                        }
+                    }
                     IpcCommand::ListTools => tell_tools(&chrome_webview, None, None),
                     // No question has this number, so only the page about Zivar follows it.
                     IpcCommand::InstallTools => install_tools(&proxy, 0),
@@ -6874,6 +7147,18 @@ fn main() -> wry::Result<()> {
                             quit!();
                             // Running downloads can hold back the first try.
                             restarting = quitting;
+                        }
+                    }
+                    IpcCommand::CheckDefaultBrowser => {
+                        #[cfg(target_os = "windows")]
+                        if let Ok(standing) = serde_json::to_string(&default_browser::standing()) {
+                            let _ = chrome_webview.evaluate_script(&format!("window.onDefaultBrowser({standing});"));
+                        }
+                    }
+                    IpcCommand::ChooseDefaultBrowser => {
+                        #[cfg(target_os = "windows")]
+                        if !default_browser::open_settings() {
+                            toast(&chrome_webview, "Windows did not open its settings");
                         }
                     }
                     IpcCommand::OpenReleases => {
@@ -6938,7 +7223,7 @@ fn main() -> wry::Result<()> {
     const sw = document.createElement('span');
     sw.style.cssText = 'width:14px;height:14px;border-radius:4px;border:1px solid #555;background:' + hex;
     t.appendChild(sw);
-    t.appendChild(document.createTextNode(label + ': ' + hex + ' (copied)'));
+    t.appendChild(document.createTextNode(label + ': ' + hex + tr(" (copied)")));
     document.body.appendChild(t);
     setTimeout(() => t.remove(), 3500);
   };
@@ -6965,7 +7250,7 @@ fn main() -> wry::Result<()> {
     e.preventDefault();
     e.stopPropagation();
     const chosen = e.shiftKey ? curFg : curBg;
-    const label = e.shiftKey ? 'Text' : 'Color';
+    const label = e.shiftKey ? tr("Text") : tr("Color");
     // navigator.clipboard is missing on http pages.
     addEventListener('copy', (c) => {
       c.preventDefault();
@@ -6983,7 +7268,7 @@ fn main() -> wry::Result<()> {
   window.__zvPickCleanup = cleanup;
 })();
 "#;
-                            let _ = tab.webview.evaluate_script(script);
+                            let _ = tab.webview.evaluate_script(&lang::script(script));
                         }
                     }
                     IpcCommand::ToggleFontInspector => {
@@ -7044,7 +7329,7 @@ fn main() -> wry::Result<()> {
     cleanup();
     const t = document.createElement('div');
     t.style.cssText = 'position:fixed;bottom:18px;right:18px;z-index:2147483647;background:#19191c;color:#f1f1f4;border:1px solid #33b5e5;border-radius:8px;padding:9px 14px;font:12px Segoe UI,sans-serif;';
-    t.textContent = 'Font CSS copied to clipboard';
+    t.textContent = tr("Font CSS copied to clipboard");
     document.body.appendChild(t);
     setTimeout(() => t.remove(), 2500);
   };
@@ -7055,7 +7340,7 @@ fn main() -> wry::Result<()> {
   window.__zvFontCleanup = cleanup;
 })();
 "#;
-                            let _ = tab.webview.evaluate_script(script);
+                            let _ = tab.webview.evaluate_script(&lang::script(script));
                         }
                     }
                     IpcCommand::GenerateQr => {
@@ -7195,40 +7480,138 @@ fn main() -> wry::Result<()> {
                             }
                         }
                     }
-                    IpcCommand::UnlockVault { master } => {
-                        match vault::unlock_or_create(&master) {
-                            Ok(entries) => {
-                                extra_ui.vault_unlocked = true;
-                                extra_ui.vault_master = Some(master);
-                                extra_ui.vault_entries = entries;
-                                sync_chrome_ui(
-                                    &chrome_webview,
-                                    &tabs,
-                                    &tab_order,
-                                    active_tab,
-                                    split_tab,
-                                    &data,
-                                    &downloads,
-                                    &active_workspace,
-                                    &dev_logs,
-                                    &extra_ui,
-                                    &viewport_preset,
-                                    blocked_count,
-                                );
+                    IpcCommand::UnlockVault { master, stay } => {
+                        match extra_ui.open_vault(master, stay) {
+                            Ok(()) => {
+                                sync!();
+                                after_unlock!();
+                                // The person was about to pick a login.
+                                show_fill!(false);
                             }
-                            Err(err) => {
-                                if let Ok(msg_json) = serde_json::to_string(&err) {
-                                    let _ = chrome_webview.evaluate_script(&format!(
-                                        "if(window.onToast) window.onToast({msg_json});"
-                                    ));
+                            Err(problem) => {
+                                if let Ok(problem) = serde_json::to_string(&problem) {
+                                    let _ = chrome_webview.evaluate_script(&format!("window.onVaultProblem({problem});"));
                                 }
                             }
                         }
                     }
+                    IpcCommand::SetVaultStay { stay } => {
+                        if stay {
+                            let kept = extra_ui.vault_master.as_deref().map(vault::stay_open);
+                            if let Some(Err(problem)) = kept {
+                                toast(&chrome_webview, &problem);
+                            }
+                        } else {
+                            vault::ask_again();
+                        }
+                        extra_ui.vault_stays_open = vault::stays_open();
+                        sync!();
+                    }
+                    IpcCommand::AnswerLogin { id, answer } => {
+                        let Some(at) = logins.asks.iter().position(|ask| ask.id == id) else { return };
+                        let host = logins.asks[at].host.clone();
+                        match answer {
+                            LoginAnswer::Save { username, master, stay } => {
+                                let was_locked = !extra_ui.vault_unlocked;
+                                let opened = match master {
+                                    Some(master) if was_locked => extra_ui.open_vault(master, stay),
+                                    None if was_locked => Err("Enter your master password".to_string()),
+                                    _ => Ok(()),
+                                };
+                                let saved = opened.and_then(|()| {
+                                    let mut entries = extra_ui.vault_entries.clone();
+                                    let password = &logins.asks[at].password;
+                                    let change = fill::save(&mut entries, &host, username.trim(), password);
+                                    vault::save_vault(extra_ui.vault_master.as_deref().unwrap_or_default(), &entries)?;
+                                    extra_ui.vault_entries = entries;
+                                    Ok(change)
+                                });
+                                match saved {
+                                    Ok(change) => {
+                                        logins.asks.remove(at);
+                                        let done = if matches!(change, fill::Change::Update(_)) { "Password updated" } else { "Password saved" };
+                                        toast(&chrome_webview, &format!("{done} for {host}"));
+                                    }
+                                    Err(problem) => {
+                                        if let Ok(problem) = serde_json::to_string(&problem) {
+                                            let _ = chrome_webview.evaluate_script(&format!("window.onVaultProblem({problem});"));
+                                        }
+                                        return;
+                                    }
+                                }
+                                if was_locked {
+                                    after_unlock!();
+                                }
+                            }
+                            LoginAnswer::Later => {
+                                logins.asks.remove(at);
+                            }
+                            LoginAnswer::Never => {
+                                logins.asks.remove(at);
+                                fill::skip(&mut data.never_save, &host);
+                                storage::save_data(&data);
+                            }
+                        }
+                        show_login_asks!();
+                        sync!();
+                        focus_tab!();
+                    }
+                    IpcCommand::FillLogin { id } => {
+                        if let Some(field) = fill_field.take() {
+                            let entry = extra_ui.logins().and_then(|entries| {
+                                fill::logins(entries, &field.site).into_iter().find(|e| e.id == id)
+                            });
+                            if let (Some(entry), Some(tab)) = (entry, tabs.get(&field.tab).filter(|t| may_fill!(t))) {
+                                let _ = tab.webview.focus();
+                                let _ = tab.webview.evaluate_script(&fill::login_script(entry, &field.site, false));
+                            }
+                        }
+                    }
+                    IpcCommand::FillProfile { id } => {
+                        if let Some(field) = fill_field.take() {
+                            let profile = data.profiles.iter().find(|p| p.id == id);
+                            if let (Some(profile), Some(tab)) = (profile, tabs.get(&field.tab).filter(|t| may_fill!(t))) {
+                                let _ = tab.webview.focus();
+                                let _ = tab.webview.evaluate_script(&fill::profile_script(profile, &field.kinds, &field.site));
+                            }
+                        }
+                    }
+                    IpcCommand::CloseFill => {
+                        if let Some(tab) = fill_field.take().and_then(|field| tabs.get(&field.tab)) {
+                            let _ = tab.webview.focus();
+                        }
+                    }
+                    IpcCommand::ForgetFill => fill_field = None,
+                    IpcCommand::SaveProfile { profile } => {
+                        fill::save_profile(&mut data.profiles, profile);
+                        storage::save_data(&data);
+                        let has_any = !data.profiles.is_empty();
+                        if fill::HAS_PROFILES.swap(has_any, Ordering::Relaxed) != has_any {
+                            for tab in tabs.values() {
+                                set_general_autofill(&tab.webview, !has_any);
+                            }
+                        }
+                        sync!();
+                    }
+                    IpcCommand::AllowSaving { host } => {
+                        data.never_save.retain(|skipped| *skipped != host);
+                        storage::save_data(&data);
+                        sync!();
+                    }
+                    IpcCommand::SetPasswordSettings { offer, fill } => {
+                        data.settings.offer_passwords = offer;
+                        data.settings.fill_passwords = fill;
+                        storage::save_data(&data);
+                        sync!();
+                    }
                     IpcCommand::LockVault => {
                         extra_ui.vault_unlocked = false;
                         extra_ui.vault_master = None;
+                        vault::forget_key();
                         extra_ui.vault_entries.clear();
+                        vault::ask_again();
+                        extra_ui.vault_stays_open = false;
+                        close_fill!();
                         sync_chrome_ui(
                             &chrome_webview,
                             &tabs,
@@ -7303,33 +7686,27 @@ fn main() -> wry::Result<()> {
                             );
                         }
                     }
+                    IpcCommand::CopyPassword { id } => {
+                        let entry = extra_ui.vault_entries.iter().find(|e| e.id == id);
+                        #[cfg(target_os = "windows")]
+                        if let Some(entry) = entry.filter(|_| extra_ui.vault_unlocked) {
+                            let copied = clipboard::copy_password(window.hwnd(), &entry.password);
+                            toast(&chrome_webview, match copied {
+                                Ok(()) => "Password copied. It leaves the clipboard after a minute.",
+                                Err(_) => "Could not copy",
+                            });
+                        }
+                        #[cfg(not(target_os = "windows"))]
+                        let _ = entry;
+                    }
                     IpcCommand::AutofillVault { id } => {
-                        if extra_ui.vault_unlocked {
-                            if let (Some(entry), Some(tab)) = (
-                                extra_ui.vault_entries.iter().find(|e| e.id == id),
-                                tabs.get(&active_tab),
-                            ) {
-                                if let (Ok(u_json), Ok(p_json)) = (
-                                    serde_json::to_string(&entry.username),
-                                    serde_json::to_string(&entry.password),
-                                ) {
-                                    let script = format!(
-                                        r#"(function(){{
-  const setVal = (el, val) => {{
-    if (!el) return;
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-    setter.call(el, val);
-    el.dispatchEvent(new Event('input', {{ bubbles: true }}));
-    el.dispatchEvent(new Event('change', {{ bubbles: true }}));
-  }};
-  const pw = document.querySelector('input[type="password"]');
-  const user = document.querySelector('input[type="email"], input[name*="user" i], input[name*="email" i], input[type="text"]');
-  setVal(user, {u_json});
-  setVal(pw, {p_json});
-}})();"#
-                                    );
-                                    let _ = tab.webview.evaluate_script(&script);
+                        let entry = extra_ui.logins().and_then(|e| e.iter().find(|e| e.id == id));
+                        if let (Some(entry), Some(tab)) = (entry, tabs.get(&active_tab)) {
+                            match tab.webview.url().ok().and_then(|url| fill::Site::of(&url)) {
+                                Some(site) if fill::belongs(entry, &site) => {
+                                    let _ = tab.webview.evaluate_script(&fill::login_script(entry, &site, false));
                                 }
+                                _ => toast(&chrome_webview, &format!("This login is for {}. Open that website first.", entry.domain)),
                             }
                         }
                     }
@@ -7710,23 +8087,23 @@ fn main() -> wry::Result<()> {
   try {
     if (document.pictureInPictureElement) {
       await document.exitPictureInPicture();
-      notify('Exited Picture-in-Picture');
+      notify(tr("Exited Picture-in-Picture"));
       return;
     }
     const vids = Array.from(document.querySelectorAll('video'));
-    if (vids.length === 0) { notify('No <video> element found on this page'); return; }
+    if (vids.length === 0) { notify(tr("No <video> element found on this page")); return; }
     const playing = vids.find(v => !v.paused && !v.ended && v.readyState > 2);
     const target = playing || vids.sort((a, b) => (b.clientWidth * b.clientHeight) - (a.clientWidth * a.clientHeight))[0];
     target.removeAttribute('disablePictureInPicture');
     target.disablePictureInPicture = false;
     await target.requestPictureInPicture();
-    notify('Picture-in-Picture active');
+    notify(tr("Picture-in-Picture active"));
   } catch (err) {
-    notify('PiP blocked by page gesture policy — click video once first');
+    notify(tr("PiP blocked by page gesture policy — click video once first"));
   }
 })();
 "#;
-                            let _ = tab.webview.evaluate_script(script);
+                            let _ = tab.webview.evaluate_script(&lang::script(script));
                         }
                     }
                     IpcCommand::ToggleMuteTab { id } => {
@@ -7958,12 +8335,12 @@ fn main() -> wry::Result<()> {
   t = document.createElement('div');
   t.id = '__zv_toast';
   t.style.cssText = 'position:fixed;bottom:18px;right:18px;z-index:2147483647;background:#10161f;color:#edf4fa;border:1px solid #33b5e5;border-radius:8px;padding:8px 14px;font:12px Segoe UI,sans-serif;box-shadow:0 8px 20px rgba(0,0,0,0.45);';
-  t.textContent = vids.length ? 'Playback Speed: {r}x' : 'No media element found on page';
+  t.textContent = vids.length ? tr("Playback Speed: ") + '{r}x' : tr("No media element found on page");
   document.body.appendChild(t);
   setTimeout(() => t.remove(), 2200);
 }})();"#
                             );
-                            let _ = tab.webview.evaluate_script(&script);
+                            let _ = tab.webview.evaluate_script(&lang::script(&script));
                         }
                     }
                     IpcCommand::SetVideoLoop { action } => {
@@ -7988,20 +8365,20 @@ fn main() -> wry::Result<()> {
     const sec = Math.floor(s % 60).toString().padStart(2, '0');
     return m + ':' + sec;
   }};
-  if (!v) {{ notify('No video/audio found for A-B Loop'); return; }}
+  if (!v) {{ notify(tr("No video/audio found for A-B Loop")); return; }}
   if (act === 'clear') {{
     window.__zvLoopA = null; window.__zvLoopB = null;
-    notify('A-B Loop cleared');
+    notify(tr("A-B Loop cleared"));
     return;
   }}
   if (act === 'set_a') {{
     window.__zvLoopA = v.currentTime;
-    notify('Loop Point A set at ' + fmt(v.currentTime));
+    notify(tr("Loop Point A set at ") + fmt(v.currentTime));
   }} else if (act === 'set_b') {{
     window.__zvLoopB = v.currentTime;
     if (window.__zvLoopA == null) window.__zvLoopA = 0;
     if (window.__zvLoopB <= window.__zvLoopA) window.__zvLoopA = Math.max(0, window.__zvLoopB - 5);
-    notify('Looping A-B: ' + fmt(window.__zvLoopA) + ' → ' + fmt(window.__zvLoopB));
+    notify(tr("Looping A-B: ") + fmt(window.__zvLoopA) + ' → ' + fmt(window.__zvLoopB));
   }}
   if (!v.__zvLoopBound) {{
     v.__zvLoopBound = true;
@@ -8014,7 +8391,7 @@ fn main() -> wry::Result<()> {
   }}
 }})();"#
                             );
-                            let _ = tab.webview.evaluate_script(&script);
+                            let _ = tab.webview.evaluate_script(&lang::script(&script));
                         }
                     }
                     IpcCommand::ControlMedia { action } => {
@@ -8103,7 +8480,7 @@ fn main() -> wry::Result<()> {
     ov.style.height = r.height + 'px';
     const sel = getSelector(el);
     const xp = getXPath(el);
-    hud.textContent = `${sel}\nSize: ${Math.round(r.width)}×${Math.round(r.height)}px | Pad: ${cs.padding} | Mar: ${cs.margin}\nXPath: ${xp}\n[Click: Copy Selector · Shift+Click: XPath · Alt+Click: CSS · Esc: Exit]`;
+    hud.textContent = `${sel}\nSize: ${Math.round(r.width)}×${Math.round(r.height)}px | Pad: ${cs.padding} | Mar: ${cs.margin}\nXPath: ${xp}\n${tr("[Click: Copy Selector · Shift+Click: XPath · Alt+Click: CSS · Esc: Exit]")}`;
     hud.style.whiteSpace = 'pre-wrap';
   };
   const stop = () => {
@@ -8124,7 +8501,7 @@ fn main() -> wry::Result<()> {
       c.clipboardData.setData('text/plain', text);
     }, { capture: true, once: true });
     document.execCommand('copy');
-    hud.textContent = 'Copied: ' + text;
+    hud.textContent = tr("Copied: ") + text;
     setTimeout(stop, 850);
   };
   const onKey = (e) => { if (e.key === 'Escape') stop(); };
@@ -8134,7 +8511,7 @@ fn main() -> wry::Result<()> {
   window.__zvDomInspectStop = stop;
 })();
 "#;
-                            let _ = tab.webview.evaluate_script(script);
+                            let _ = tab.webview.evaluate_script(&lang::script(script));
                         }
                     }
                     IpcCommand::SetNetThrottle { mode } => {
@@ -8295,11 +8672,7 @@ fn main() -> wry::Result<()> {
                         storage::save_data(&data);
                         for tab in tabs.values() {
                             if !tab.sleeping {
-                                sync_passkey_config(
-                                    &tab.webview,
-                                    data.settings.virtual_passkey_enabled,
-                                    &data.passkeys,
-                                );
+                                sync_passkey_config(&tab.webview, data.settings.virtual_passkey_enabled);
                             }
                         }
                         sync_chrome_ui(
@@ -8352,15 +8725,6 @@ fn main() -> wry::Result<()> {
                     IpcCommand::DeletePasskey { id } => {
                         data.passkeys.retain(|p| p.id != id);
                         storage::save_data(&data);
-                        for tab in tabs.values() {
-                            if !tab.sleeping {
-                                sync_passkey_config(
-                                    &tab.webview,
-                                    data.settings.virtual_passkey_enabled,
-                                    &data.passkeys,
-                                );
-                            }
-                        }
                         sync_chrome_ui(
                             &chrome_webview,
                             &tabs,
@@ -8609,11 +8973,21 @@ mod tests {
     fn the_toolbar_page_has_all_of_its_parts_in_it() {
         let html = chrome_html();
         assert!(!html.contains("<link rel") && !html.contains("<script src"));
+        // Another website must not learn which pages the person visits or has saved.
+        assert!(!html.contains("favicons?") && !NEWTAB_HTML.contains("favicons?"));
         assert!(html.contains("PANELS.settings = {") && html.contains(".drawer-rail {"));
         // A script would end early at these words.
         for (_, js) in CHROME_SCRIPTS {
             assert!(!js.contains("</script"));
         }
+    }
+
+    #[test]
+    fn a_website_cannot_run_commands_through_its_notification() {
+        assert_eq!(toast_text("Halo 2"), "Halo 2");
+        let text = toast_text("a\u{2019}); calc; '\"<b>$(x)`\r\n \u{1F600}");
+        assert!(text.chars().all(|c| c.is_ascii_alphanumeric() || " &#;".contains(c)), "{text}");
+        assert!(text.contains("&#8217;") && text.contains("&#128512;"));
     }
 
     #[test]

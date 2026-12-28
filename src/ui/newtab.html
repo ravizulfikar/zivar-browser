@@ -143,11 +143,6 @@
       color: var(--muted);
     }
 
-    .site img {
-      width: 24px;
-      height: 24px;
-    }
-
     .notes {
       position: fixed;
       right: 20px;
@@ -224,11 +219,7 @@
       a.className = "site";
       a.href = url;
       const tile = document.createElement("i");
-      const img = document.createElement("img");
-      img.alt = "";
-      img.onerror = () => { tile.textContent = name[0]; };
-      img.src = "https://www.google.com/s2/favicons?domain=" + new URL(url).hostname + "&sz=64";
-      tile.append(img);
+      tile.textContent = name[0];
       a.append(tile, name);
       document.getElementById("sites").append(a);
     }
