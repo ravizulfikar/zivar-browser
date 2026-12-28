@@ -894,6 +894,11 @@ PANELS.forms = {
   uses: (s) => [s.profiles],
   render(body) {
     const { profiles } = appState;
+    // Without the key of the system they could only be kept unencrypted.
+    if (!appState.vaultCanStayOpen) {
+      body.append(empty(tr("Form details work only on Windows for now"), tr("Zivar keeps them only where the system can encrypt them.")));
+      return;
+    }
     const edited = profiles.find((p) => p.id === editedProfile);
     const rows = profiles.map((profile) => {
       const [title, sub] = profileLines(profile);
@@ -917,7 +922,7 @@ PANELS.forms = {
       group(edited ? tr("Change details") : tr("Add details"), null, stack(null, null,
         h("div.profile-fields", null, inputs.map(([, input]) => input)),
         line(button(tr("Save"), save, "primary"), edited && button(tr("Cancel"), () => { done(); renderDrawer(); })))),
-      group(null, null, row(tr("Where they are kept"), tr("Only on this computer. They are not encrypted, so do not put passwords, PINs or card numbers here."))));
+      group(null, null, row(tr("Where they are kept"), tr("Only on this computer, encrypted for your Windows account. Do not put passwords, PINs or card numbers here."))));
   },
 };
 

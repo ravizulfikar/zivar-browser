@@ -30,6 +30,37 @@ const KINDS: [&str; 11] = [
     "name", "email", "phone", "company", "street", "village", "district", "city", "province", "postal", "country",
 ];
 
+/// Writes the details encrypted for this account on this computer, and reads them again.
+pub mod stored {
+    use super::Profile;
+    use crate::connection::{protect, unprotect};
+    use serde::{Deserialize, Deserializer, Serializer, ser::Error};
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        Encrypted(String),
+        /// From a trial build. The next save encrypts them.
+        Plain(Vec<Profile>),
+    }
+
+    pub fn serialize<S: Serializer>(profiles: &[Profile], to: S) -> Result<S::Ok, S::Error> {
+        if profiles.is_empty() {
+            return to.serialize_str("");
+        }
+        let json = serde_json::to_string(profiles).map_err(S::Error::custom)?;
+        // Empty when the system cannot encrypt. Then they are not kept at all.
+        to.serialize_str(&protect(&json))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<Profile>, D::Error> {
+        Ok(match Stored::deserialize(from)? {
+            Stored::Encrypted(text) => serde_json::from_str(&unprotect(&text)).unwrap_or_default(),
+            Stored::Plain(profiles) => profiles,
+        })
+    }
+}
+
 /// The details of a person for forms, such as their name and address.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Profile {

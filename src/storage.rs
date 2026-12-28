@@ -330,8 +330,8 @@ pub struct PersistedData {
     /// Whether the question about importing from Chrome was answered.
     #[serde(default)]
     pub import_offered: bool,
-    /// Details that Zivar fills in on forms.
-    #[serde(default)]
+    /// Details that Zivar fills in on forms. Encrypted in the file.
+    #[serde(default, with = "crate::fill::stored")]
     pub profiles: Vec<crate::fill::Profile>,
     /// Hosts whose logins are not to be saved.
     #[serde(default)]
@@ -663,6 +663,23 @@ mod tests {
         assert!(!data.settings.agent_access);
         assert_eq!(data.settings.toolbar_tools, ["network"]);
         assert!(data.session.is_empty() && data.downloads.is_empty());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn form_details_are_never_readable_in_the_file() {
+        let details = r#"{"profiles":[{"id":1,"values":{"name":"Budi Santoso"}}]}"#;
+        // This is how builds before 1.1 wrote them.
+        let data: PersistedData = serde_json::from_str(details).unwrap();
+        assert_eq!(data.profiles[0].values["name"], "Budi Santoso");
+        let saved = serde_json::to_string(&data).unwrap();
+        assert!(!saved.contains("Budi"));
+        let again: PersistedData = serde_json::from_str(&saved).unwrap();
+        assert_eq!(again.profiles, data.profiles);
+        // Another account cannot read them. Everything else still loads.
+        let foreign = r#"{"profiles":"AAAA","neverSave":["a.id"]}"#;
+        let data: PersistedData = serde_json::from_str(foreign).unwrap();
+        assert!(data.profiles.is_empty() && data.never_save == ["a.id"]);
     }
 
     #[test]

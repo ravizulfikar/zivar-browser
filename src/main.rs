@@ -8,6 +8,7 @@ mod api_connect;
 #[cfg(target_os = "windows")]
 mod background;
 mod connection;
+mod crypt;
 mod download_engine;
 mod download_rules;
 mod downloads;
@@ -28,6 +29,8 @@ mod push;
 mod push_service;
 mod relay;
 mod storage;
+#[allow(dead_code)] // The place where devices leave their files is still to come.
+mod sync;
 mod system;
 #[cfg(target_os = "windows")]
 mod tab_events;
@@ -7566,6 +7569,7 @@ fn main() -> wry::Result<()> {
                     IpcCommand::LockVault => {
                         extra_ui.vault_unlocked = false;
                         extra_ui.vault_master = None;
+                        vault::forget_key();
                         extra_ui.vault_entries.clear();
                         vault::ask_again();
                         extra_ui.vault_stays_open = false;

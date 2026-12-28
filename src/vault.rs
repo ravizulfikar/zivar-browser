@@ -1,18 +1,11 @@
-use crate::{connection, storage};
-use aes_gcm::{
-    aead::{Aead, KeyInit},
-    Aes256Gcm, Nonce,
-};
+use crate::{connection, crypt, storage};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
-
-static NONCE_COUNTER: AtomicU64 = AtomicU64::new(1);
+use std::sync::Mutex;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,30 +24,76 @@ pub fn vault_exists() -> bool {
     vault_file_path().exists()
 }
 
-fn derive_key(master: &str) -> [u8; 32] {
+/// How the file starts since the key takes long to guess. Files from before have no such start.
+const MARK: &str = "zivar-vault-2:";
+
+/// The key of the first version. It is quick to guess, so it only opens old files.
+fn old_key(master: &str) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(master.as_bytes());
     hasher.update(b":zivar-vault-v1");
-    let res = hasher.finalize();
-    let mut key = [0u8; 32];
-    key.copy_from_slice(&res);
+    hasher.finalize().into()
+}
+
+/// The last key and what it was made from, because making one takes a moment on purpose.
+static LAST_KEY: Mutex<Option<(String, [u8; 16], [u8; 32])>> = Mutex::new(None);
+
+/// The key for a password and the salt of its file. Every guess of the password costs as much work.
+fn derive_key(master: &str, salt: [u8; 16]) -> [u8; 32] {
+    let mut last = LAST_KEY.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((of, with, key)) = &*last {
+        if of == master && *with == salt {
+            return *key;
+        }
+    }
+    let key = crypt::slow_key(master, &salt);
+    *last = Some((master.to_string(), salt, key));
     key
 }
 
-fn next_nonce() -> [u8; 12] {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let seq = NONCE_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let mut hasher = Sha256::new();
-    hasher.update(nanos.to_le_bytes());
-    hasher.update(std::process::id().to_le_bytes());
-    hasher.update(seq.to_le_bytes());
-    let digest = hasher.finalize();
-    let mut nonce = [0u8; 12];
-    nonce.copy_from_slice(&digest[..12]);
-    nonce
+/// The salt in use for this password, or a new one.
+fn salt_for(master: &str) -> Result<[u8; 16], String> {
+    let last = LAST_KEY.lock().unwrap_or_else(|e| e.into_inner());
+    match &*last {
+        Some((of, salt, _)) if of == master => Ok(*salt),
+        _ => crypt::random(),
+    }
+}
+
+/// Forgets the key, for when the vault is locked.
+pub fn forget_key() {
+    *LAST_KEY.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// The logins in the text of a vault file, and whether that file is of the first version.
+fn open_file(text: &str, master: &str) -> Result<(Vec<VaultEntry>, bool), String> {
+    let corrupted = || "Corrupted vault file".to_string();
+    let text = text.trim();
+    let (raw, old) = match text.strip_prefix(MARK) {
+        Some(rest) => (rest, false),
+        None => (text, true),
+    };
+    let raw = STANDARD.decode(raw).map_err(|_| corrupted())?;
+    let (key, sealed) = if old {
+        (old_key(master), &raw[..])
+    } else {
+        let (salt, sealed) = raw.split_first_chunk::<16>().ok_or_else(corrupted)?;
+        (derive_key(master, *salt), sealed)
+    };
+    if sealed.len() < 13 {
+        return Err(corrupted());
+    }
+    let plaintext = crypt::open(&key, sealed).ok_or("Wrong master password")?;
+    let entries = serde_json::from_slice(&plaintext).map_err(|_| "Invalid vault data".to_string())?;
+    Ok((entries, old))
+}
+
+fn seal_file(entries: &[VaultEntry], master: &str) -> Result<String, String> {
+    let json = serde_json::to_vec(entries).map_err(|e| e.to_string())?;
+    let salt = salt_for(master)?;
+    let mut raw = salt.to_vec();
+    raw.extend(crypt::seal(&derive_key(master, salt), &json)?);
+    Ok(format!("{MARK}{}", STANDARD.encode(raw)))
 }
 
 pub fn unlock_or_create(master: &str) -> Result<Vec<VaultEntry>, String> {
@@ -67,48 +106,22 @@ pub fn unlock_or_create(master: &str) -> Result<Vec<VaultEntry>, String> {
         return Ok(Vec::new());
     }
 
-    let encoded = fs::read_to_string(&path).map_err(|e| e.to_string())?;
-    let raw = STANDARD
-        .decode(encoded.trim())
-        .map_err(|_| "Corrupted vault file".to_string())?;
-    if raw.len() < 13 {
-        return Err("Corrupted vault file".to_string());
+    let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    let (entries, old) = open_file(&text, master)?;
+    if old {
+        // The old file stays as it is when this fails, and the next time tries again.
+        let _ = save_vault(master, &entries);
     }
-
-    let (nonce_bytes, ciphertext) = raw.split_at(12);
-    let key = derive_key(master);
-    let cipher = Aes256Gcm::new_from_slice(&key).map_err(|e| e.to_string())?;
-    let nonce_arr: [u8; 12] = nonce_bytes
-        .try_into()
-        .map_err(|_| "Invalid nonce".to_string())?;
-    let nonce = Nonce::from(nonce_arr);
-    let plaintext = cipher
-        .decrypt(&nonce, ciphertext)
-        .map_err(|_| "Wrong master password".to_string())?;
-
-    let entries: Vec<VaultEntry> =
-        serde_json::from_slice(&plaintext).map_err(|_| "Invalid vault data".to_string())?;
     Ok(entries)
 }
 
 pub fn save_vault(master: &str, entries: &[VaultEntry]) -> Result<(), String> {
-    let json = serde_json::to_vec(entries).map_err(|e| e.to_string())?;
-    let key = derive_key(master);
-    let cipher = Aes256Gcm::new_from_slice(&key).map_err(|e| e.to_string())?;
-    let nonce_bytes = next_nonce();
-    let nonce = Nonce::from(nonce_bytes);
-    let ciphertext = cipher
-        .encrypt(&nonce, json.as_ref())
-        .map_err(|_| "Encryption failed".to_string())?;
-
-    let mut payload = Vec::with_capacity(12 + ciphertext.len());
-    payload.extend_from_slice(&nonce_bytes);
-    payload.extend_from_slice(&ciphertext);
+    let text = seal_file(entries, master)?;
 
     // Writing beside the file first keeps the old passwords if the computer stops halfway.
     let path = vault_file_path();
     let unfinished = path.with_extension("enc.tmp");
-    fs::write(&unfinished, STANDARD.encode(payload)).map_err(|e| e.to_string())?;
+    fs::write(&unfinished, text).map_err(|e| e.to_string())?;
     fs::rename(&unfinished, &path).map_err(|e| e.to_string())
 }
 
@@ -191,6 +204,31 @@ pub fn add_from_csv(entries: &mut Vec<VaultEntry>, text: &str) -> Result<usize, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn login() -> Vec<VaultEntry> {
+        vec![VaultEntry { id: 1, domain: "a.id".into(), username: "budi".into(), password: "rahasia".into() }]
+    }
+
+    #[test]
+    fn files_of_the_first_version_still_open() {
+        // Sealed the way version 1.0.0 did it: a nonce, then the logins under the quick key.
+        let json = serde_json::to_vec(&login()).unwrap();
+        let old = STANDARD.encode(crypt::seal(&old_key("utama"), &json).unwrap());
+        let (entries, is_old) = open_file(&old, "utama").unwrap();
+        assert!(is_old && entries[0].password == "rahasia");
+        assert_eq!(open_file(&old, "salah").unwrap_err(), "Wrong master password");
+        let new = seal_file(&entries, "utama").unwrap();
+        assert!(new.starts_with(MARK) && !open_file(&new, "utama").unwrap().1);
+    }
+
+    #[test]
+    fn only_the_right_password_opens_the_vault() {
+        let file = seal_file(&login(), "utama").unwrap();
+        assert_eq!(open_file(&file, "utama").unwrap().0[0].username, "budi");
+        assert_eq!(open_file(&file, "Utama").unwrap_err(), "Wrong master password");
+        assert_eq!(open_file("zivar-vault-2:AAAA", "utama").unwrap_err(), "Corrupted vault file");
+        assert_ne!(seal_file(&login(), "utama").unwrap(), file);
+    }
 
     #[test]
     fn chrome_password_file_is_added_once() {
