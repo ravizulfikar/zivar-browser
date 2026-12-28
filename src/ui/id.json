@@ -1322,6 +1322,7 @@
   "This is not a request": "Ini bukan permintaan",
   "This is not a valid address": "Ini bukan alamat yang valid",
   "This is not a web address: {0}": "Ini bukan alamat web: {0}",
+  "This login is for {0}. Open that website first.": "Login ini untuk {0}. Buka dulu situs itu.",
   "This page is no website": "Halaman ini bukan situs web",
   "This playlist is empty, or not everyone may see it": "Playlist ini kosong, atau tidak semua orang boleh melihatnya",
   "This request is not valid: {0}": "Permintaan ini tidak valid: {0}",

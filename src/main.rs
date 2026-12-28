@@ -7649,8 +7649,11 @@ fn main() -> wry::Result<()> {
                     IpcCommand::AutofillVault { id } => {
                         let entry = extra_ui.logins().and_then(|e| e.iter().find(|e| e.id == id));
                         if let (Some(entry), Some(tab)) = (entry, tabs.get(&active_tab)) {
-                            if let Some(site) = tab.webview.url().ok().and_then(|url| fill::Site::of(&url)) {
-                                let _ = tab.webview.evaluate_script(&fill::login_script(entry, &site, false));
+                            match tab.webview.url().ok().and_then(|url| fill::Site::of(&url)) {
+                                Some(site) if fill::belongs(entry, &site) => {
+                                    let _ = tab.webview.evaluate_script(&fill::login_script(entry, &site, false));
+                                }
+                                _ => toast(&chrome_webview, &format!("This login is for {}. Open that website first.", entry.domain)),
                             }
                         }
                     }

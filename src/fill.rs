@@ -167,6 +167,11 @@ pub fn logins<'a>(entries: &'a [VaultEntry], site: &Site) -> Vec<&'a VaultEntry>
     found.into_iter().map(|(_, entry)| entry).collect()
 }
 
+/// Whether a login may go to this site. A password that lands on another one is given away.
+pub fn belongs(entry: &VaultEntry, site: &Site) -> bool {
+    fit(&entry.domain, &site.host).is_some()
+}
+
 /// The login to fill in without a question: the only one of exactly this site.
 pub fn only_login<'a>(entries: &'a [VaultEntry], site: &Site) -> Option<&'a VaultEntry> {
     let mut same = entries.iter().filter(|e| fit(&e.domain, &site.host) == Some(Fit::Same));
@@ -464,6 +469,8 @@ mod tests {
         assert_eq!(ids("https://contoh.id.jahat.com/"), [0u32; 0]);
         assert_eq!(ids("https://jahatcontoh.id/"), [3]);
         assert_eq!(ids("https://id/"), [0u32; 0]);
+        assert!(belongs(&entries[0], &site("https://masuk.contoh.id/")));
+        assert!(!belongs(&entries[0], &site("https://jahatcontoh.id/")) && !belongs(&entries[3], &site("https://contoh.id/")));
     }
 
     #[test]
