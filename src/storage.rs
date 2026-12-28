@@ -117,6 +117,10 @@ fn default_toolbar_tools() -> Vec<String> {
     vec!["network".to_string()]
 }
 
+fn default_language() -> String {
+    "system".to_string()
+}
+
 fn default_startup() -> String {
     "home".to_string()
 }
@@ -182,6 +186,9 @@ pub struct AppSettings {
     /// Fills in a login as soon as its page opens. Otherwise it waits for a click on the field.
     #[serde(default = "default_true")]
     pub fill_passwords: bool,
+    /// Of Zivar's own texts: "en", "id", or "system" for the one of the computer.
+    #[serde(default = "default_language")]
+    pub language: String,
 }
 
 impl Default for AppSettings {
@@ -212,6 +219,7 @@ impl Default for AppSettings {
             connection: Default::default(),
             offer_passwords: true,
             fill_passwords: true,
+            language: default_language(),
         }
     }
 }

@@ -16,6 +16,7 @@ mod fill;
 mod grabber;
 mod groups;
 mod import;
+mod lang;
 mod mcp;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod network;
@@ -371,7 +372,7 @@ const READER_MODE_JS: &str = r#"
   const existing = document.getElementById('__rb_reader_overlay');
   if (existing) { existing.remove(); return; }
   const article = document.querySelector('article, main, [role="main"]') || document.body;
-  const title = document.title || 'Reader Mode';
+  const title = document.title || tr("Reader Mode");
   const text = (article ? article.innerText : document.body.innerText) || '';
   const overlay = document.createElement('div');
   overlay.id = '__rb_reader_overlay';
@@ -409,11 +410,11 @@ const READER_MODE_JS: &str = r#"
   };
   bar.appendChild(mkBtn('A−', () => { fontSize = Math.max(13, fontSize - 2); bodyDiv.style.fontSize = fontSize + 'px'; }));
   bar.appendChild(mkBtn('A+', () => { fontSize = Math.min(30, fontSize + 2); bodyDiv.style.fontSize = fontSize + 'px'; }));
-  bar.appendChild(mkBtn('Dark', () => applyTheme('dark')));
-  bar.appendChild(mkBtn('Sepia', () => applyTheme('sepia')));
-  bar.appendChild(mkBtn('Light', () => applyTheme('light')));
+  bar.appendChild(mkBtn(tr("Dark"), () => applyTheme('dark')));
+  bar.appendChild(mkBtn(tr("Sepia"), () => applyTheme('sepia')));
+  bar.appendChild(mkBtn(tr("Light"), () => applyTheme('light')));
   const close = () => { document.removeEventListener('keydown', onEsc); overlay.remove(); };
-  bar.appendChild(mkBtn('Exit (Esc)', close));
+  bar.appendChild(mkBtn(tr("Exit (Esc)"), close));
   const onEsc = (e) => { if (e.key === 'Escape') close(); };
   document.addEventListener('keydown', onEsc);
   applyTheme('dark');
@@ -698,6 +699,7 @@ enum IpcCommand {
     ToggleBookmark,
     RemoveBookmark { url: String },
     ClearHistory,
+    SetLanguage { language: String },
     SetTheme { theme: String },
     SetSearchEngine { engine: String },
     ToggleForceDark,
@@ -1379,7 +1381,7 @@ fn chrome_html() -> String {
         let link = format!("<script src=\"{name}\"></script>");
         html = html.replacen(&link, &format!("<script>\n{js}</script>"), 1);
     }
-    html
+    lang::page(&html).replacen("const MESSAGES = {};", &format!("const MESSAGES = {};", lang::messages()), 1)
 }
 
 /// Whether a page is there at once, so that nothing has to show that it loads.
@@ -2038,7 +2040,7 @@ fn create_tab(
             } else if pages::is_empty_page(&address) {
                 pages::empty_html(&attrs)
             } else {
-                NEWTAB_HTML.replacen(NEWTAB_DEFAULT_ATTRS, &attrs, 1)
+                lang::page(&NEWTAB_HTML.replacen(NEWTAB_DEFAULT_ATTRS, &attrs, 1))
             };
             Response::builder()
                 .status(StatusCode::OK)
@@ -2177,7 +2179,7 @@ fn create_tab(
 
     if download_rules::in_use().video_button {
         // Players often sit in a frame of another website.
-        builder = builder.with_initialization_script_for_main_only(VIDEO_JS, false);
+        builder = builder.with_initialization_script_for_main_only(lang::script(VIDEO_JS), false);
     }
     if !user_agent.is_empty() {
         builder = builder.with_user_agent(user_agent);
@@ -2403,12 +2405,12 @@ fn background_tip(items: &[storage::DownloadItem], waits: Option<&str>) -> Strin
     let left: Vec<_> = items.iter().filter(|item| is_busy(item)).collect();
     let files = if left.len() == 1 { "1 file".to_string() } else { format!("{} files", left.len()) };
     if let Some(from) = waits.filter(|_| left.iter().all(|item| item.state != downloads::ACTIVE)) {
-        return format!("Zivar downloads {files} at {from}");
+        return lang::say(&format!("Zivar downloads {files} at {from}"));
     }
     let (received, total) = left.iter().filter(|item| item.total > 0).fold((0, 0), |(received, total), item| (received + item.received, total + item.total));
     match (received * 100).checked_div(total) {
-        Some(percent) => format!("Zivar downloads {files}, {percent}% done"),
-        None => format!("Zivar downloads {files}"),
+        Some(percent) => lang::say(&format!("Zivar downloads {files}, {percent}% done")),
+        None => lang::say(&format!("Zivar downloads {files}")),
     }
 }
 
@@ -2846,7 +2848,12 @@ fn sync_chrome_ui(
             .filter_map(|id| tabs.get(id))
             .map(|t| TabInfo {
                 id: t.id,
-                title: t.title.clone(),
+                // Zivar's own pages have a name in the language of the person.
+                title: match pages::title(&t.url) {
+                    Some(title) => lang::say(title),
+                    None if t.url == NEWTAB_URL => lang::say("New Tab"),
+                    None => t.title.clone(),
+                },
                 url: t.url.clone(),
                 loading: t.loading,
                 incognito: t.incognito,
@@ -2944,6 +2951,7 @@ fn main() -> wry::Result<()> {
     update::clean_up();
     std::thread::spawn(video_tools::clean_up);
     let mut data = storage::load_data();
+    lang::choose(&data.settings.language);
     #[cfg(target_os = "windows")]
     connection::start(&data.settings.connection);
     data.complete_workspaces();
@@ -3931,7 +3939,7 @@ fn main() -> wry::Result<()> {
                     };
                     is_over = !news.is_empty();
                     if is_over && data.settings.downloads.notify && data.settings.notifications_enabled {
-                        notify(news.to_string(), item.filename.clone());
+                        notify(lang::say(news), item.filename.clone());
                     }
                     save_downloads!();
                 }
@@ -3981,7 +3989,7 @@ fn main() -> wry::Result<()> {
                         let _ = proxy.send_event(UserEvent::AfterDownloads(number));
                     });
                     if let Some(background) = &background {
-                        background.say("All downloads are over", text);
+                        background.say(&lang::say("All downloads are over"), &lang::say(text));
                     }
                 }
             }
@@ -4864,7 +4872,7 @@ fn main() -> wry::Result<()> {
                                 };
                                 if !news.is_empty() {
                                     if !window.is_focused() && data.settings.downloads.notify && !after.incognito {
-                                        let title = news.trim_end_matches(':').to_string();
+                                        let title = lang::say(news.trim_end_matches(':'));
                                         let _ = proxy.send_event(UserEvent::WebNotification(title, after.filename.clone()));
                                     } else {
                                         toast(&chrome_webview, &format!("{news} {}", after.filename));
@@ -4929,7 +4937,7 @@ fn main() -> wry::Result<()> {
                                 if !data.settings.background_told {
                                     data.settings.background_told = true;
                                     storage::save_data(&data);
-                                    background.say("Zivar goes on with your downloads", "It closes by itself when they are over. Click the icon to open the window again.");
+                                    background.say(&lang::say("Zivar goes on with your downloads"), &lang::say("It closes by itself when they are over. Click the icon to open the window again."));
                                 }
                             }
                         } else {
@@ -6566,6 +6574,16 @@ fn main() -> wry::Result<()> {
                             blocked_count,
                         );
                     }
+                    IpcCommand::SetLanguage { language } => {
+                        lang::choose(&language);
+                        data.settings.language = language;
+                        storage::save_data(&data);
+                        // The new page asks for the state itself once it is there.
+                        let _ = chrome_webview.load_html(&chrome_html());
+                        for tab in tabs.values().filter(|tab| tab.url == NEWTAB_URL && !tab.sleeping) {
+                            let _ = tab.webview.reload();
+                        }
+                    }
                     IpcCommand::SetTheme { theme } => {
                         data.settings.theme = theme;
                         sync_newtab_settings(&data.settings, &tabs);
@@ -6632,7 +6650,7 @@ fn main() -> wry::Result<()> {
                     }
                     IpcCommand::ToggleReaderMode => {
                         if let Some(tab) = tabs.get(&active_tab) {
-                            let _ = tab.webview.evaluate_script(READER_MODE_JS);
+                            let _ = tab.webview.evaluate_script(&lang::script(READER_MODE_JS));
                         }
                     }
                     IpcCommand::ToggleAdblock => {
@@ -7164,7 +7182,7 @@ fn main() -> wry::Result<()> {
     const sw = document.createElement('span');
     sw.style.cssText = 'width:14px;height:14px;border-radius:4px;border:1px solid #555;background:' + hex;
     t.appendChild(sw);
-    t.appendChild(document.createTextNode(label + ': ' + hex + ' (copied)'));
+    t.appendChild(document.createTextNode(label + ': ' + hex + tr(" (copied)")));
     document.body.appendChild(t);
     setTimeout(() => t.remove(), 3500);
   };
@@ -7191,7 +7209,7 @@ fn main() -> wry::Result<()> {
     e.preventDefault();
     e.stopPropagation();
     const chosen = e.shiftKey ? curFg : curBg;
-    const label = e.shiftKey ? 'Text' : 'Color';
+    const label = e.shiftKey ? tr("Text") : tr("Color");
     // navigator.clipboard is missing on http pages.
     addEventListener('copy', (c) => {
       c.preventDefault();
@@ -7209,7 +7227,7 @@ fn main() -> wry::Result<()> {
   window.__zvPickCleanup = cleanup;
 })();
 "#;
-                            let _ = tab.webview.evaluate_script(script);
+                            let _ = tab.webview.evaluate_script(&lang::script(script));
                         }
                     }
                     IpcCommand::ToggleFontInspector => {
@@ -7270,7 +7288,7 @@ fn main() -> wry::Result<()> {
     cleanup();
     const t = document.createElement('div');
     t.style.cssText = 'position:fixed;bottom:18px;right:18px;z-index:2147483647;background:#19191c;color:#f1f1f4;border:1px solid #33b5e5;border-radius:8px;padding:9px 14px;font:12px Segoe UI,sans-serif;';
-    t.textContent = 'Font CSS copied to clipboard';
+    t.textContent = tr("Font CSS copied to clipboard");
     document.body.appendChild(t);
     setTimeout(() => t.remove(), 2500);
   };
@@ -7281,7 +7299,7 @@ fn main() -> wry::Result<()> {
   window.__zvFontCleanup = cleanup;
 })();
 "#;
-                            let _ = tab.webview.evaluate_script(script);
+                            let _ = tab.webview.evaluate_script(&lang::script(script));
                         }
                     }
                     IpcCommand::GenerateQr => {
@@ -8011,23 +8029,23 @@ fn main() -> wry::Result<()> {
   try {
     if (document.pictureInPictureElement) {
       await document.exitPictureInPicture();
-      notify('Exited Picture-in-Picture');
+      notify(tr("Exited Picture-in-Picture"));
       return;
     }
     const vids = Array.from(document.querySelectorAll('video'));
-    if (vids.length === 0) { notify('No <video> element found on this page'); return; }
+    if (vids.length === 0) { notify(tr("No <video> element found on this page")); return; }
     const playing = vids.find(v => !v.paused && !v.ended && v.readyState > 2);
     const target = playing || vids.sort((a, b) => (b.clientWidth * b.clientHeight) - (a.clientWidth * a.clientHeight))[0];
     target.removeAttribute('disablePictureInPicture');
     target.disablePictureInPicture = false;
     await target.requestPictureInPicture();
-    notify('Picture-in-Picture active');
+    notify(tr("Picture-in-Picture active"));
   } catch (err) {
-    notify('PiP blocked by page gesture policy — click video once first');
+    notify(tr("PiP blocked by page gesture policy — click video once first"));
   }
 })();
 "#;
-                            let _ = tab.webview.evaluate_script(script);
+                            let _ = tab.webview.evaluate_script(&lang::script(script));
                         }
                     }
                     IpcCommand::ToggleMuteTab { id } => {
@@ -8259,12 +8277,12 @@ fn main() -> wry::Result<()> {
   t = document.createElement('div');
   t.id = '__zv_toast';
   t.style.cssText = 'position:fixed;bottom:18px;right:18px;z-index:2147483647;background:#10161f;color:#edf4fa;border:1px solid #33b5e5;border-radius:8px;padding:8px 14px;font:12px Segoe UI,sans-serif;box-shadow:0 8px 20px rgba(0,0,0,0.45);';
-  t.textContent = vids.length ? 'Playback Speed: {r}x' : 'No media element found on page';
+  t.textContent = vids.length ? tr("Playback Speed: ") + '{r}x' : tr("No media element found on page");
   document.body.appendChild(t);
   setTimeout(() => t.remove(), 2200);
 }})();"#
                             );
-                            let _ = tab.webview.evaluate_script(&script);
+                            let _ = tab.webview.evaluate_script(&lang::script(&script));
                         }
                     }
                     IpcCommand::SetVideoLoop { action } => {
@@ -8289,20 +8307,20 @@ fn main() -> wry::Result<()> {
     const sec = Math.floor(s % 60).toString().padStart(2, '0');
     return m + ':' + sec;
   }};
-  if (!v) {{ notify('No video/audio found for A-B Loop'); return; }}
+  if (!v) {{ notify(tr("No video/audio found for A-B Loop")); return; }}
   if (act === 'clear') {{
     window.__zvLoopA = null; window.__zvLoopB = null;
-    notify('A-B Loop cleared');
+    notify(tr("A-B Loop cleared"));
     return;
   }}
   if (act === 'set_a') {{
     window.__zvLoopA = v.currentTime;
-    notify('Loop Point A set at ' + fmt(v.currentTime));
+    notify(tr("Loop Point A set at ") + fmt(v.currentTime));
   }} else if (act === 'set_b') {{
     window.__zvLoopB = v.currentTime;
     if (window.__zvLoopA == null) window.__zvLoopA = 0;
     if (window.__zvLoopB <= window.__zvLoopA) window.__zvLoopA = Math.max(0, window.__zvLoopB - 5);
-    notify('Looping A-B: ' + fmt(window.__zvLoopA) + ' → ' + fmt(window.__zvLoopB));
+    notify(tr("Looping A-B: ") + fmt(window.__zvLoopA) + ' → ' + fmt(window.__zvLoopB));
   }}
   if (!v.__zvLoopBound) {{
     v.__zvLoopBound = true;
@@ -8315,7 +8333,7 @@ fn main() -> wry::Result<()> {
   }}
 }})();"#
                             );
-                            let _ = tab.webview.evaluate_script(&script);
+                            let _ = tab.webview.evaluate_script(&lang::script(&script));
                         }
                     }
                     IpcCommand::ControlMedia { action } => {
@@ -8404,7 +8422,7 @@ fn main() -> wry::Result<()> {
     ov.style.height = r.height + 'px';
     const sel = getSelector(el);
     const xp = getXPath(el);
-    hud.textContent = `${sel}\nSize: ${Math.round(r.width)}×${Math.round(r.height)}px | Pad: ${cs.padding} | Mar: ${cs.margin}\nXPath: ${xp}\n[Click: Copy Selector · Shift+Click: XPath · Alt+Click: CSS · Esc: Exit]`;
+    hud.textContent = `${sel}\nSize: ${Math.round(r.width)}×${Math.round(r.height)}px | Pad: ${cs.padding} | Mar: ${cs.margin}\nXPath: ${xp}\n${tr("[Click: Copy Selector · Shift+Click: XPath · Alt+Click: CSS · Esc: Exit]")}`;
     hud.style.whiteSpace = 'pre-wrap';
   };
   const stop = () => {
@@ -8425,7 +8443,7 @@ fn main() -> wry::Result<()> {
       c.clipboardData.setData('text/plain', text);
     }, { capture: true, once: true });
     document.execCommand('copy');
-    hud.textContent = 'Copied: ' + text;
+    hud.textContent = tr("Copied: ") + text;
     setTimeout(stop, 850);
   };
   const onKey = (e) => { if (e.key === 'Escape') stop(); };
@@ -8435,7 +8453,7 @@ fn main() -> wry::Result<()> {
   window.__zvDomInspectStop = stop;
 })();
 "#;
-                            let _ = tab.webview.evaluate_script(script);
+                            let _ = tab.webview.evaluate_script(&lang::script(script));
                         }
                     }
                     IpcCommand::SetNetThrottle { mode } => {

@@ -48,6 +48,7 @@ Everything runs locally with zero telemetry — your bookmarks, containers, encr
 - **Tab Groups**: give tabs a shared name and one of 8 colors that fills the whole tab, collapse or expand the group with one click, and drag tabs in and out, and open tabs in it with its own + button. Right-click a tab > Add to new group.
 - **Tab Management**: middle-click (scroll click) to close, right-click tab actions (Pin, Mute, Sleep/Hibernate to save RAM, Duplicate, Close Others, Move Workspace), and reopen closed tab (`Ctrl+Shift+T`).
 - **Tools & Productivity**: a Tools button that lists every feature with a short explanation, one-click pinning to the toolbar, Command Palette (`Ctrl+K`), Bookmarks Bar (`Ctrl+Shift+B`), Reader Mode, Force Dark Mode, Always-on-Top window pin, Offline QR Code Share, Window Screenshot, Page-to-Markdown Clipper, UUID v4 & NanoID generators.
+- **English and Indonesian**: menus, Zivar's own pages, messages and error pages follow the language of your computer, or pick one in Settings > Language. It changes at once, and your tabs stay open.
 
 **Downloads**
 - **Built-in download manager**: up to 16 connections per file, pause and resume (also after closing Zivar), automatic retries, a queue with its own order, a speed limit, and optional folders by kind. On Windows it takes over the file types you choose from websites, with your sign-ins, and asks first; other files, one-time links and form results download in the usual way.

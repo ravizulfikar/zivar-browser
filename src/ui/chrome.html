@@ -2976,6 +2976,24 @@
   </div>
 
   <script>
+    // Puts values into a text of Zivar. src/lang.rs puts the text itself into the language of the
+    // person before the page loads.
+    const tr = (text, ...values) => text.replace(/\{(\d)\}/g, (all, at) => (at in values ? values[at] : all));
+    // How numbers and dates are written.
+    const LOCALE = document.documentElement.lang === "id" ? "id" : /^id\b/.test(navigator.language) ? "en" : undefined;
+    // What Rust says, in the language of the person. src/lang.rs fills this in.
+    const MESSAGES = {};
+    const MESSAGE_PATTERNS = Object.keys(MESSAGES).filter((text) => text.includes("{0}")).sort((a, b) => b.length - a.length)
+      .map((text) => [new RegExp("^" + text.split(/\{\d\}/).map((part) => part.replace(/[^\w\s]/g, "\\$&")).join("(.+?)") + "$", "s"), MESSAGES[text]]);
+    function say(message) {
+      if (!message || Object.hasOwn(MESSAGES, message)) return MESSAGES[message] || message;
+      for (const [pattern, text] of MESSAGE_PATTERNS) {
+        const found = pattern.exec(message);
+        if (found) return tr(text, ...found.slice(1).map(say));
+      }
+      return message;
+    }
+
     const tabBar = document.getElementById("tab-bar");
     const tabActions = document.getElementById("tab-actions");
     const urlForm = document.getElementById("url-form");
@@ -3029,7 +3047,7 @@
 
     let toastTimer = null;
     window.onToast = function (msg) {
-      toastEl.textContent = msg;
+      toastEl.textContent = say(msg);
       toastEl.classList.add("open");
       placeFixedPops();
       syncOverlaySize();
@@ -3052,7 +3070,7 @@
       importEl("ask").hidden = step !== "ask";
       importEl("start-btn").hidden = step !== "ask";
       importEl("close-btn").hidden = step === "busy";
-      importEl("close-btn").textContent = step === "ask" ? "Not now" : "Done";
+      importEl("close-btn").textContent = step === "ask" ? tr("Not now") : tr("Done");
       importEl("passwords-btn").hidden = step !== "done";
       importCard.classList.add("open");
       placeFixedPops();
@@ -3068,7 +3086,7 @@
 
     function updateImportChoices() {
       const profile = importOffer.profiles[importEl("profile").selectedIndex];
-      importEl("bookmark-count").textContent = profile.bookmarks.toLocaleString();
+      importEl("bookmark-count").textContent = profile.bookmarks.toLocaleString(LOCALE);
       importEl("start-btn").disabled = !importEl("bookmarks").checked && !importEl("history").checked;
     }
 
@@ -3080,25 +3098,24 @@
       const room = offer.historyRoom;
       importEl("history").checked = room > 0;
       importEl("history").disabled = room === 0;
-      importEl("history-room").textContent = room ? `Up to ${room} recent pages` : "Zivar's history is full";
+      importEl("history-room").textContent = room ? tr("Up to {0} recent pages", room) : tr("Zivar's history is full");
       closePop(true);
-      showImportCard("ask", `Import from ${offer.label}?`, `Copies your data into Zivar. Nothing changes in ${offer.label}.`);
+      showImportCard("ask", tr("Import from {0}?", offer.label), tr("Copies your data into Zivar. Nothing changes in {0}.", offer.label));
       updateImportChoices();
       importEl("start-btn").focus();
     };
 
     window.onImportDone = function (result) {
-      const count = (n, one, many) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
-      let text = result.error;
+      let text = say(result.error);
       if (!text) {
         const added = [];
-        if (!importOffer || importEl("bookmarks").checked) added.push(count(result.bookmarksAdded, "new bookmark", "new bookmarks"));
-        if (!result.historyFailed && (!importOffer || importEl("history").checked)) added.push(count(result.historyAdded, "page", "pages") + " of history");
-        text = added.length ? `Added ${added.join(" and ")}.` : "";
-        if (result.bookmarksAdded) text += " Find your bookmarks in the menu.";
-        if (result.historyFailed) text += " The history could not be read. Close the other browser, then import again from Settings.";
+        if (!importOffer || importEl("bookmarks").checked) added.push(plural(result.bookmarksAdded, tr("new bookmark")));
+        if (!result.historyFailed && (!importOffer || importEl("history").checked)) added.push(tr("{0} of history", plural(result.historyAdded, tr("page"))));
+        text = added.length ? tr("Added {0}.", added.join(tr(" and "))) : "";
+        if (result.bookmarksAdded) text += tr(" Find your bookmarks in the menu.");
+        if (result.historyFailed) text += tr(" The history could not be read. Close the other browser, then import again from Settings.");
       }
-      if (importOffer) showImportCard("done", result.error ? "Nothing was imported" : "Import finished", text.trim());
+      if (importOffer) showImportCard("done", result.error ? tr("Nothing was imported") : tr("Import finished"), text.trim());
       else window.onToast(text.trim());
     };
 
@@ -3116,7 +3133,7 @@
         bookmarks: importEl("bookmarks").checked,
         history: importEl("history").checked,
       });
-      showImportCard("busy", `Importing from ${importOffer.label}`, "This takes a moment.");
+      showImportCard("busy", tr("Importing from {0}", importOffer.label), tr("This takes a moment."));
     });
     importCard.addEventListener("keydown", (e) => {
       if (e.key !== "Escape" || importEl("close-btn").hidden) return;
@@ -3182,20 +3199,20 @@
       loginAsk.classList.toggle("open", !!ask);
       if (isNew) for (const name of ["master", "repeat"]) loginEl(name).value = "";
       if (ask) {
-        loginEl("title").textContent = ask.isUpdate ? "Update the saved password?" : "Save this password?";
-        loginEl("text").textContent = isOpen ? `For ${ask.host}`
-          : exists ? `For ${ask.host}. Your passwords are locked, so enter your master password too.`
-            : `For ${ask.host}. First choose a master password, which protects everything that you save. Nobody can recover it, so choose one that you will remember.`;
+        loginEl("title").textContent = ask.isUpdate ? tr("Update the saved password?") : tr("Save this password?");
+        loginEl("text").textContent = isOpen ? tr("For {0}", ask.host)
+          : exists ? tr("For {0}. Your passwords are locked, so enter your master password too.", ask.host)
+            : tr("For {0}. First choose a master password, which protects everything that you save. Nobody can recover it, so choose one that you will remember.", ask.host);
         if (isNew) loginEl("user").value = ask.username;
         loginEl("user").disabled = ask.isUpdate;
         loginEl("master").hidden = isOpen;
-        loginEl("master").placeholder = exists ? "Master password" : "New master password";
+        loginEl("master").placeholder = exists ? tr("Master password") : tr("New master password");
         loginEl("master").setAttribute("aria-label", loginEl("master").placeholder);
         loginEl("repeat").hidden = isOpen || exists;
         loginEl("stay-row").hidden = isOpen || !appState.vaultCanStayOpen;
         loginEl("stay").checked = false;
         loginEl("problem").textContent = "";
-        loginAsk.querySelector("[data-answer=save]").textContent = ask.isUpdate ? "Update" : "Save";
+        loginAsk.querySelector("[data-answer=save]").textContent = ask.isUpdate ? tr("Update") : tr("Save");
       }
       placeFixedPops();
       syncOverlaySize();
@@ -3211,7 +3228,7 @@
       const place = fillMenu.classList.contains("open") && fillMenu.querySelector(".problem")
         || loginAsk.classList.contains("open") && !loginEl("master").hidden && !isDrawerOpen && loginEl("problem");
       if (!place) return window.onToast(problem);
-      place.textContent = problem;
+      place.textContent = say(problem);
       placeFixedPops();
       syncOverlaySize();
     };
@@ -3223,7 +3240,7 @@
       const master = loginEl("master").value;
       if (isLocked && !master) return loginEl("master").focus();
       if (isLocked && !appState.vaultExists && master !== loginEl("repeat").value) {
-        return window.onVaultProblem("The two master passwords are not the same");
+        return window.onVaultProblem(tr("The two master passwords are not the same"));
       }
       sendIpc({ type: "answer_login", id, answer: { step, username: loginEl("user").value, master: isLocked ? master : null, stay: loginEl("stay").checked } });
     }
@@ -3271,25 +3288,25 @@
         sendIpc({ type, id });
         close(null);
       };
-      const rows = card.logins.map(([id, username, domain]) => fillRow(PAGE_ICONS.key, username || "No username", domain === card.host ? "Password saved in Zivar" : `Saved for ${domain}`, pick("fill_login", id)));
+      const rows = card.logins.map(([id, username, domain]) => fillRow(PAGE_ICONS.key, username || tr("No username"), domain === card.host ? tr("Password saved in Zivar") : tr("Saved for {0}", domain), pick("fill_login", id)));
       for (const id of card.profiles) {
         const profile = appState.profiles.find((p) => p.id === id);
         if (profile) rows.push(fillRow(PAGE_ICONS.person, ...profileLines(profile, card.kinds), pick("fill_profile", id)));
       }
-      if (card.isLocked) rows.push(fillRow(ICONS.lock, "Unlock your passwords", "To see if one is saved for this website", askMaster));
-      if (card.logins.length && !card.isSafe) rows.push(h("p", null, "Others on this network can read what you send to this website, because its connection is not encrypted."));
+      if (card.isLocked) rows.push(fillRow(ICONS.lock, tr("Unlock your passwords"), tr("To see if one is saved for this website"), askMaster));
+      if (card.logins.length && !card.isSafe) rows.push(h("p", null, tr("Others on this network can read what you send to this website, because its connection is not encrypted.")));
       fillMenu.replaceChildren(...rows);
       fillMenu.scrollTop = 0;
     }
 
     function askMaster() {
       const stay = h("input", { type: "checkbox" });
-      const master = field("Master password", { type: "password", onEnter: () => unlock() });
+      const master = field(tr("Master password"), { type: "password", onEnter: () => unlock() });
       const unlock = () => { if (master.value) sendIpc({ type: "unlock_vault", master: master.value, stay: stay.checked }); };
       fillMenu.replaceChildren(h("div.fill-unlock", null, master,
-        appState.vaultCanStayOpen && h("label.download-ask-again", null, stay, " Keep passwords unlocked on this computer"),
+        appState.vaultCanStayOpen && h("label.download-ask-again", null, stay, tr(" Keep passwords unlocked on this computer")),
         h("p.problem", { role: "alert" }),
-        h("div.import-actions", null, button("Cancel", closeFill), button("Unlock", unlock, "primary"))));
+        h("div.import-actions", null, button(tr("Cancel"), closeFill), button(tr("Unlock"), unlock, "primary"))));
       placeFixedPops();
       syncOverlaySize();
       focusFill();
@@ -3324,15 +3341,15 @@
       // The one that came first is the last in the list.
       const asks = appState.downloads.filter((d) => d.state === "asking");
       const d = asks[asks.length - 1];
-      askEl("title").textContent = asks.length > 1 ? `Download this file? (1 of ${asks.length})` : "Download this file?";
+      askEl("title").textContent = asks.length > 1 ? tr("Download this file? (1 of {0})", asks.length) : tr("Download this file?");
       const id = d ? String(d.id) : "";
       if ((downloadAsk.dataset.ask || "") !== id) {
         downloadAsk.dataset.ask = id;
         downloadAsk.classList.toggle("open", !!d);
         if (d) {
-          const folder = appState.settings.downloads.kindFolders ? `Downloads, in ${KIND_NAMES[d.kind]}` : "Downloads";
+          const folder = appState.settings.downloads.kindFolders ? tr("Downloads, in {0}", KIND_NAMES[d.kind]) : tr("Downloads");
           askEl("name").value = d.filename;
-          askEl("about").textContent = `${d.total ? formatBytes(d.total) : "Unknown size,"} from ${hostOf(d.url)}. ${d.resumable ? "It can be paused." : "It starts over after a pause."} Goes to ${folder}.`;
+          askEl("about").textContent = tr("{0} from {1}. {2} Goes to {3}.", d.total ? formatBytes(d.total) : tr("Unknown size,"), hostOf(d.url), d.resumable ? tr("It can be paused.") : tr("It starts over after a pause."), folder);
           askEl("harm").hidden = !d.harmful;
           askEl("again").checked = appState.settings.downloads.ask;
         }
@@ -3376,16 +3393,16 @@
       const { step } = card;
       const isBusy = step === "looking" || step === "installing";
       videoEl("title").textContent = {
-        tools: "Download additional tools?", installing: "Downloading additional tools", looking: "Looking for the video",
-        choose: "Download this video?", list: "Download this playlist?", failed: "This video did not work",
+        tools: tr("Download additional tools?"), installing: tr("Downloading additional tools"), looking: tr("Looking for the video"),
+        choose: tr("Download this video?"), list: tr("Download this playlist?"), failed: tr("This video did not work"),
       }[step];
       videoEl("text").textContent = {
-        tools: `This video needs additional tools, about ${card.megabytes} MB, only once. They are optional: everything else in Zivar works without them. You can see and remove them in About Zivar.`,
-        installing: `${card.percent}% done. Zivar looks for the video after this.`,
+        tools: tr("This video needs additional tools, about {0} MB, only once. They are optional: everything else in Zivar works without them. You can see and remove them in About Zivar.", card.megabytes),
+        installing: tr("{0}% done. Zivar looks for the video after this.", card.percent),
         looking: card.title || hostOf(card.page),
-        list: "Each video is a download of its own, in one folder. Only download videos that you may keep.",
-        choose: `From ${hostOf(card.page)}. Only download videos that you may keep.`,
-        failed: card.message + ".",
+        list: tr("Each video is a download of its own, in one folder. Only download videos that you may keep."),
+        choose: tr("From {0}. Only download videos that you may keep.", hostOf(card.page)),
+        failed: say(card.message) + ".",
       }[step];
       const bar = videoEl("progress");
       bar.hidden = !isBusy;
@@ -3393,11 +3410,11 @@
       else bar.removeAttribute("value");
       const isChoice = step === "choose" || step === "list";
       videoEl("name").hidden = !isChoice;
-      videoEl("name").setAttribute("aria-label", step === "list" ? "Folder name" : "File name");
+      videoEl("name").setAttribute("aria-label", step === "list" ? tr("Folder name") : tr("File name"));
       const yes = videoAsk.querySelector("[data-answer=yes]");
       yes.hidden = isBusy;
-      yes.textContent = { failed: "Try again" }[step] || "Download";
-      videoAsk.querySelector("[data-answer=cancel]").textContent = step === "tools" ? "Not now" : "Cancel";
+      yes.textContent = { failed: tr("Try again") }[step] || tr("Download");
+      videoAsk.querySelector("[data-answer=cancel]").textContent = step === "tools" ? tr("Not now") : tr("Cancel");
       videoAsk.querySelector("[data-answer=later]").hidden = !isChoice;
       yes.disabled = false;
       if (!isNew) return;
@@ -3411,22 +3428,22 @@
       card.choices.forEach((choice, index) => {
         const input = h("input", { type: "radio", name: "video-choice", value: index });
         input.checked = index === Math.max(0, usual);
-        list.append(h("label", null, input, h("span", null, choice.label), h("span", null, choice.size ? "about " + formatBytes(choice.size) : "")));
+        list.append(h("label", null, input, h("span", null, say(choice.label)), h("span", null, choice.size ? tr("about {0}", formatBytes(choice.size)) : "")));
       });
       const { subtitles, inPlaylist } = card;
       if (subtitles.length) {
         const written = subtitles.map((_, at) => at).filter((at) => !subtitles[at].isAutomatic);
-        const options = subtitles.map(({ name, isAutomatic }, at) => [String(at), isAutomatic ? `${name} (made by a program)` : name]);
-        if (written.length > 1) options.unshift([written.join(","), "All languages"]);
-        const box = h("select", { id: "video-ask-subtitles" }, [["", "None"], ...options].map(([id, name]) => h("option", { value: id }, name)));
+        const options = subtitles.map(({ name, isAutomatic }, at) => [String(at), isAutomatic ? tr("{0} (made by a program)", name) : name]);
+        if (written.length > 1) options.unshift([written.join(","), tr("All languages")]);
+        const box = h("select", { id: "video-ask-subtitles" }, [["", tr("None")], ...options].map(([id, name]) => h("option", { value: id }, name)));
         // A file with only sound has no place for them.
         list.onchange = () => {
           box.disabled = card.choices[Number(list.querySelector("input:checked").value)].sound !== "";
         };
         list.onchange();
-        videoEl("more").append(h("label", null, "Subtitles", box));
+        videoEl("more").append(h("label", null, tr("Subtitles"), box));
       } else list.onchange = null;
-      if (inPlaylist) videoEl("more").append(button("Show the whole playlist", () => sendIpc({ type: "answer_video", id: card.id, answer: { step: "playlist" } })));
+      if (inPlaylist) videoEl("more").append(button(tr("Show the whole playlist"), () => sendIpc({ type: "answer_video", id: card.id, answer: { step: "playlist" } })));
     }
 
     const MOST_LISTED = 500;
@@ -3440,7 +3457,7 @@
         const picked = ticks.filter((tick) => tick.checked).length;
         all.checked = picked === ticks.length;
         all.indeterminate = picked > 0 && picked < ticks.length;
-        label.textContent = `${picked} of ${plural(videos.length, "video")}${videos.length >= MOST_LISTED ? ". Only the first are listed." : ""}`;
+        label.textContent = tr("{0} of {1}{2}", picked, plural(videos.length, tr("video")), videos.length >= MOST_LISTED ? tr(". Only the first are listed.") : "");
         yes.disabled = !picked;
         videoAsk.querySelector("[data-answer=later]").disabled = !picked;
       };
@@ -3452,8 +3469,8 @@
       const quality = h("select", { id: "video-ask-quality" }, choices.map((choice, at) => h("option", { value: at }, choice.label)));
       const usual = choices.findIndex((choice) => choice.label.includes("1080"));
       quality.value = Math.max(0, usual);
-      videoEl("more").append(h("label", null, "Quality", quality),
-        h("label", null, h("input", { type: "checkbox", id: "video-ask-subtitles" }), "Indonesian and English subtitles, if a video has them"));
+      videoEl("more").append(h("label", null, tr("Quality"), quality),
+        h("label", null, h("input", { type: "checkbox", id: "video-ask-subtitles" }), tr("Indonesian and English subtitles, if a video has them")));
     }
 
     function answerVideoAsk(answer) {
@@ -3494,9 +3511,9 @@
       afterCard.classList.toggle("open", !!card);
       if (card) {
         const end = Date.now() + card.seconds * 1000;
-        const what = card.action === "sleep" ? "The computer goes to sleep" : "The computer shuts down";
+        const what = card.action === "sleep" ? tr("The computer goes to sleep") : tr("The computer shuts down");
         const show = () => {
-          document.getElementById("after-title").textContent = `${what} in ${plural(Math.max(0, Math.ceil((end - Date.now()) / 1000)), "second")}`;
+          document.getElementById("after-title").textContent = tr("{0} in {1}", what, plural(Math.max(0, Math.ceil((end - Date.now()) / 1000)), tr("second")));
         };
         show();
         afterTimer = setInterval(show, 500);
@@ -3530,7 +3547,7 @@
         askedAgent = asking;
         agentCard.classList.toggle("open", !!asking);
         if (asking) {
-          document.getElementById("agent-title").textContent = `Let “${asking.name}” use Zivar?`;
+          document.getElementById("agent-title").textContent = tr("Let “{0}” use Zivar?", asking.name);
           // The card appears by itself, so a click meant for something else must not allow it.
           const allow = document.getElementById("agent-allow");
           allow.disabled = true;
@@ -3540,7 +3557,7 @@
       }
       const inside = sessions.filter((a) => a.allowed);
       agentBtn.style.display = inside.length ? "" : "none";
-      agentBtn.title = inside.length === 1 ? inside[0].name + " can use Zivar" : inside.length + " AI agents can use Zivar";
+      agentBtn.title = inside.length === 1 ? tr("{0} can use Zivar", inside[0].name) : tr("{0} AI agents can use Zivar", inside.length);
       agentBtn.setAttribute("aria-label", agentBtn.title);
       document.getElementById("agent-rows").replaceChildren(...inside.map((agent) => agentRow(agent, "agent-row")));
       if (!inside.length && openMenu === document.getElementById("agent-menu")) closePop(true);
@@ -3549,7 +3566,7 @@
     function agentRow(agent, className) {
       const row = document.createElement("div");
       row.className = className;
-      row.innerHTML = `<span></span><button class="pill-btn">Stop</button>`;
+      row.innerHTML = `<span></span><button class="pill-btn">${tr("Stop")}</button>`;
       row.firstChild.textContent = agent.name;
       row.lastChild.addEventListener("click", () => sendIpc({ type: "stop_agent", session: agent.id }));
       return row;
@@ -3600,7 +3617,7 @@
       document.documentElement.style.setProperty("--win-h", w.height + "px");
       document.documentElement.style.setProperty("--win-w", w.width + "px");
       document.body.classList.toggle("maximized", !!w.maximized);
-      document.getElementById("win-max-btn").title = w.maximized ? "Restore" : "Maximize";
+      document.getElementById("win-max-btn").title = w.maximized ? tr("Restore") : tr("Maximize");
       closePop();
       placeFixedPops();
       updateTabDensity();
@@ -3780,9 +3797,9 @@
       }
       const state = document.getElementById("site-state");
       document.getElementById("site-host").textContent = info.host;
-      state.textContent = info.kind === "secure" ? "The connection is encrypted."
-        : info.kind === "local" ? "This page comes from your own computer."
-        : "Not secure. Others on the network can read what you send to this site.";
+      state.textContent = info.kind === "secure" ? tr("The connection is encrypted.")
+        : info.kind === "local" ? tr("This page comes from your own computer.")
+        : tr("Not secure. Others on the network can read what you send to this site.");
       state.classList.toggle("warn", info.kind === "insecure");
       togglePop(document.getElementById("site-menu"), { anchor: shieldEl });
     });
@@ -3793,8 +3810,8 @@
     function openTabMenu(tab, x, y) {
       contextTabId = tab.id;
       const setLabel = (id, text) => { document.querySelector("#" + id + " span").textContent = text; };
-      setLabel("tm-pin", tab.pinned ? "Unpin" : "Pin");
-      setLabel("tm-mute", tab.muted ? "Unmute" : "Mute");
+      setLabel("tm-pin", tab.pinned ? tr("Unpin") : tr("Pin"));
+      setLabel("tm-mute", tab.muted ? tr("Unmute") : tr("Mute"));
       const isShown = tab.id === appState.activeTabId || tab.id === appState.splitTabId;
       document.getElementById("tm-split").style.display = isShown ? "none" : "";
       document.getElementById("tm-sleep").style.display = isShown || tab.sleeping ? "none" : "";
@@ -3802,7 +3819,7 @@
       // An agent's own tabs are always open to it.
       const canShare = appState.settings.agentAccess && tab.container !== "AI agent" && ["secure", "insecure", "local"].includes(siteInfo(tab.url).kind);
       document.getElementById("tm-agent").style.display = canShare ? "" : "none";
-      setLabel("tm-agent", tab.agent ? "Stop AI agents using this tab" : "Let AI agents use this tab");
+      setLabel("tm-agent", tab.agent ? tr("Stop AI agents using this tab") : tr("Let AI agents use this tab"));
       const addItem = (wrap, text, message, color) => {
         const btn = document.createElement("button");
         btn.className = "menu-item";
@@ -3823,15 +3840,15 @@
       };
       const groupItems = document.getElementById("tm-groups");
       groupItems.innerHTML = "";
-      addItem(groupItems, "Add to new group", { type: "group_tab" });
+      addItem(groupItems, tr("Add to new group"), { type: "group_tab" });
       for (const group of shownGroups(appState)) {
-        if (group.id !== tab.group) addItem(groupItems, "Add to " + groupLabel(group), { type: "group_tab", group: group.id }, group.color);
+        if (group.id !== tab.group) addItem(groupItems, tr("Add to ") + groupLabel(group), { type: "group_tab", group: group.id }, group.color);
       }
-      if (tab.group !== null) addItem(groupItems, "Remove from group", { type: "ungroup_tab" });
+      if (tab.group !== null) addItem(groupItems, tr("Remove from group"), { type: "ungroup_tab" });
       const workspaceItems = document.getElementById("tm-workspaces");
       workspaceItems.innerHTML = "";
       for (const { name } of appState.workspaces) {
-        if (name !== tab.workspace) addItem(workspaceItems, "Move to workspace " + name, { type: "move_tab_to_workspace", workspace: name });
+        if (name !== tab.workspace) addItem(workspaceItems, tr("Move to workspace ") + name, { type: "move_tab_to_workspace", workspace: name });
       }
       openPop(document.getElementById("tab-menu"), { x, y });
     }
@@ -3851,7 +3868,7 @@
       bar.innerHTML = "";
       if (!show) return;
       if (appState.bookmarks.length === 0) {
-        bar.innerHTML = `<span class="session-bar-label">Select the star in the address bar to add a page here.</span>`;
+        bar.innerHTML = `<span class="session-bar-label">${tr("Select the star in the address bar to add a page here.")}</span>`;
         return;
       }
       for (const b of appState.bookmarks.slice(0, 30)) {
@@ -3885,13 +3902,13 @@
     }
 
     function showGeneratedId(val) {
-      copyText(val, "Copied: " + val);
+      copyText(val, tr("Copied: ") + val);
     }
 
     function setChecked(id, isOn) {
       const el = document.getElementById(id);
       el.classList.toggle("checked", isOn);
-      el.querySelector("em").textContent = isOn ? "On" : "";
+      el.querySelector("em").textContent = isOn ? tr("On") : "";
     }
 
     // ---- Tools ----
@@ -3899,46 +3916,46 @@
     // `on` tells whether a tool that can be switched is on.
     const TOOL_GROUPS = [
       [
-        ["This page", [
-          { id: "reader", name: "Reader mode", note: "Only the text of an article", icon: '<path d="M3 5h6a3 3 0 0 1 3 3v12a2.5 2.5 0 0 0-2.5-2H3zM21 5h-6a3 3 0 0 0-3 3v12a2.5 2.5 0 0 1 2.5-2H21z"/>', run: () => sendIpc({ type: "toggle_reader_mode" }) },
-          { id: "dark", name: "Dark pages", note: "Dark colors on bright sites", icon: '<path d="M20 14.5A8.5 8.5 0 1 1 9.5 4 6.8 6.8 0 0 0 20 14.5z"/>', on: () => appState.settings.forceDarkMode, run: () => sendIpc({ type: "toggle_force_dark" }) },
-          { id: "qr", name: "QR code", note: "Open this page on a phone", icon: '<rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><path d="M14 14h2v2h-2zM18 18h2v2h-2zM18 14h2M14 20h2"/>', run: () => sendIpc({ type: "generate_qr" }) },
-          { id: "shot", name: "Screenshot", note: "Saves the window as a picture", icon: '<path d="M4 8h3.5L9 5.5h6L16.5 8H20v11H4z"/><circle cx="12" cy="13" r="3.2"/>', run: () => sendIpc({ type: "capture_screenshot" }) },
-          { id: "markdown", name: "Save as Markdown", note: "Page text as an .md file", icon: '<path d="M6 3h8l5 5v13H6zM14 3v5h5M9.5 13h5M9.5 17h5"/>', run: () => { window.onToast("Exporting page to Markdown..."); sendIpc({ type: "export_markdown" }); } },
+        [tr("This page"), [
+          { id: "reader", name: tr("Reader mode"), note: tr("Only the text of an article"), icon: '<path d="M3 5h6a3 3 0 0 1 3 3v12a2.5 2.5 0 0 0-2.5-2H3zM21 5h-6a3 3 0 0 0-3 3v12a2.5 2.5 0 0 1 2.5-2H21z"/>', run: () => sendIpc({ type: "toggle_reader_mode" }) },
+          { id: "dark", name: tr("Dark pages"), note: tr("Dark colors on bright sites"), icon: '<path d="M20 14.5A8.5 8.5 0 1 1 9.5 4 6.8 6.8 0 0 0 20 14.5z"/>', on: () => appState.settings.forceDarkMode, run: () => sendIpc({ type: "toggle_force_dark" }) },
+          { id: "qr", name: tr("QR code"), note: tr("Open this page on a phone"), icon: '<rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><path d="M14 14h2v2h-2zM18 18h2v2h-2zM18 14h2M14 20h2"/>', run: () => sendIpc({ type: "generate_qr" }) },
+          { id: "shot", name: tr("Screenshot"), note: tr("Saves the window as a picture"), icon: '<path d="M4 8h3.5L9 5.5h6L16.5 8H20v11H4z"/><circle cx="12" cy="13" r="3.2"/>', run: () => sendIpc({ type: "capture_screenshot" }) },
+          { id: "markdown", name: tr("Save as Markdown"), note: tr("Page text as an .md file"), icon: '<path d="M6 3h8l5 5v13H6zM14 3v5h5M9.5 13h5M9.5 17h5"/>', run: () => { window.onToast(tr("Exporting page to Markdown...")); sendIpc({ type: "export_markdown" }); } },
         ]],
-        ["Sound and video", [
-          { id: "audio", name: "Audio and video", note: "Volume, equalizer, speed, loop", icon: '<path d="M9 18V6l11-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/>', barOpen: () => isAudioBarOpen, on: () => isAudioBarOpen || isAudioChanged, run: () => toggleAudioBar() },
-          { id: "pip", name: "Picture in picture", note: "Video in a floating window", icon: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M12 12h6v4h-6z"/>', run: () => { window.onToast("Toggling Picture-in-Picture..."); sendIpc({ type: "toggle_pip" }); } },
-        ]],
-      ],
-      [
-        ["Developer", [
-          { id: "network", name: "Network", key: "Ctrl+Shift+E", note: "XHR and fetch, with responses", icon: '<path d="M8 20V5M8 5 4 9M8 5l4 4M16 4v15M16 19l-4-4M16 19l4-4"/>', supported: () => NET_SUPPORTED, on: () => netOpen, run: () => toggleNetworkPanel() },
-          { id: "devtools", name: "DevTools", key: "F12", note: "Elements, console and sources", icon: '<path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/>', run: () => sendIpc({ type: "toggle_devtools" }) },
-          { id: "api", name: "API client", note: "Send requests and keep them in collections", icon: '<path d="M21 3 10 14M21 3l-7 18-4-7-7-4z"/>', run: () => window.openPanel("api") },
-          { id: "agents", name: "AI agents", note: "Let Claude Code use Zivar", icon: '<rect x="5" y="8" width="14" height="11" rx="3"/><path d="M12 8V4M9.5 13v1M14.5 13v1M2.5 12.5v2.5M21.5 12.5v2.5"/>', run: () => window.openPanel("agents") },
-          { id: "developer", name: "Developer panel", note: "Phone sizes, slow 3G, scripts", icon: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/>', run: () => window.openPanel("developer") },
-          { id: "dom", name: "Element inspector", note: "Copy a selector or XPath", icon: '<path d="M4 9V5a1 1 0 0 1 1-1h4M15 4h4a1 1 0 0 1 1 1v4M9 20H5a1 1 0 0 1-1-1v-4M11 11l9 3.5-4 1.5-1.5 4z"/>', run: () => { window.onToast("Click: copy selector. Shift+click: XPath. Alt+click: CSS. Esc: stop."); sendIpc({ type: "toggle_dom_inspector" }); } },
-          { id: "color", name: "Color picker", note: "Copy a color from the page", icon: '<path d="m3 21 1-4 9-9 3 3-9 9zM12 5l7 7M15 8l2.5-2.5a2.1 2.1 0 0 1 3 3L18 11"/>', run: () => { window.onToast("Click: background color. Shift+click: text color. Esc: stop."); sendIpc({ type: "pick_color" }); } },
-          { id: "font", name: "Font inspector", note: "See which font a text uses", icon: '<path d="M5 7V5h14v2M12 5v14M9 19h6"/>', run: () => { window.onToast("Point at a text to see its font. Click: copy CSS. Esc: stop."); sendIpc({ type: "toggle_font_inspector" }); } },
-          { id: "utils", name: "Dev utilities", note: "JWT, Base64, regex, hashes", icon: '<path d="M14.5 6.5a4 4 0 0 1 5-3l-2.6 2.6 1 2 2 1 2.6-2.6a4 4 0 0 1-5.5 5L9 19.5a2.1 2.1 0 0 1-3-3l8-8a4 4 0 0 1 .5-2z" transform="translate(-1.5 .5)"/>', run: () => window.openPanel("utilities") },
-          { id: "uuid", name: "New UUID", note: "Makes one and copies it", icon: '<path d="M5 9h15M4 15h15M10 4 8 20M16 4l-2 16"/>', run: () => showGeneratedId(generateUuidV4()) },
-          { id: "nanoid", name: "New NanoID", note: "Makes one and copies it", icon: '<path d="M13 3 4 14h7l-1 7 9-11h-7z"/>', run: () => showGeneratedId(generateNanoId()) },
+        [tr("Sound and video"), [
+          { id: "audio", name: tr("Audio and video"), note: tr("Volume, equalizer, speed, loop"), icon: '<path d="M9 18V6l11-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/>', barOpen: () => isAudioBarOpen, on: () => isAudioBarOpen || isAudioChanged, run: () => toggleAudioBar() },
+          { id: "pip", name: tr("Picture in picture"), note: tr("Video in a floating window"), icon: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M12 12h6v4h-6z"/>', run: () => { window.onToast(tr("Toggling Picture-in-Picture...")); sendIpc({ type: "toggle_pip" }); } },
         ]],
       ],
       [
-        ["Tabs and window", [
-          { id: "sleep", name: "Save memory", note: "Puts the other tabs to sleep", icon: '<path d="M13 4a8 8 0 1 0 7 11A7 7 0 0 1 13 4zM16 4h5l-5 5h5"/>', run: () => sendIpc({ type: "sleep_inactive_tabs" }) },
-          { id: "split", name: "Split view", note: "Two pages side by side", icon: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/>', on: () => appState.splitTabId != null, run: () => sendIpc({ type: "toggle_split" }) },
-          { id: "group", name: "Tab group", note: "Give tabs a name and a color", icon: '<path d="M3 8.5A1.5 1.5 0 0 1 4.5 7H10l2 3h7.5a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/><path d="M13 6h6"/>', on: () => activeGroup() !== null, run: () => groupActiveTab() },
-          { id: "vertical", name: "Vertical tabs", note: "Tabs in a column at the left", icon: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>', on: () => appState.settings.sidebarMode, run: () => sendIpc({ type: "toggle_sidebar" }) },
-          { id: "containers", name: "Containers", note: "Several logins for one site", icon: '<path d="m12 3 9 5-9 5-9-5zM3 12.5l9 5 9-5"/>', run: () => window.openPanel("containers") },
-          { id: "bookmarks", name: "Bookmarks bar", key: "Ctrl+Shift+B", note: "A row under the address bar", icon: '<path d="M7 4h10v16l-5-4-5 4z"/>', barOpen: () => appState.settings.showBookmarksBar, on: () => appState.settings.showBookmarksBar, run: () => sendIpc({ type: "toggle_bookmarks_bar" }) },
-          { id: "ontop", name: "Always on top", note: "Keeps Zivar above other apps", icon: '<rect x="8" y="3" width="13" height="11" rx="2"/><path d="M5 9H4.5A1.5 1.5 0 0 0 3 10.5v9A1.5 1.5 0 0 0 4.5 21h10a1.5 1.5 0 0 0 1.5-1.5V18"/>', on: () => appState.alwaysOnTop, run: () => sendIpc({ type: "toggle_always_on_top" }) },
+        [tr("Developer"), [
+          { id: "network", name: tr("Network"), key: "Ctrl+Shift+E", note: tr("XHR and fetch, with responses"), icon: '<path d="M8 20V5M8 5 4 9M8 5l4 4M16 4v15M16 19l-4-4M16 19l4-4"/>', supported: () => NET_SUPPORTED, on: () => netOpen, run: () => toggleNetworkPanel() },
+          { id: "devtools", name: "DevTools", key: "F12", note: tr("Elements, console and sources"), icon: '<path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/>', run: () => sendIpc({ type: "toggle_devtools" }) },
+          { id: "api", name: tr("API client"), note: tr("Send requests and keep them in collections"), icon: '<path d="M21 3 10 14M21 3l-7 18-4-7-7-4z"/>', run: () => window.openPanel("api") },
+          { id: "agents", name: tr("AI agents"), note: tr("Let Claude Code use Zivar"), icon: '<rect x="5" y="8" width="14" height="11" rx="3"/><path d="M12 8V4M9.5 13v1M14.5 13v1M2.5 12.5v2.5M21.5 12.5v2.5"/>', run: () => window.openPanel("agents") },
+          { id: "developer", name: tr("Developer panel"), note: tr("Phone sizes, slow 3G, scripts"), icon: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/>', run: () => window.openPanel("developer") },
+          { id: "dom", name: tr("Element inspector"), note: tr("Copy a selector or XPath"), icon: '<path d="M4 9V5a1 1 0 0 1 1-1h4M15 4h4a1 1 0 0 1 1 1v4M9 20H5a1 1 0 0 1-1-1v-4M11 11l9 3.5-4 1.5-1.5 4z"/>', run: () => { window.onToast(tr("Click: copy selector. Shift+click: XPath. Alt+click: CSS. Esc: stop.")); sendIpc({ type: "toggle_dom_inspector" }); } },
+          { id: "color", name: tr("Color picker"), note: tr("Copy a color from the page"), icon: '<path d="m3 21 1-4 9-9 3 3-9 9zM12 5l7 7M15 8l2.5-2.5a2.1 2.1 0 0 1 3 3L18 11"/>', run: () => { window.onToast(tr("Click: background color. Shift+click: text color. Esc: stop.")); sendIpc({ type: "pick_color" }); } },
+          { id: "font", name: tr("Font inspector"), note: tr("See which font a text uses"), icon: '<path d="M5 7V5h14v2M12 5v14M9 19h6"/>', run: () => { window.onToast(tr("Point at a text to see its font. Click: copy CSS. Esc: stop.")); sendIpc({ type: "toggle_font_inspector" }); } },
+          { id: "utils", name: tr("Dev utilities"), note: tr("JWT, Base64, regex, hashes"), icon: '<path d="M14.5 6.5a4 4 0 0 1 5-3l-2.6 2.6 1 2 2 1 2.6-2.6a4 4 0 0 1-5.5 5L9 19.5a2.1 2.1 0 0 1-3-3l8-8a4 4 0 0 1 .5-2z" transform="translate(-1.5 .5)"/>', run: () => window.openPanel("utilities") },
+          { id: "uuid", name: tr("New UUID"), note: tr("Makes one and copies it"), icon: '<path d="M5 9h15M4 15h15M10 4 8 20M16 4l-2 16"/>', run: () => showGeneratedId(generateUuidV4()) },
+          { id: "nanoid", name: tr("New NanoID"), note: tr("Makes one and copies it"), icon: '<path d="M13 3 4 14h7l-1 7 9-11h-7z"/>', run: () => showGeneratedId(generateNanoId()) },
         ]],
-        ["Privacy", [
-          { id: "adblock", name: "Ad blocker", note: "Stops ads before they load", icon: '<path d="M12 3l7.5 3v5.5c0 4.5-3 8-7.5 9.5-4.5-1.5-7.5-5-7.5-9.5V6z"/>', on: () => appState.settings.adblockEnabled, run: () => sendIpc({ type: "toggle_adblock" }) },
-          { id: "vault", name: "Passwords", note: "Saved and encrypted here", icon: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>', run: () => window.openPanel("passwords") },
+      ],
+      [
+        [tr("Tabs and window"), [
+          { id: "sleep", name: tr("Save memory"), note: tr("Puts the other tabs to sleep"), icon: '<path d="M13 4a8 8 0 1 0 7 11A7 7 0 0 1 13 4zM16 4h5l-5 5h5"/>', run: () => sendIpc({ type: "sleep_inactive_tabs" }) },
+          { id: "split", name: tr("Split view"), note: tr("Two pages side by side"), icon: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/>', on: () => appState.splitTabId != null, run: () => sendIpc({ type: "toggle_split" }) },
+          { id: "group", name: tr("Tab group"), note: tr("Give tabs a name and a color"), icon: '<path d="M3 8.5A1.5 1.5 0 0 1 4.5 7H10l2 3h7.5a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/><path d="M13 6h6"/>', on: () => activeGroup() !== null, run: () => groupActiveTab() },
+          { id: "vertical", name: tr("Vertical tabs"), note: tr("Tabs in a column at the left"), icon: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>', on: () => appState.settings.sidebarMode, run: () => sendIpc({ type: "toggle_sidebar" }) },
+          { id: "containers", name: tr("Containers"), note: tr("Several logins for one site"), icon: '<path d="m12 3 9 5-9 5-9-5zM3 12.5l9 5 9-5"/>', run: () => window.openPanel("containers") },
+          { id: "bookmarks", name: tr("Bookmarks bar"), key: "Ctrl+Shift+B", note: tr("A row under the address bar"), icon: '<path d="M7 4h10v16l-5-4-5 4z"/>', barOpen: () => appState.settings.showBookmarksBar, on: () => appState.settings.showBookmarksBar, run: () => sendIpc({ type: "toggle_bookmarks_bar" }) },
+          { id: "ontop", name: tr("Always on top"), note: tr("Keeps Zivar above other apps"), icon: '<rect x="8" y="3" width="13" height="11" rx="2"/><path d="M5 9H4.5A1.5 1.5 0 0 0 3 10.5v9A1.5 1.5 0 0 0 4.5 21h10a1.5 1.5 0 0 0 1.5-1.5V18"/>', on: () => appState.alwaysOnTop, run: () => sendIpc({ type: "toggle_always_on_top" }) },
+        ]],
+        [tr("Privacy"), [
+          { id: "adblock", name: tr("Ad blocker"), note: tr("Stops ads before they load"), icon: '<path d="M12 3l7.5 3v5.5c0 4.5-3 8-7.5 9.5-4.5-1.5-7.5-5-7.5-9.5V6z"/>', on: () => appState.settings.adblockEnabled, run: () => sendIpc({ type: "toggle_adblock" }) },
+          { id: "vault", name: tr("Passwords"), note: tr("Saved and encrypted here"), icon: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>', run: () => window.openPanel("passwords") },
         ]],
       ],
     ];
@@ -3989,7 +4006,7 @@
       }
       const foot = document.createElement("div");
       foot.className = "tools-foot";
-      foot.innerHTML = `<span>Pin a tool to keep it in the toolbar.</span><button class="menu-item"><span>Search all commands</span><kbd>Ctrl+K</kbd></button>`;
+      foot.innerHTML = `<span>${tr("Pin a tool to keep it in the toolbar.")}</span><button class="menu-item"><span>${tr("Search all commands")}</span><kbd>Ctrl+K</kbd></button>`;
       foot.lastChild.addEventListener("click", () => toggleCmdPalette(true));
       toolsMenu.append(grid, foot);
     }
@@ -4021,7 +4038,7 @@
       for (const btn of toolsMenu.querySelectorAll("[data-pin]")) {
         const isPinned = pinned.includes(btn.dataset.pin);
         btn.setAttribute("aria-pressed", isPinned);
-        btn.title = isPinned ? "Remove from the toolbar" : "Pin to the toolbar";
+        btn.title = isPinned ? tr("Remove from the toolbar") : tr("Pin to the toolbar");
         btn.setAttribute("aria-label", btn.title + ": " + TOOLS.get(btn.dataset.pin).name);
       }
       for (const btn of document.querySelectorAll("[data-tool]")) {
@@ -4033,7 +4050,7 @@
           btn.classList.toggle("active", isOn);
         } else {
           btn.classList.toggle("checked", isOn);
-          btn.querySelector("em").textContent = isOn ? "On" : "";
+          btn.querySelector("em").textContent = isOn ? tr("On") : "";
         }
       }
     }
@@ -4110,7 +4127,7 @@
     document.getElementById("qt-zoom-in").addEventListener("click", () => sendIpc({ type: "zoom", delta: 0.1 }));
     document.getElementById("qr-copy-btn").addEventListener("click", () => {
       if (lastQrData) {
-        copyText(lastQrData.url, "Link copied");
+        copyText(lastQrData.url, tr("Link copied"));
       }
     });
     const audioBar = document.getElementById("audio-bar");
@@ -4403,10 +4420,10 @@
 
     // The state of a request in one or two words, and whether it is bad news.
     function netStatus(rec) {
-      if (isNetBlocked(rec)) return ["blocked", false];
-      if (rec.error !== undefined) return rec.canceled ? ["canceled", false] : ["failed", true];
+      if (isNetBlocked(rec)) return [tr("blocked"), false];
+      if (rec.error !== undefined) return rec.canceled ? [tr("canceled"), false] : [tr("failed"), true];
       if (rec.status) return [String(rec.status), rec.status >= 400];
-      return [rec.lost || rec.end !== undefined ? "" : "pending", false];
+      return [rec.lost || rec.end !== undefined ? "" : tr("pending"), false];
     }
 
     // Puts the panel in its place and tells the app how much room it takes.
@@ -4424,10 +4441,10 @@
     }
 
     function saveNetPanel() {
-      const to = netLeft ? "right" : "left";
+      const to = netLeft ? tr("Move to the right") : tr("Move to the left");
       netEl("side").innerHTML = icon('<rect x="3" y="4" width="18" height="16" rx="2"/>' + (netLeft ? '<path d="M15 4v16"/>' : '<path d="M9 4v16"/>'));
-      netEl("side").title = "Move to the " + to;
-      netEl("side").setAttribute("aria-label", "Move to the " + to);
+      netEl("side").title = to;
+      netEl("side").setAttribute("aria-label", to);
       sendIpc({ type: "set_network_panel", open: netOpen, left: netLeft, width: netWidth });
     }
 
@@ -4436,7 +4453,7 @@
       if (isDrawerOpen) {
         // It lists the requests of a website, so go to the one that was in front.
         if (appState.pageTabId === null) {
-          window.onToast("Go to a website first, then try this again");
+          window.onToast(tr("Go to a website first, then try this again"));
           return;
         }
         sendIpc({ type: "show_page_tab" });
@@ -4585,11 +4602,11 @@
       }
       const empty = netEl("empty");
       empty.hidden = shown > 0;
-      empty.firstElementChild.textContent = anyInTab ? "No request matches this filter."
-        : netKind === "xhr" ? "XHR and fetch requests appear here as the page makes them. Reload to also see the ones made while it loads."
-        : "Requests appear here as the page makes them. Reload to also see the ones made while it loads.";
+      empty.firstElementChild.textContent = anyInTab ? tr("No request matches this filter.")
+        : netKind === "xhr" ? tr("XHR and fetch requests appear here as the page makes them. Reload to also see the ones made while it loads.")
+        : tr("Requests appear here as the page makes them. Reload to also see the ones made while it loads.");
       netEl("reload").hidden = anyInTab;
-      netEl("count").textContent = shown + (shown === 1 ? " request" : " requests") + (bytes ? ", " + netSize(bytes) : "");
+      netEl("count").textContent = plural(shown, tr("request")) + (bytes ? ", " + netSize(bytes) : "");
     }
 
     function selectNetRecord(rec) {
@@ -4641,34 +4658,34 @@
     }
 
     function netResponseNodes(rec) {
-      if (isNetBlocked(rec)) return [netNote("Zivar's ad blocker stopped this request.")];
-      if (rec.error !== undefined) return [netNote(rec.canceled ? "The page canceled this request." : "No response. " + rec.error)];
-      if (rec.redirected) return [netNote("The site sent this request on to another address. See the next request.")];
-      if (rec.lost) return [netNote("Zivar keeps responses only for the tab in front. Reload the page to see this one again.")];
-      if (rec.end === undefined) return [netNote(rec.status ? "The site answered, but the page has not read the content, so there is nothing to show yet." : "Waiting for the response.")];
+      if (isNetBlocked(rec)) return [netNote(tr("Zivar's ad blocker stopped this request."))];
+      if (rec.error !== undefined) return [netNote(rec.canceled ? tr("The page canceled this request.") : tr("No response. ") + say(rec.error))];
+      if (rec.redirected) return [netNote(tr("The site sent this request on to another address. See the next request."))];
+      if (rec.lost) return [netNote(tr("Zivar keeps responses only for the tab in front. Reload the page to see this one again."))];
+      if (rec.end === undefined) return [netNote(rec.status ? tr("The site answered, but the page has not read the content, so there is nothing to show yet.") : tr("Waiting for the response."))];
       if (!rec.answer) {
         rec.answer = { waiting: true };
         sendIpc({ type: "get_network_body", tab: rec.tab, session: rec.answeredIn ?? rec.session, id: rec.id });
       }
       const { waiting, missing, binary, cut, text } = rec.answer;
-      if (waiting) return [netNote("Loading the response.")];
-      if (missing) return [netNote("Zivar no longer has this response. It was empty, too large to keep, or from an earlier page.")];
-      if (binary) return [netNote("This response is a file" + (rec.mime ? " (" + rec.mime + ")" : "") + ", not text.")];
-      if (!text) return [netNote("The response is empty.")];
-      return cut ? [netNote("Only the start is shown, because the response is long."), netPre(text)] : [netPre(text)];
+      if (waiting) return [netNote(tr("Loading the response."))];
+      if (missing) return [netNote(tr("Zivar no longer has this response. It was empty, too large to keep, or from an earlier page."))];
+      if (binary) return [netNote(tr("This response is a file") + (rec.mime ? " (" + rec.mime + ")" : "") + tr(", not text."))];
+      if (!text) return [netNote(tr("The response is empty."))];
+      return cut ? [netNote(tr("Only the start is shown, because the response is long.")), netPre(text)] : [netPre(text)];
     }
 
     function netRequestNodes(rec) {
       const nodes = [];
       let query = [];
       try { query = [...new URL(rec.url).searchParams]; } catch (_) {}
-      if (query.length) nodes.push(...netFields("Address parameters", query));
+      if (query.length) nodes.push(...netFields(tr("Address parameters"), query));
       if (rec.body !== null) {
-        nodes.push(Object.assign(document.createElement("h3"), { textContent: "Sent data" }), netPre(rec.body));
+        nodes.push(Object.assign(document.createElement("h3"), { textContent: tr("Sent data") }), netPre(rec.body));
       } else if (rec.bodyMissing) {
-        nodes.push(netNote("The sent data is a file or too long to show."));
+        nodes.push(netNote(tr("The sent data is a file or too long to show.")));
       }
-      return nodes.length ? nodes : [netNote("This request sent no data.")];
+      return nodes.length ? nodes : [netNote(tr("This request sent no data."))];
     }
 
     function drawNetDetail() {
@@ -4678,7 +4695,7 @@
       const facts = [
         status + (rec.statusText && status === String(rec.status) ? " " + rec.statusText : ""),
         netTime(rec),
-        rec.cached ? "from cache" : rec.bytes ? netSize(rec.bytes) : "",
+        rec.cached ? tr("from cache") : rec.bytes ? netSize(rec.bytes) : "",
         rec.mime || "",
       ].filter(Boolean);
       netEl("facts").textContent = facts.join(", ");
@@ -4686,7 +4703,7 @@
       for (const btn of netEl("views").querySelectorAll("[data-view]")) btn.setAttribute("aria-pressed", btn.dataset.view === netView);
       netEl("content").replaceChildren(...(netView === "response" ? netResponseNodes(rec)
         : netView === "request" ? netRequestNodes(rec)
-        : [...netFields("Response headers", Object.entries(rec.resHeaders)), ...netFields("Request headers", Object.entries(rec.headers))]));
+        : [...netFields(tr("Response headers"), Object.entries(rec.resHeaders)), ...netFields(tr("Request headers"), Object.entries(rec.headers))]));
     }
 
     window.onNetworkBody = function (tab, session, id, answer) {
@@ -4697,7 +4714,7 @@
     };
 
     // navigator.clipboard is missing here, because this page has no https address.
-    function copyText(text, done = "Copied") {
+    function copyText(text, done = tr("Copied")) {
       const box = document.createElement("textarea");
       box.value = text;
       box.style.cssText = "position:fixed;top:0;opacity:0;user-select:text;";
@@ -4705,7 +4722,7 @@
       box.select();
       const ok = document.execCommand("copy");
       box.remove();
-      window.onToast(ok ? done : "Could not copy");
+      window.onToast(ok ? done : tr("Could not copy"));
     }
 
     on("net-close", toggleNetworkPanel);
@@ -4900,7 +4917,7 @@
       // The first row is always what Enter does with the typed text.
       const combined = [{
         title: typed,
-        note: looksLikeUrl ? "Open this address" : "Search with " + engine,
+        note: looksLikeUrl ? tr("Open this address") : tr("Search with ") + engine,
         url: typed,
         icon: looksLikeUrl ? ICONS.globe : ICONS.search,
       }];
@@ -4965,66 +4982,66 @@
       if (!appState) return;
       const q = query.trim().toLowerCase();
       const items = [
-        { label: "New Tab (Ctrl+T)", badge: "Action", run: () => sendIpc({ type: "new_tab", incognito: false }) },
-        { label: "New Incognito Tab (Ctrl+Shift+N)", badge: "Privacy", run: () => sendIpc({ type: "new_tab", incognito: true }) },
-        { label: "Reopen Closed Tab (Ctrl+Shift+T)", badge: "Action", run: () => sendIpc({ type: "reopen_closed_tab" }) },
-        { label: "Find in Page (Ctrl+F)", badge: "Page", run: () => toggleFindBar(true) },
-        { label: "Toggle Split View", badge: "Layout", run: () => sendIpc({ type: "toggle_split" }) },
-        { label: "Group This Tab (Name & Color)", badge: "Layout", run: () => groupActiveTab() },
-        { label: "Toggle Vertical Sidebar", badge: "Layout", run: () => sendIpc({ type: "toggle_sidebar" }) },
-        { label: "Toggle Force Dark Mode", badge: "Appearance", run: () => sendIpc({ type: "toggle_force_dark" }) },
-        { label: "Toggle Reader Mode", badge: "Reading", run: () => sendIpc({ type: "toggle_reader_mode" }) },
-        { label: "Toggle AdBlocker", badge: "Privacy", run: () => sendIpc({ type: "toggle_adblock" }) },
-        { label: "Toggle Web Notifications Permission", badge: "Site", run: () => sendIpc({ type: "toggle_notifications" }) },
-        { label: "Toggle Developer Tools (F12)", badge: "Dev", run: () => sendIpc({ type: "toggle_devtools" }) },
-        ...(NET_SUPPORTED ? [{ label: "Toggle Network Panel: XHR & Fetch (Ctrl+Shift+E)", badge: "Dev", run: () => toggleNetworkPanel() }] : []),
-        { label: "Viewport: Mobile (390×844)", badge: "Dev", run: () => sendIpc({ type: "set_viewport", preset: "mobile" }) },
-        { label: "Viewport: Tablet (768×1024)", badge: "Dev", run: () => sendIpc({ type: "set_viewport", preset: "tablet" }) },
-        { label: "Viewport: Desktop (Full)", badge: "Dev", run: () => sendIpc({ type: "set_viewport", preset: "desktop" }) },
-        { label: "Toggle CSS Layout Outlines", badge: "Dev", run: () => sendIpc({ type: "toggle_css_outlines" }) },
-        { label: "Format JSON Page", badge: "Dev", run: () => sendIpc({ type: "format_json_page" }) },
-        { label: "Clear Site Data & Reload", badge: "Dev", run: () => sendIpc({ type: "clear_site_data" }) },
-        { label: "Color Picker / Eyedropper", badge: "Design", run: () => sendIpc({ type: "pick_color" }) },
-        { label: "Toggle Font Inspector", badge: "Design", run: () => sendIpc({ type: "toggle_font_inspector" }) },
-        { label: "Share URL via QR Code", badge: "Share", run: () => sendIpc({ type: "generate_qr" }) },
-        { label: "Capture Window Screenshot", badge: "Capture", run: () => sendIpc({ type: "capture_screenshot" }) },
-        { label: "Generate UUID v4 (Copy)", badge: "ID", run: () => showGeneratedId(generateUuidV4()) },
-        { label: "Generate NanoID (Copy)", badge: "ID", run: () => showGeneratedId(generateNanoId()) },
-        { label: "Toggle Always-on-Top Window", badge: "Window", run: () => sendIpc({ type: "toggle_always_on_top" }) },
-        { label: "Picture-in-Picture (PiP) Video", badge: "Media", run: () => sendIpc({ type: "toggle_pip" }) },
-        { label: "Audio Experience (EQ, Visualizer, Speed, Loop & Ambience)", badge: "Media", run: () => toggleAudioBar(true) },
-        { label: "Media Play / Pause (Cross-Tab)", badge: "Media", run: () => sendIpc({ type: "control_media", action: "toggle" }) },
-        { label: "Video Speed 2.0x", badge: "Media", run: () => sendIpc({ type: "set_video_speed", rate: 2.0 }) },
-        { label: "DOM Box-Model Inspector (Copy Selector / XPath)", badge: "Dev", run: () => sendIpc({ type: "toggle_dom_inspector" }) },
-        { label: "Network Throttle: Slow 3G (1.8s)", badge: "Dev", run: () => sendIpc({ type: "set_net_throttle", mode: "slow3g" }) },
-        { label: "Network Throttle: Offline Mode", badge: "Dev", run: () => sendIpc({ type: "set_net_throttle", mode: "offline" }) },
-        { label: "Network Throttle: Online (Normal)", badge: "Dev", run: () => sendIpc({ type: "set_net_throttle", mode: "online" }) },
-        { label: "Mute / Unmute Active Tab", badge: "Media", run: () => sendIpc({ type: "toggle_mute_tab", id: appState.activeTabId }) },
-        { label: "Hibernate Inactive Tabs (Save RAM)", badge: "Memory", run: () => sendIpc({ type: "sleep_inactive_tabs" }) },
-        { label: "Toggle Eco RAM Mode (Auto-Suspend & Low-Memory Engine)", badge: "Memory", run: () => sendIpc({ type: "toggle_eco_ram_mode" }) },
-        { label: "Export Page to Markdown (.md)", badge: "Clipper", run: () => sendIpc({ type: "export_markdown" }) },
-        { label: "Toggle Bookmarks Bar (Ctrl+Shift+B)", badge: "View", run: () => sendIpc({ type: "toggle_bookmarks_bar" }) },
-        { label: "Import Bookmarks & History from Google Chrome", badge: "Import", run: () => sendIpc({ type: "offer_import", browser: "chrome" }) },
-        { label: "Import Bookmarks & History from Mozilla Firefox", badge: "Import", run: () => sendIpc({ type: "import_browser_data", browser: "firefox" }) },
-        { label: "Toggle Zivar Local Passkey Authenticator (WebAuthn)", badge: "Passkey", run: () => sendIpc({ type: "toggle_virtual_passkey" }) },
+        { label: tr("New Tab (Ctrl+T)"), badge: tr("Action"), run: () => sendIpc({ type: "new_tab", incognito: false }) },
+        { label: tr("New Incognito Tab (Ctrl+Shift+N)"), badge: tr("Privacy"), run: () => sendIpc({ type: "new_tab", incognito: true }) },
+        { label: tr("Reopen Closed Tab (Ctrl+Shift+T)"), badge: tr("Action"), run: () => sendIpc({ type: "reopen_closed_tab" }) },
+        { label: tr("Find in Page (Ctrl+F)"), badge: tr("Page"), run: () => toggleFindBar(true) },
+        { label: tr("Toggle Split View"), badge: tr("Layout"), run: () => sendIpc({ type: "toggle_split" }) },
+        { label: tr("Group This Tab (Name & Color)"), badge: tr("Layout"), run: () => groupActiveTab() },
+        { label: tr("Toggle Vertical Sidebar"), badge: tr("Layout"), run: () => sendIpc({ type: "toggle_sidebar" }) },
+        { label: tr("Toggle Force Dark Mode"), badge: tr("Appearance"), run: () => sendIpc({ type: "toggle_force_dark" }) },
+        { label: tr("Toggle Reader Mode"), badge: tr("Reading"), run: () => sendIpc({ type: "toggle_reader_mode" }) },
+        { label: tr("Toggle AdBlocker"), badge: tr("Privacy"), run: () => sendIpc({ type: "toggle_adblock" }) },
+        { label: tr("Toggle Web Notifications Permission"), badge: tr("Site"), run: () => sendIpc({ type: "toggle_notifications" }) },
+        { label: tr("Toggle Developer Tools (F12)"), badge: "Dev", run: () => sendIpc({ type: "toggle_devtools" }) },
+        ...(NET_SUPPORTED ? [{ label: tr("Toggle Network Panel: XHR & Fetch (Ctrl+Shift+E)"), badge: "Dev", run: () => toggleNetworkPanel() }] : []),
+        { label: tr("Viewport: Mobile (390×844)"), badge: "Dev", run: () => sendIpc({ type: "set_viewport", preset: "mobile" }) },
+        { label: tr("Viewport: Tablet (768×1024)"), badge: "Dev", run: () => sendIpc({ type: "set_viewport", preset: "tablet" }) },
+        { label: tr("Viewport: Desktop (Full)"), badge: "Dev", run: () => sendIpc({ type: "set_viewport", preset: "desktop" }) },
+        { label: tr("Toggle CSS Layout Outlines"), badge: "Dev", run: () => sendIpc({ type: "toggle_css_outlines" }) },
+        { label: tr("Format JSON Page"), badge: "Dev", run: () => sendIpc({ type: "format_json_page" }) },
+        { label: tr("Clear Site Data & Reload"), badge: "Dev", run: () => sendIpc({ type: "clear_site_data" }) },
+        { label: tr("Color Picker / Eyedropper"), badge: tr("Design"), run: () => sendIpc({ type: "pick_color" }) },
+        { label: tr("Toggle Font Inspector"), badge: tr("Design"), run: () => sendIpc({ type: "toggle_font_inspector" }) },
+        { label: tr("Share URL via QR Code"), badge: tr("Share"), run: () => sendIpc({ type: "generate_qr" }) },
+        { label: tr("Capture Window Screenshot"), badge: tr("Capture"), run: () => sendIpc({ type: "capture_screenshot" }) },
+        { label: tr("Generate UUID v4 (Copy)"), badge: "ID", run: () => showGeneratedId(generateUuidV4()) },
+        { label: tr("Generate NanoID (Copy)"), badge: "ID", run: () => showGeneratedId(generateNanoId()) },
+        { label: tr("Toggle Always-on-Top Window"), badge: tr("Window"), run: () => sendIpc({ type: "toggle_always_on_top" }) },
+        { label: tr("Picture-in-Picture (PiP) Video"), badge: "Media", run: () => sendIpc({ type: "toggle_pip" }) },
+        { label: tr("Audio Experience (EQ, Visualizer, Speed, Loop & Ambience)"), badge: "Media", run: () => toggleAudioBar(true) },
+        { label: tr("Media Play / Pause (Cross-Tab)"), badge: "Media", run: () => sendIpc({ type: "control_media", action: "toggle" }) },
+        { label: tr("Video Speed 2.0x"), badge: "Media", run: () => sendIpc({ type: "set_video_speed", rate: 2.0 }) },
+        { label: tr("DOM Box-Model Inspector (Copy Selector / XPath)"), badge: "Dev", run: () => sendIpc({ type: "toggle_dom_inspector" }) },
+        { label: tr("Network Throttle: Slow 3G (1.8s)"), badge: "Dev", run: () => sendIpc({ type: "set_net_throttle", mode: "slow3g" }) },
+        { label: tr("Network Throttle: Offline Mode"), badge: "Dev", run: () => sendIpc({ type: "set_net_throttle", mode: "offline" }) },
+        { label: tr("Network Throttle: Online (Normal)"), badge: "Dev", run: () => sendIpc({ type: "set_net_throttle", mode: "online" }) },
+        { label: tr("Mute / Unmute Active Tab"), badge: "Media", run: () => sendIpc({ type: "toggle_mute_tab", id: appState.activeTabId }) },
+        { label: tr("Hibernate Inactive Tabs (Save RAM)"), badge: tr("Memory"), run: () => sendIpc({ type: "sleep_inactive_tabs" }) },
+        { label: tr("Toggle Eco RAM Mode (Auto-Suspend & Low-Memory Engine)"), badge: tr("Memory"), run: () => sendIpc({ type: "toggle_eco_ram_mode" }) },
+        { label: tr("Export Page to Markdown (.md)"), badge: tr("Clipper"), run: () => sendIpc({ type: "export_markdown" }) },
+        { label: tr("Toggle Bookmarks Bar (Ctrl+Shift+B)"), badge: tr("View"), run: () => sendIpc({ type: "toggle_bookmarks_bar" }) },
+        { label: tr("Import Bookmarks & History from Google Chrome"), badge: tr("Import"), run: () => sendIpc({ type: "offer_import", browser: "chrome" }) },
+        { label: tr("Import Bookmarks & History from Mozilla Firefox"), badge: tr("Import"), run: () => sendIpc({ type: "import_browser_data", browser: "firefox" }) },
+        { label: tr("Toggle Zivar Local Passkey Authenticator (WebAuthn)"), badge: "Passkey", run: () => sendIpc({ type: "toggle_virtual_passkey" }) },
       ];
       for (const [id, panel] of Object.entries(PANELS)) {
-        items.push({ label: "Open " + panel.title, badge: "Page", run: () => window.openPanel(id) });
+        items.push({ label: tr("Open ") + panel.title, badge: tr("Page"), run: () => window.openPanel(id) });
       }
       for (const { name } of appState.workspaces) {
-        if (name !== appState.activeWorkspace) items.push({ label: "Switch to Workspace: " + name, badge: "Workspace", run: () => sendIpc({ type: "switch_workspace", name }) });
+        if (name !== appState.activeWorkspace) items.push({ label: tr("Switch to Workspace: ") + name, badge: "Workspace", run: () => sendIpc({ type: "switch_workspace", name }) });
       }
       for (const c of (appState.containers || [])) {
-        items.push({ label: "New Container Tab: " + c.name, badge: "Session", run: () => sendIpc({ type: "new_container_tab", container: c.name }) });
+        items.push({ label: tr("New Container Tab: ") + c.name, badge: tr("Session"), run: () => sendIpc({ type: "new_container_tab", container: c.name }) });
       }
       for (const t of appState.tabs) {
-        items.push({ label: "Switch Tab: " + (t.title || t.url), badge: "Tab", run: () => sendIpc({ type: "switch_tab", id: t.id }) });
+        items.push({ label: tr("Switch Tab: ") + (t.title || t.url), badge: "Tab", run: () => sendIpc({ type: "switch_tab", id: t.id }) });
       }
       for (const b of appState.bookmarks) {
-        items.push({ label: "Bookmark: " + (b.title || b.url), badge: "Bookmark", run: () => sendIpc({ type: "navigate", url: b.url }) });
+        items.push({ label: tr("Bookmark: ") + (b.title || b.url), badge: "Bookmark", run: () => sendIpc({ type: "navigate", url: b.url }) });
       }
       for (const h of appState.history.slice(0, 20)) {
-        items.push({ label: h.title || h.url, badge: "History", run: () => sendIpc({ type: "navigate", url: h.url }) });
+        items.push({ label: h.title || h.url, badge: tr("History"), run: () => sendIpc({ type: "navigate", url: h.url }) });
       }
       const filtered = items.filter((it) => !q || it.label.toLowerCase().includes(q)).slice(0, 40);
       cmdList.innerHTML = "";
@@ -5083,31 +5100,31 @@
 
     function formatTime(seconds) {
       if (seconds < 60) return `${Math.max(1, Math.round(seconds))} s`;
-      if (seconds < 3600) return `${Math.round(seconds / 60)} min`;
-      return `${Math.floor(seconds / 3600)} h ${Math.round(seconds % 3600 / 60)} min`;
+      if (seconds < 3600) return tr("{0} min", Math.round(seconds / 60));
+      return tr("{0} h {1} min", Math.floor(seconds / 3600), Math.round(seconds % 3600 / 60));
     }
 
     function describeDownload(d) {
-      if (d.needsConfirm) return "This type of file can harm your computer. Keep it only if you trust where it came from.";
+      if (d.needsConfirm) return tr("This type of file can harm your computer. Keep it only if you trust where it came from.");
       const amount = d.total
-        ? `${formatBytes(d.received)} of ${formatBytes(d.total)} (${Math.min(100, Math.floor(d.received / d.total * 100))}%)`
-        : `${formatBytes(d.received)} so far`;
+        ? tr("{0} of {1} ({2}%)", formatBytes(d.received), formatBytes(d.total), Math.min(100, Math.floor(d.received / d.total * 100)))
+        : tr("{0} so far", formatBytes(d.received));
       if (d.state === "active") {
         const { speed, connections, networks = [] } = downloadPace.get(d.id) || {};
         // Picture and sound of a video still have to be put together.
-        if (d.video && d.total && d.received >= d.total) return "Finishing…";
-        if (!speed) return d.received ? amount : "Starting…";
-        const left = d.total && formatTime((d.total - d.received) / speed) + " left";
-        return [amount, formatBytes(speed) + "/s", left, connections > 1 && `${connections} connections`, networks.length > 1 && `${networks.length} networks`].filter(Boolean).join(" · ");
+        if (d.video && d.total && d.received >= d.total) return tr("Finishing…");
+        if (!speed) return d.received ? amount : tr("Starting…");
+        const left = d.total && tr("{0} left", formatTime((d.total - d.received) / speed));
+        return [amount, formatBytes(speed) + "/s", left, connections > 1 && tr("{0} connections", connections), networks.length > 1 && tr("{0} networks", networks.length)].filter(Boolean).join(" · ");
       }
       if (d.state === "queued") {
-        const wait = appState.downloadsWait ? `Waiting until ${appState.settings.downloads.schedule.from}` : d.received ? "Waiting" : "Waiting for its turn";
+        const wait = appState.downloadsWait ? tr("Waiting until {0}", appState.settings.downloads.schedule.from) : d.received ? tr("Waiting") : tr("Waiting for its turn");
         return d.received ? `${wait} · ${amount}` : wait;
       }
-      if (d.state === "paused") return d.awaitsLink ? "Waiting for a new link" : d.received ? `Paused · ${amount}` : "Paused";
+      if (d.state === "paused") return d.awaitsLink ? tr("Waiting for a new link") : d.received ? tr("Paused · {0}", amount) : tr("Paused");
       if (d.state === "done") return formatBytes(d.total);
-      if (d.state === "canceled") return "Canceled";
-      return d.awaitsLink ? "Waiting for a new link" : d.error || "Failed";
+      if (d.state === "canceled") return tr("Canceled");
+      return d.awaitsLink ? tr("Waiting for a new link") : say(d.error) || tr("Failed");
     }
 
     function updateDownloadRow(row, d) {
@@ -5155,7 +5172,7 @@
       el.innerHTML = `<span class="tab-icon"></span><span class="tab-title"></span>`
         + `<button class="tab-badge"></button>`
         + `<span class="tab-side"><svg width="12" height="10" viewBox="0 0 12 10"><rect x=".5" y=".5" width="11" height="9" rx="2" fill="none" stroke="currentColor"/><path d="M2 2h4v6H2z" fill="currentColor"/></svg></span>`
-        + `<button class="tab-close" title="Close tab (Ctrl+W)" aria-label="Close tab"><svg width="8" height="8" viewBox="0 0 10 10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="m1 1 8 8M9 1 1 9"/></svg></button>`;
+        + `<button class="tab-close" title="${tr("Close tab (Ctrl+W)")}" aria-label="${tr("Close tab")}"><svg width="8" height="8" viewBox="0 0 10 10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="m1 1 8 8M9 1 1 9"/></svg></button>`;
       el.querySelector(".tab-badge").addEventListener("click", () => sendIpc({ type: "toggle_mute_tab", id }));
       el.querySelector(".tab-close").addEventListener("click", () => sendIpc({ type: "close_tab", id }));
       el.addEventListener("pointerdown", (e) => {
@@ -5195,7 +5212,7 @@
     function groupLabel(group) {
       if (group.name) return group.name;
       const tab = appState.tabs.find((t) => t.group === group.id);
-      return "group with " + (tab.title || "New Tab");
+      return tr("group with {0}", tab.title || tr("New Tab"));
     }
 
     function activeGroup() {
@@ -5235,7 +5252,7 @@
 
     function createGroupAddEl(id) {
       const el = document.createElement("button");
-      el.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg><span>New tab</span>`;
+      el.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg><span>${tr("New tab")}</span>`;
       el.dataset.groupId = id;
       el.addEventListener("click", () => sendIpc({ type: "new_tab", incognito: false, group: id }));
       return el;
@@ -5284,7 +5301,7 @@
       if (!group || !anchor) return;
       editedGroup = { ...group };
       groupName.value = group.name;
-      document.querySelector("#gm-fold span").textContent = group.collapsed ? "Expand group" : "Collapse group";
+      document.querySelector("#gm-fold span").textContent = group.collapsed ? tr("Expand group") : tr("Collapse group");
       markGroupColor();
       const r = anchor.getBoundingClientRect();
       openPop(groupMenu, { x: r.left, y: r.bottom + 4 });
@@ -5386,11 +5403,11 @@
       el.children[1].textContent = group.name;
       el.children[2].textContent = group.collapsed ? count : "";
       el.setAttribute("aria-expanded", !group.collapsed);
-      el.setAttribute("aria-label", `${group.name || "Unnamed group"}, ${count} ${count === 1 ? "tab" : "tabs"}`);
-      el.title = `${group.name || "Unnamed group"} (${count})\nClick to ${group.collapsed ? "expand" : "collapse"}, right-click to edit`;
+      el.setAttribute("aria-label", `${group.name || tr("Unnamed group")}, ${count} ${count === 1 ? "tab" : "tabs"}`);
+      el.title = `${group.name || tr("Unnamed group")} (${count})\n${group.collapsed ? tr("Click to expand, right-click to edit") : tr("Click to collapse, right-click to edit")}`;
       addEl.className = "group-add" + (group.collapsed ? " folded" : "") + (isDragged ? " dragging" : "");
       addEl.dataset.groupColor = group.color;
-      addEl.title = "New tab in " + (group.name || "this group");
+      addEl.title = group.name ? tr("New tab in {0}", group.name) : tr("New tab in this group");
       addEl.setAttribute("aria-label", addEl.title);
       return el;
     }
@@ -5447,11 +5464,11 @@
           + (tab.pinned ? " pinned" : "") + (tab.sleeping ? " sleeping" : "") + (isDragged ? " dragging" : "")
           + (group ? " grouped" : "") + (group && group.collapsed && !isOnScreen ? " folded" : "");
         if (el.className !== cls) el.className = cls;
-        const title = tab.title || "New Tab";
+        const title = tab.title || tr("New Tab");
         const titleEl = el.children[1];
         if (titleEl.textContent !== title) titleEl.textContent = title;
-        el.title = title + (tab.container ? "\nContainer: " + tab.container : "") + (tab.sleeping ? "\nSleeping to save memory" : "") + (tab.agent ? "\nAI agents can use this tab" : "")
-          + (group && group.name ? "\nGroup: " + group.name : "") + (side ? `\nOn the ${side} in split view` : "");
+        el.title = title + (tab.container ? tr("\nContainer: ") + tab.container : "") + (tab.sleeping ? tr("\nSleeping to save memory") : "") + (tab.agent ? tr("\nAI agents can use this tab") : "")
+          + (group && group.name ? tr("\nGroup: ") + group.name : "") + (side ? (side === "left" ? tr("\nOn the left in split view") : tr("\nOn the right in split view")) : "");
 
         const iconEl = el.children[0];
         iconEl.classList.toggle("in-container", !!tab.container || tab.agent);
@@ -5471,7 +5488,7 @@
         if (sound && soundEl.dataset.icon !== sound) {
           soundEl.dataset.icon = sound;
           soundEl.innerHTML = icon(ICONS[sound], 14);
-          soundEl.title = sound === "muted" ? "Unmute tab" : "Mute tab";
+          soundEl.title = sound === "muted" ? tr("Unmute tab") : tr("Mute tab");
           soundEl.setAttribute("aria-label", soundEl.title);
         }
         el.children[3].classList.toggle("right", side === "right");
@@ -5515,7 +5532,7 @@
         if (reloadBtn.dataset.mode !== mode) {
           reloadBtn.dataset.mode = mode;
           reloadBtn.innerHTML = icon(isLoading ? ICONS.close : ICONS.reload, 18);
-          reloadBtn.title = isLoading ? "Stop loading" : "Reload (Ctrl+R)";
+          reloadBtn.title = isLoading ? tr("Stop loading") : tr("Reload (Ctrl+R)");
         }
         document.getElementById("back-btn").disabled = activeTab.canGoBack === false;
         document.getElementById("forward-btn").disabled = activeTab.canGoForward === false;
@@ -5523,7 +5540,7 @@
         const kind = siteInfo(activeTab.url).kind;
         if (shieldEl.dataset.kind !== kind) {
           shieldEl.dataset.kind = kind;
-          shieldEl.innerHTML = icon({ secure: ICONS.lock, internal: ICONS.search }[kind] || ICONS.info) + (kind === "insecure" ? "<span>Not secure</span>" : "");
+          shieldEl.innerHTML = icon({ secure: ICONS.lock, internal: ICONS.search }[kind] || ICONS.info) + (kind === "insecure" ? `<span>${tr("Not secure")}</span>` : "");
         }
         // It has no width while the sidebar is collapsed.
         if (shieldEl.offsetWidth) urlForm.style.setProperty("--url-left", shieldEl.offsetWidth + 4 + "px");

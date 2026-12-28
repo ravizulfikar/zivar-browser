@@ -48,6 +48,7 @@ Semua data berjalan lokal tanpa telemetri — bookmark, sesi container, password
 - **Grup Tab**: beri beberapa tab satu nama dan satu dari 8 warna yang mengisi seluruh tab, ciutkan atau buka grup dengan satu klik, dan seret tab masuk atau keluar grup, dan buka tab di dalamnya lewat tombol + milik grup. Klik kanan tab > Add to new group.
 - **Manajemen Tab**: klik tengah (scroll-click) untuk menutup tab, klik kanan tab (Pin, Mute, Sleep/Hibernasi untuk hemat RAM, Duplicate, Close Others, Pindah Workspace), dan buka ulang tab tertutup (`Ctrl+Shift+T`).
 - **Tools & Produktivitas**: tombol Tools yang menampilkan semua fitur beserta penjelasan singkat, sematkan fitur ke toolbar dengan 1 klik, Command Palette (`Ctrl+K`), Bookmarks Bar (`Ctrl+Shift+B`), Reader Mode, Force Dark Mode, Always-on-Top, QR Code Share offline, Screenshot Window, Page-to-Markdown Clipper, serta generator UUID v4 & NanoID.
+- **Bahasa Indonesia dan Inggris**: menu, halaman Zivar, pesan, dan halaman kesalahan mengikuti bahasa komputermu, atau pilih sendiri di Settings (Pengaturan) > Language. Bahasanya berganti saat itu juga dan tabmu tetap terbuka.
 
 **Multimedia & Audio Experience**
 - **Audio FX Studio Bawaan**: 6 preset DSP 1-klik (`Flat`, `Bass Boost`, `Cinema`, `Vocal`, `Lo-Fi`, `Night`), **Volume Booster 0–300%**, Live EQ 3-Band (`Bass`, `Mid`, `High`), dan limiter anti-clipping.

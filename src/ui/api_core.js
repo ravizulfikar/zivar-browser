@@ -197,7 +197,7 @@ const ApiCore = (() => {
       let variables = {};
       const text = fill(b.variables, vars).trim();
       if (text) {
-        try { variables = JSON.parse(text); } catch (err) { throw new Error("The GraphQL variables are not valid JSON: " + err.message); }
+        try { variables = JSON.parse(text); } catch (err) { throw new Error(tr("The GraphQL variables are not valid JSON: ") + err.message); }
       }
       body = { kind: "text", text: JSON.stringify({ query: fill(b.query, vars), variables }) };
       type = "application/json";
@@ -449,7 +449,7 @@ const ApiCore = (() => {
       else if (skipped.test(word)) next();
       else if (!word.startsWith("-") && !req.url) req.url = word;
     }
-    if (!req.url) throw new Error("This cURL command has no address.");
+    if (!req.url) throw new Error(tr("This cURL command has no address."));
     const text_ = [...data, ...encoded.map((e) => {
       const at = e.indexOf("=");
       return at < 0 ? encodeURIComponent(e) : (at ? e.slice(0, at) + "=" : "") + encodeURIComponent(e.slice(at + 1));
@@ -545,7 +545,7 @@ const ApiCore = (() => {
   function importedItems(items) {
     return (Array.isArray(items) ? items : []).map((item) => (Array.isArray(item.item)
       ? { id: newId(), kind: "folder", name: item.name || "Folder", open: false, items: importedItems(item.item) }
-      : { id: newId(), kind: "request", name: item.name || "Request", req: importedRequest(item.request || {}) }));
+      : { id: newId(), kind: "request", name: item.name || tr("Request"), req: importedRequest(item.request || {}) }));
   }
 
   /** Says what a text holds: a request, a collection or an environment. */
@@ -553,7 +553,7 @@ const ApiCore = (() => {
     if (isCurl(text)) return { kind: "request", req: fromCurl(text) };
     let data;
     try { data = JSON.parse(text.replace(/^\uFEFF/, "")); } catch (_) {
-      throw new Error("This is neither a cURL command nor a JSON file.");
+      throw new Error(tr("This is neither a cURL command nor a JSON file."));
     }
     if (data && data.collection) data = data.collection;
     if (data && data.info && Array.isArray(data.item)) {
@@ -562,7 +562,7 @@ const ApiCore = (() => {
         collection: {
           id: newId(),
           kind: "collection",
-          name: data.info.name || "Imported collection",
+          name: data.info.name || tr("Imported collection"),
           open: true,
           auth: importedAuth(data.auth, "none"),
           vars: importedRows(data.variable),
@@ -572,9 +572,9 @@ const ApiCore = (() => {
     }
     if (data && data.environment) data = data.environment;
     if (data && Array.isArray(data.values)) {
-      return { kind: "environment", environment: { id: newId(), name: data.name || "Imported environment", vars: importedRows(data.values) } };
+      return { kind: "environment", environment: { id: newId(), name: data.name || tr("Imported environment"), vars: importedRows(data.values) } };
     }
-    throw new Error("This JSON is not a collection (version 2.0 or 2.1) or an environment.");
+    throw new Error(tr("This JSON is not a collection (version 2.0 or 2.1) or an environment."));
   }
 
   // ---- Exports, in the same open format ----
