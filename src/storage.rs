@@ -1,3 +1,4 @@
+use crate::sealed;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -110,6 +111,18 @@ fn default_network_panel_width() -> f64 {
 
 fn default_push_server() -> String {
     "wss://push.services.mozilla.com/".to_string()
+}
+
+/// The push server for what a person filled in. `None` when that cannot be one.
+pub fn push_server(typed: &str) -> Option<String> {
+    let typed = typed.trim();
+    if typed.is_empty() {
+        return Some(default_push_server());
+    }
+    let url = url::Url::parse(typed).ok()?;
+    // Messages may only travel unencrypted when they stay on this computer.
+    let is_here = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    (url.scheme() == "wss" || url.scheme() == "ws" && is_here).then(|| url.to_string())
 }
 
 /// The network panel is easy to miss, so its button starts out in the toolbar.
@@ -543,11 +556,48 @@ pub fn runtime_supports_profiles(version: &str) -> bool {
         .is_some_and(|major| major >= 110)
 }
 
+const INCOGNITO_FOLDER: &str = "rust-browser-incognito-";
+
+/// A new folder for the incognito tabs of this Zivar, which is in use for as long as it runs. The
+/// engine keeps what people do there in memory, but it cannot do without a folder.
 pub fn incognito_data_dir() -> PathBuf {
-    let ts = now_secs();
-    let dir = std::env::temp_dir().join(format!("rust-browser-incognito-{ts}"));
+    static LOCK: std::sync::OnceLock<Option<fs::File>> = std::sync::OnceLock::new();
+    let dir = std::env::temp_dir().join(format!("{INCOGNITO_FOLDER}{}-{}", now_secs(), std::process::id()));
     let _ = fs::create_dir_all(&dir);
+    LOCK.get_or_init(|| fs::File::create(dir.join("lock")).ok().filter(|file| file.try_lock().is_ok()));
     dir
+}
+
+/// Deletes the incognito folders of every Zivar that no longer runs.
+pub fn clean_up_incognito() {
+    clean_up_incognito_in(&std::env::temp_dir());
+}
+
+fn clean_up_incognito_in(temp: &std::path::Path) {
+    const DAY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+    for entry in fs::read_dir(temp).into_iter().flatten().flatten() {
+        let is_ours = entry.file_name().to_string_lossy().starts_with(INCOGNITO_FOLDER);
+        // A link could lead anywhere, and this never made one.
+        if !is_ours || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let dir = entry.path();
+        let is_over = match fs::File::open(dir.join("lock")) {
+            Ok(lock) => lock.try_lock().is_ok(),
+            // Up to version 1.0.0 there was no lock. The engine holds its own while tabs are open.
+            Err(_) => {
+                #[cfg(target_os = "windows")]
+                let is_free = crate::connection::wait_until_free(&dir, std::time::Duration::ZERO);
+                #[cfg(not(target_os = "windows"))]
+                let is_free = true;
+                let age = entry.metadata().and_then(|about| about.modified()).ok().and_then(|at| at.elapsed().ok());
+                is_free && age.is_some_and(|age| age > DAY)
+            }
+        };
+        if is_over {
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
 }
 
 static CHOSEN_DOWNLOAD_DIR: RwLock<String> = RwLock::new(String::new());
@@ -598,22 +648,18 @@ pub fn now_secs() -> u64 {
 
 pub fn load_data() -> PersistedData {
     let path = data_file_path();
-    if let Ok(content) = fs::read_to_string(&path) {
-        if let Ok(parsed) = serde_json::from_str::<PersistedData>(&content) {
-            return parsed;
-        }
-    }
-    PersistedData::default()
+    let Some(content) = sealed::read(&path) else { return PersistedData::default() };
+    serde_json::from_slice(&content).unwrap_or_else(|_| {
+        // The next save would replace it, and a person may still be able to repair it.
+        sealed::set_aside(&path);
+        PersistedData::default()
+    })
 }
 
 pub fn save_data(data: &PersistedData) {
     let path = data_file_path();
-    if let Ok(json) = serde_json::to_string_pretty(data) {
-        // Writing beside the file first keeps the old data if the computer stops halfway.
-        let unfinished = path.with_extension("json.tmp");
-        if fs::write(&unfinished, json).is_ok() {
-            let _ = fs::rename(&unfinished, &path);
-        }
+    if let Ok(json) = serde_json::to_vec(data) {
+        let _ = sealed::write(&path, &json);
     }
 }
 
@@ -654,6 +700,15 @@ pub fn set_history_title(data: &mut PersistedData, url: &str, title: &str) -> bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_push_server_has_to_be_encrypted() {
+        assert_eq!(push_server(" ").unwrap(), default_push_server());
+        assert_eq!(push_server("wss://push.a.id/").unwrap(), "wss://push.a.id/");
+        assert_eq!(push_server("ws://localhost:8080/").unwrap(), "ws://localhost:8080/");
+        assert_eq!(push_server("ws://push.a.id/"), None);
+        assert_eq!(push_server("push.a.id"), None);
+    }
 
     #[test]
     fn data_from_older_versions_still_loads() {
@@ -730,6 +785,26 @@ mod tests {
         data.complete_workspaces();
         assert_eq!(data.jar(None, "Home"), None);
         assert_eq!(data.workspace_info.values().filter(|w| w.jar.is_none()).count(), 1);
+    }
+
+    #[test]
+    fn only_incognito_folders_that_are_over_go_away() {
+        let temp = std::env::temp_dir().join(format!("zivar-incognito-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp);
+        let make = |name: &str| {
+            fs::create_dir_all(temp.join(name).join("EBWebView")).unwrap();
+            fs::File::create(temp.join(name).join("lock")).unwrap()
+        };
+        let running = make("rust-browser-incognito-1-1");
+        running.try_lock().unwrap();
+        drop(make("rust-browser-incognito-2-2"));
+        drop(make("milik-orang-lain"));
+        fs::create_dir_all(temp.join("rust-browser-incognito-3")).unwrap();
+        clean_up_incognito_in(&temp);
+        let mut left: Vec<_> = fs::read_dir(&temp).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
+        left.sort();
+        // The last one has no lock and is new, so an earlier version may be using it.
+        assert_eq!(left, ["milik-orang-lain", "rust-browser-incognito-1-1", "rust-browser-incognito-3"]);
     }
 
     #[test]

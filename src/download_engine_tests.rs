@@ -179,7 +179,7 @@ impl Bench {
     }
 
     fn has_no_leftovers(&self) -> bool {
-        let is_left = |path: PathBuf| path.extension().is_some_and(|end| end == "zvpart" || end == "json");
+        let is_left = |path: PathBuf| path.extension().is_some_and(|end| end == "zvpart" || end == "json" || end == sealed::EXTENSION);
         let files = |dir: &Path| std::fs::read_dir(dir).into_iter().flatten().flatten().any(|file| is_left(file.path()));
         !files(&self.dir) && !files(&self.dir.join("plans"))
     }
@@ -440,7 +440,7 @@ fn private_downloads_are_not_written_down() {
     let new = New { private: true, ..bench.new_file(format!("{base}/a.zip")) };
     bench.engine.add(1, new, Login::default(), Begin::Now);
     bench.until_received(1, 1);
-    assert!(!bench.dir.join("plans/1.json").exists());
+    assert!(sealed::read(&bench.dir.join("plans/1.json")).is_none());
     assert!(bench.dir.join("Archives/a.zip.zvpart").exists());
     bench.engine.rest();
     assert!(!bench.dir.join("Archives/a.zip.zvpart").exists());

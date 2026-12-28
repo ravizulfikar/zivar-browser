@@ -5,7 +5,7 @@
 
 use crate::UserEvent;
 use crate::push_service::{Client, Event, Incoming, Keys, decode, new_channel_id};
-use crate::storage;
+use crate::{sealed, storage};
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -130,9 +130,8 @@ fn file_path() -> std::path::PathBuf {
 
 impl Push {
     pub fn load(server: &str, enabled: bool, proxy: &EventLoopProxy<UserEvent>) -> Self {
-        let mut saved: Saved = std::fs::read_to_string(file_path())
-            .ok()
-            .and_then(|json| serde_json::from_str(&json).ok())
+        let mut saved: Saved = sealed::read(&file_path())
+            .and_then(|json| serde_json::from_slice(&json).ok())
             .unwrap_or_default();
         // Another server knows nothing of these subscriptions.
         if saved.server != server {
@@ -174,12 +173,8 @@ impl Push {
     }
 
     fn save(&self) {
-        let path = file_path();
-        let unfinished = path.with_extension("json.tmp");
-        if let Ok(json) = serde_json::to_string(&self.saved) {
-            if std::fs::write(&unfinished, json).is_ok() {
-                let _ = std::fs::rename(&unfinished, &path);
-            }
+        if let Ok(json) = serde_json::to_vec(&self.saved) {
+            let _ = sealed::write(&file_path(), &json);
         }
     }
 

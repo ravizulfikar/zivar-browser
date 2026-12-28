@@ -577,6 +577,44 @@ const ApiCore = (() => {
     throw new Error(tr("This JSON is not a collection (version 2.0 or 2.1) or an environment."));
   }
 
+  // ---- What is left out of an export ----
+
+  const SECRET = /password|passwd|passphrase|^pass$|^pwd$|^pin$|sandi|secret|token|api[-_]?key|^key$|authorization|^auth$|[-_]auth$|cookie|session|credential|private|signature/i;
+  // A value such as "Bearer {{token}}" only names the secret.
+  const isOnlyReference = (value) => !value.replace(/\{\{[^{}]*\}\}/g, "").replace(/^\s*(bearer|basic|token)\b/i, "").trim();
+  const blank = (value) => (isOnlyReference(value || "") ? value : "");
+  const blankRows = (rows) => rows.map((r) => (SECRET.test(r.key || "") ? { ...r, value: blank(r.value) } : r));
+  const blankAuth = (auth) => ({ ...auth, token: blank(auth.token), password: blank(auth.password), value: blank(auth.value) });
+  const blankUrl = (url) => url
+    .replace(/^((?:[a-z][a-z\d+.-]*:\/\/)?)[^/?#@]*@/i, "$1")
+    .replace(/([?&])([^=&#]*)=([^&#]*)/g, (all, start, name, value) => (SECRET.test(name) ? `${start}${name}=${blank(value)}` : all));
+  const blankText = (text) => text.replace(/("([^"\\]*)"\s*:\s*)("(?:[^"\\]|\\.)*"|-?\d[\d.eE+-]*)/g, (all, start, name, value) => (
+    SECRET.test(name) && !isOnlyReference(value.replace(/^"|"$/g, "")) ? start + '""' : all));
+
+  function blankRequest(req) {
+    const b = req.body;
+    return {
+      ...req,
+      url: blankUrl(req.url),
+      params: blankRows(req.params),
+      path: blankRows(req.path),
+      headers: blankRows(req.headers),
+      auth: blankAuth(req.auth),
+      body: { ...b, raw: blankText(b.raw || ""), variables: blankText(b.variables || ""), fields: blankRows(b.fields || []), form: blankRows(b.form || []) },
+    };
+  }
+
+  const blankItems = (items) => items.map((item) => (item.kind === "folder"
+    ? { ...item, items: blankItems(item.items) }
+    : { ...item, req: blankRequest(item.req) }));
+
+  /** A copy of a collection or an environment that can be given away: known secrets are empty. */
+  const withoutSecrets = (it) => ({
+    ...it,
+    vars: blankRows(it.vars),
+    ...(it.items ? { items: blankItems(it.items), auth: blankAuth(it.auth) } : {}),
+  });
+
   // ---- Exports, in the same open format ----
 
   const exportedRows = (rows) => rows.filter((r) => r.key || r.value).map((r) => ({
@@ -740,7 +778,7 @@ const ApiCore = (() => {
     newId, clone, row, newRequest, isUsed,
     variableMap, lookUp, fill, missingVariables,
     splitUrl, readParams, writeParams, build,
-    isCurl, fromCurl, parseImport, exportCollection, exportEnvironment,
+    isCurl, fromCurl, parseImport, exportCollection, exportEnvironment, withoutSecrets,
     parseLines, toLines, jsonTokens, isJson, jsonLines, formatJson, markupLines, plainLines, parseCookies,
   };
 })();

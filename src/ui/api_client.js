@@ -649,7 +649,8 @@ const ApiClient = (() => {
     { label: tr("Duplicate"), run: () => duplicate(item) },
     item.kind === "folder"
       ? { label: tr("Move to"), run: () => move(item) }
-      : { label: tr("Export as JSON"), run: () => send({ do: "export", name: item.name + ".collection.json", text: C.exportCollection(item) }) },
+      : { label: tr("Export without secrets"), run: () => send({ do: "export", name: item.name + ".collection.json", text: C.exportCollection(C.withoutSecrets(item)) }) },
+    item.kind === "collection" && { label: tr("Export with secrets"), run: () => send({ do: "export", name: item.name + ".collection.json", text: C.exportCollection(item) }) },
     "-",
     { label: tr("Delete"), danger: true, run: () => remove(item.id, item.name) },
   ];
@@ -673,7 +674,8 @@ const ApiClient = (() => {
             changed();
             drawAll();
           } },
-          { label: tr("Export as JSON"), run: () => send({ do: "export", name: env.name + ".environment.json", text: C.exportEnvironment(env) }) },
+          { label: tr("Export without secrets"), run: () => send({ do: "export", name: env.name + ".environment.json", text: C.exportEnvironment(C.withoutSecrets(env)) }) },
+          { label: tr("Export with secrets"), run: () => send({ do: "export", name: env.name + ".environment.json", text: C.exportEnvironment(env) }) },
           "-",
           { label: tr("Delete"), danger: true, run: () => {
             const at = store.environments.indexOf(env);

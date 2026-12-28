@@ -181,6 +181,8 @@ PANELS.settings = {
 
     const home = field("https://www.google.com/", { value: s.homeUrl || "", "aria-label": tr("Home page"), onEnter: () => saveHome() });
     const saveHome = () => sendIpc({ type: "set_home_url", url: home.value.trim() });
+    const pushServer = field("wss://push.services.mozilla.com/", { value: s.pushServer || "", "aria-label": tr("Push server"), onEnter: () => savePushServer() });
+    const savePushServer = () => sendIpc({ type: "set_push_server", url: pushServer.value.trim() });
     const agent = field(tr("Default"), { value: s.userAgent || "", "aria-label": tr("User agent"), onEnter: () => saveAgent() });
     const saveAgent = () => sendIpc({ type: "set_user_agent", userAgent: agent.value.trim() });
 
@@ -213,6 +215,7 @@ PANELS.settings = {
         row(tr("Block pop-ups"), tr("Blocks windows that open without a click"), toggle(tr("Block pop-ups"), s.blockPopups, send("toggle_popup_blocker"))),
         row(tr("Notifications"), tr("Websites ask first. Their messages arrive while Zivar is running."), toggle(tr("Notifications"), s.notificationsEnabled !== false, send("toggle_notifications"))),
         sites,
+        row(tr("Push server"), tr("Brings messages from websites. Leave empty for Mozilla's server. Must start with wss:// and is used after a restart."), pushServer, button(tr("Save"), savePushServer)),
         row(tr("Clear browsing data"), tr("Removes history, cookies and cache, and signs you out of websites in the workspace “{0}”. Other workspaces and containers stay signed in.", appState.activeWorkspace),
           sureButton(null, tr("Clear data"), tr("Clear and sign out"), send("clear_browsing_data")))),
       connectionSettings(),
@@ -844,6 +847,12 @@ function passwordSettings() {
       button(tr("Ask again"), () => sendIpc({ type: "allow_saving", host })))));
 }
 
+// Windows keeps a history of what is copied, so Zivar itself copies passwords there.
+function copyPassword(entry) {
+  if (appState.downloadCapture) sendIpc({ type: "copy_password", id: entry.id });
+  else copyText(entry.password, tr("Password copied"));
+}
+
 function savedPasswords() {
   const site = appState.tabs.find((t) => t.id === appState.pageTabId);
   const host = site ? hostOf(site.url) : "";
@@ -862,7 +871,7 @@ function savedPasswords() {
   const rows = appState.vaultEntries.map((entry) => item(
     { lead: siteIcon("https://" + entry.domain.replace(/^https?:\/\//, "")), title: entry.domain, sub: entry.username },
     button(tr("Fill in"), () => sendIpc({ type: "autofill_vault", id: entry.id }), "", { disabled: !host, title: host ? tr("Fills it in on ") + host : tr("Open the website in a tab first") }),
-    iconButton(PAGE_ICONS.copy, tr("Copy password"), () => copyText(entry.password, tr("Password copied"))),
+    iconButton(PAGE_ICONS.copy, tr("Copy password"), () => copyPassword(entry)),
     sureButton(PAGE_ICONS.remove, tr("Delete password"), tr("Delete"), () => sendIpc({ type: "delete_vault_entry", id: entry.id }))));
   return group(tr("Saved passwords"), null,
     ...(rows.length ? rows : [empty(tr("No passwords yet"), tr("Add one below, or import them from Chrome."))]),
